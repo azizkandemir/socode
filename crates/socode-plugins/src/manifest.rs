@@ -571,7 +571,7 @@ mod tests {
       "version": "1.0.0",
       "description": "Dracula's dark palette for the app, the editor and terminals.",
       "categories": ["themes"],
-      "engines": { "socode": ">=0.16.0" },
+      "engines": { "socode": ">=0.1.0" },
       "execution": "data",
       "contributes": {
         "themes": [{ "id": "dracula", "title": "Dracula", "path": "themes/dracula.json" }]
@@ -583,7 +583,7 @@ mod tests {
       "id": "launchpad",
       "name": "Launchpad",
       "version": "0.1.0",
-      "engines": { "socode": ">=0.16.0" },
+      "engines": { "socode": ">=0.1.0" },
       "execution": "native",
       "pluginApi": 1,
       "main": { "darwin-arm64": "bin/launchpad-plugin-darwin-arm64" },
@@ -683,7 +683,7 @@ mod tests {
         let script = |limits: &str| {
             format!(
                 r#"{{"manifestVersion":1,"id":"s","name":"S","version":"1.0.0",
-                    "engines":{{"socode":">=0.16.0"}},"execution":"script","pluginApi":1,
+                    "engines":{{"socode":">=0.1.0"}},"execution":"script","pluginApi":1,
                     "main":"main.js","contributes":{{"commands":[{{"id":"a","title":"A"}}]}}{limits}}}"#
             )
         };

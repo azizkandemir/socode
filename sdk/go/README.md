@@ -146,7 +146,7 @@ shows the plugin as not available on that computer.
   "id": "my-plugin",
   "name": "My Plugin",
   "version": "0.1.0",
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "native",
   "pluginApi": 1,
   "main": {

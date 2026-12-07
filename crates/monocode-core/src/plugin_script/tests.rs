@@ -53,7 +53,7 @@ fn plugin_with(dir: &Path, key: &str, contributes: Value, main: &str, extra: &st
     std::fs::write(dir.join("main.js"), main).unwrap();
     let manifest = Manifest::parse(&format!(
         r#"{{"manifestVersion":1,"id":"t","name":"Test","version":"1.0.0",
-            "engines":{{"socode":">=0.16.0"}},"execution":"script","pluginApi":1,
+            "engines":{{"socode":">=0.1.0"}},"execution":"script","pluginApi":1,
             "main":"main.js","contributes":{contributes}{extra}}}"#
     ))
     .unwrap();

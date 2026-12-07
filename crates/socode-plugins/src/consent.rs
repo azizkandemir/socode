@@ -229,13 +229,13 @@ mod tests {
     fn script(capabilities: &str, contributes: &str) -> Manifest {
         manifest(&format!(
             r#"{{"manifestVersion":1,"id":"p","name":"P","version":"1.0.0",
-            "engines":{{"socode":">=0.16.0"}},"execution":"script","pluginApi":1,
+            "engines":{{"socode":">=0.1.0"}},"execution":"script","pluginApi":1,
             "main":"main.js","capabilities":[{capabilities}],"contributes":{{{contributes}}}}}"#
         ))
     }
 
     const THEME: &str = r#"{"manifestVersion":1,"id":"t","name":"T","version":"1.0.0",
-        "engines":{"socode":">=0.16.0"},"execution":"data",
+        "engines":{"socode":">=0.1.0"},"execution":"data",
         "contributes":{"themes":[{"id":"t","title":"T","path":"t.json"}]}}"#;
 
     #[test]

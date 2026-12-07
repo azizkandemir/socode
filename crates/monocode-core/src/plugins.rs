@@ -966,7 +966,7 @@ mod tests {
         std::fs::write(
             plugin.path().join("socode-plugin.json"),
             r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
-                "engines":{"socode":">=0.16.0"},"execution":"native",
+                "engines":{"socode":">=0.1.0"},"execution":"native",
                 "contributes":{
                   "skills":[{"path":"skills/deploy"}],
                   "mcpServers":[{"name":"k8s","command":"${pluginRoot}/bin/k8s-mcp",

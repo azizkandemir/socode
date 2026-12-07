@@ -99,7 +99,7 @@ impl EngineRange {
     pub fn parse(text: &str) -> Result<Self> {
         let rest = text.strip_prefix(">=").ok_or_else(|| {
             Error::invalid(format!(
-                "engines.socode \"{text}\" must look like \">=0.16.0\""
+                "engines.socode \"{text}\" must look like \">=0.1.0\""
             ))
         })?;
         Ok(Self {

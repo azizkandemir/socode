@@ -7,7 +7,7 @@
   "license": "MIT",
   "categories": ["themes"],
   "keywords": ["dracula", "alucard", "dark", "theme"],
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "data",
   "contributes": {
     "themes": [{ "id": "dracula", "title": "Dracula", "path": "themes/dracula.json" }]

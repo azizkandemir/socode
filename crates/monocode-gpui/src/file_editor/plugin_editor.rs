@@ -629,7 +629,7 @@ mod tests {
             plugin.path().join("socode-plugin.json"),
             format!(
                 r#"{{"manifestVersion":1,"id":"sketch","name":"Sketch","version":"1.0.0",
-                "engines":{{"socode":">=0.16.0"}},"execution":"web",
+                "engines":{{"socode":">=0.1.0"}},"execution":"web",
                 "contributes":{{"customEditors":[{{"id":"sketch","title":"Sketch",
                   "extensions":[".sketch"],"entry":"editor/index.html",
                   "priority":"{priority}"}}]}}}}"#
@@ -759,7 +759,7 @@ mod tests {
         std::fs::write(
             plugin.path().join("socode-plugin.json"),
             r#"{"manifestVersion":1,"id":"blob","name":"Blob","version":"1.0.0",
-                "engines":{"socode":">=0.16.0"},"execution":"web",
+                "engines":{"socode":">=0.1.0"},"execution":"web",
                 "contributes":{"customEditors":[{"id":"blob","title":"Blob",
                   "extensions":[".blob"],"entry":"editor/index.html","contentKind":"bytes"}]}}"#,
         )

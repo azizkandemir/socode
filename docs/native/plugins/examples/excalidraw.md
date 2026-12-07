@@ -75,7 +75,7 @@ socode-excalidraw/
   "version": "2.5.0",
   "description": "Draw and edit .excalidraw diagrams, and .excalidraw.svg and .excalidraw.png images, in SOCode's editor.",
   "license": "MIT",
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "web",
   "contributes": {
     "customEditors": [

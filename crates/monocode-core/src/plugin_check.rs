@@ -1608,7 +1608,7 @@ while True:
 
     const MANIFEST: &str = r#"{
       "manifestVersion": 1, "id": "board", "name": "Board", "version": "0.1.0",
-      "engines": { "socode": ">=0.16.0" }, "execution": "native", "pluginApi": 1,
+      "engines": { "socode": ">=0.1.0" }, "execution": "native", "pluginApi": 1,
       "main": "main.py", "runtime": "python3",
       "contributes": { "modes": [{ "id": "board", "title": "Board", "icon": "rocket" }] },
       "capabilities": [{ "kind": "notifications:show" }]

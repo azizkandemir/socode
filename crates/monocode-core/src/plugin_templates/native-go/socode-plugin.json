@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "A native plugin in Go: a command and a status item.",
   "categories": ["other"],
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "native",
   "pluginApi": 1,
   "main": {

@@ -237,7 +237,7 @@ mod tests {
     use crate::install::stage_folder;
 
     fn host() -> Version {
-        Version::parse("0.16.0").unwrap()
+        Version::parse("0.1.0").unwrap()
     }
 
     fn plugin(id: &str) -> tempfile::TempDir {
@@ -246,7 +246,7 @@ mod tests {
             dir.path().join("socode-plugin.json"),
             format!(
                 r#"{{"manifestVersion":1,"id":"{id}","name":"T","version":"1.0.0",
-                "engines":{{"socode":">=0.16.0"}},"execution":"data",
+                "engines":{{"socode":">=0.1.0"}},"execution":"data",
                 "contributes":{{"themes":[{{"id":"t","title":"T","path":"t.json"}}]}}}}"#
             ),
         )

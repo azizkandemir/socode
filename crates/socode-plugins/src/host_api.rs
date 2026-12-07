@@ -27,7 +27,7 @@ const fn method(name: &'static str, capability: Option<Kind>, mutation: bool) ->
         capability,
         min_tier: Tier::Script,
         mutation,
-        since: "0.16.0",
+        since: "0.1.0",
     }
 }
 

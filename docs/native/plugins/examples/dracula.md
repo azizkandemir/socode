@@ -32,7 +32,7 @@ Installed from a folder, the key is `local.dracula-theme`; from
   "version": "1.0.0",
   "description": "Dracula's dark palette (and Alucard, its light one) for the app, the editor and the terminal.",
   "license": "MIT",
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "data",
   "contributes": {
     "themes": [

@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "A native plugin in Go with the Go SDK: a command, a counter in its storage, a status item, a notification and a mode drawn with host components.",
   "categories": ["other"],
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "native",
   "pluginApi": 1,
   "main": {

@@ -440,7 +440,7 @@ mod tests {
     use super::*;
 
     fn host() -> Version {
-        Version::parse("0.16.0").unwrap()
+        Version::parse("0.1.0").unwrap()
     }
 
     fn theme_plugin(color: &str) -> tempfile::TempDir {
@@ -448,7 +448,7 @@ mod tests {
         std::fs::write(
             dir.path().join("socode-plugin.json"),
             r#"{"manifestVersion":1,"id":"dracula-theme","name":"Dracula","version":"1.0.0",
-               "engines":{"socode":">=0.16.0"},"execution":"data",
+               "engines":{"socode":">=0.1.0"},"execution":"data",
                "contributes":{"themes":[{"id":"dracula","title":"Dracula","path":"themes/dracula.json"}]}}"#,
         )
         .unwrap();
@@ -542,7 +542,7 @@ mod tests {
     fn engine_and_validation_are_checked_before_copying() {
         let root = tempfile::tempdir().unwrap();
         let plugin = theme_plugin("#1");
-        let old_host = Version::parse("0.15.0").unwrap();
+        let old_host = Version::parse("0.0.9").unwrap();
         assert_eq!(
             stage_folder(root.path(), plugin.path(), &old_host)
                 .unwrap_err()

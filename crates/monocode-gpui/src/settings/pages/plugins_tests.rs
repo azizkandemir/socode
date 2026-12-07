@@ -115,7 +115,7 @@ fn shortcut_plugin() -> tempfile::TempDir {
     std::fs::write(
         dir.path().join("socode-plugin.json"),
         r#"{"manifestVersion":1,"id":"settings-keys","name":"Settings keys","version":"1.0.0",
-            "engines":{"socode":">=0.16.0"},"execution":"data",
+            "engines":{"socode":">=0.1.0"},"execution":"data",
             "contributes":{
               "keybindings":[
                 {"key":"cmd-alt-shift-y","action":"App: Settings"},
@@ -198,7 +198,7 @@ fn a_native_plugin_offers_its_commands_and_its_worker_waits_for_use(cx: &mut Tes
     std::fs::write(
         plugin.path().join("socode-plugin.json"),
         r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
-            "engines":{"socode":">=0.16.0"},"execution":"native","pluginApi":1,
+            "engines":{"socode":">=0.1.0"},"execution":"native","pluginApi":1,
             "main":"main.py","runtime":"python3",
             "contributes":{"commands":[{"id":"deploy","title":"Ops: Deploy"},
                                        {"id":"palette","title":"Palette","action":"App: Command Palette"}]}}"#,

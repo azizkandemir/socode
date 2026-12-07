@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "A script plugin with no build step: a command, a counter in its storage, a status item, a timer, an event and a notification.",
   "categories": ["other"],
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "script",
   "pluginApi": 1,
   "main": "main.js",

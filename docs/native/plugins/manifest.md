@@ -76,8 +76,8 @@ loaded.
 
 `engines.socode` accepts exactly one form: `>=MAJOR.MINOR.PATCH`. Ranges,
 carets, tildes and `*` are refused; the closed grammar keeps compatibility
-checks trivial. A prerelease host (`0.16.0-dev`) ranks below its release but
-still satisfies a range for that same release (`>=0.16.0`), so development
+checks trivial. A prerelease host (`0.1.0-dev`) ranks below its release but
+still satisfies a range for that same release (`>=0.1.0`), so development
 builds load plugins written for them.
 
 A plugin whose range the host does not satisfy is listed with "Needs SOCode
@@ -318,7 +318,7 @@ and a one-line fix.
   "description": "Dracula's dark palette for the app, the editor and the terminal.",
   "author": { "name": "Example Author" },
   "license": "MIT",
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "data",
   "categories": ["themes"],
   "icon": "images/icon.png",
@@ -340,7 +340,7 @@ and a one-line fix.
   "version": "1.0.0",
   "description": "Draw and edit .excalidraw diagrams in the editor.",
   "license": "MIT",
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "web",
   "categories": ["editors"],
   "icon": "images/tab-icon.png",
@@ -378,7 +378,7 @@ and a one-line fix.
   "name": "Launchpad",
   "version": "0.1.0",
   "description": "Cloud control: workloads, logs, builds and guided releases.",
-  "engines": { "socode": ">=0.16.0" },
+  "engines": { "socode": ">=0.1.0" },
   "execution": "native",
   "pluginApi": 1,
   "main": {

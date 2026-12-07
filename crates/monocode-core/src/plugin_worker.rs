@@ -947,7 +947,7 @@ while True:
         std::fs::write(dir.join("main.py"), WORKER.replace("__COMMAND__", command)).unwrap();
         let manifest = Manifest::parse(
             r#"{"manifestVersion":1,"id":"py","name":"Py","version":"1.0.0",
-                "engines":{"socode":">=0.16.0"},"execution":"native","pluginApi":1,
+                "engines":{"socode":">=0.1.0"},"execution":"native","pluginApi":1,
                 "main":"main.py","runtime":"python3",
                 "contributes":{"commands":[{"id":"go","title":"Go"}]}}"#,
         )
