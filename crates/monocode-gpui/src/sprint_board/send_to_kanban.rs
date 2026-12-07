@@ -73,7 +73,7 @@ pub(crate) fn targets(store: &Database, source: &TaskSource) -> Result<Vec<Targe
     let mut notes: Vec<Note> = (store.list_notes()?.into_iter())
         .filter(|note| languages.get(&note.id).is_some_and(|l| l == KANBAN))
         .collect();
-    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    notes.sort_by_key(|note| std::cmp::Reverse(note.updated_at));
     Ok(notes
         .into_iter()
         .map(|note| Target {

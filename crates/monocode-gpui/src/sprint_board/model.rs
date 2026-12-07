@@ -292,7 +292,7 @@ pub(crate) fn kinds<'a>(cards: impl Iterator<Item = &'a Card>) -> Vec<String> {
 pub(crate) fn initials(name: &str) -> String {
     let mut words = name.split_whitespace().filter_map(|w| w.chars().next());
     let first = words.next();
-    let last = words.last();
+    let last = words.next_back();
     first
         .into_iter()
         .chain(last)
@@ -527,7 +527,7 @@ pub(crate) fn rows<'a>(cards: impl Iterator<Item = &'a Card>, swimlane: Swimlane
         Swimlane::None => return rows,
     };
     if swimlane == Swimlane::Assignee {
-        rows.sort_by(|a, b| a.key.to_lowercase().cmp(&b.key.to_lowercase()));
+        rows.sort_by_key(|a| a.key.to_lowercase());
     }
     if let Some(ix) = rows.iter().position(|r| r.key == last) {
         let row = rows.remove(ix);

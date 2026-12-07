@@ -1332,6 +1332,6 @@ mod tests {
 
         // Off again: only this checkout.
         cx.update(|cx| search.update(cx, |s, cx| s.set_all_projects(false, cx)));
-        assert_eq!(cx.update(|cx| search.read(cx).roots.clone()), [a.clone()]);
+        assert_eq!(cx.update(|cx| search.read(cx).roots.clone()), std::slice::from_ref(&a));
     }
 }

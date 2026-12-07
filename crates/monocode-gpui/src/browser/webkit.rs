@@ -693,10 +693,11 @@ mod tests {
     #[gpui::test]
     fn the_offer_skips_listed_and_declined_sites(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            let mut p = crate::settings::Preferences::default();
-            p.browser_webkit_sites = vec!["netflix.com".into()];
-            p.browser_webkit_declined = vec!["tidal.com".into()];
-            cx.set_global(p);
+            cx.set_global(crate::settings::Preferences {
+                browser_webkit_sites: vec!["netflix.com".into()],
+                browser_webkit_declined: vec!["tidal.com".into()],
+                ..Default::default()
+            });
             let mac = cfg!(target_os = "macos");
             assert_eq!(
                 offer_for("https://open.spotify.com/", cx),

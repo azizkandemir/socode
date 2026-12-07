@@ -294,7 +294,8 @@ mod tests {
         let last = text.rfind('x').unwrap();
         assert_eq!(found, [0..1, 8..9, second..second + 1, last..last + 1]);
         // Only inside the window.
-        assert_eq!(occurrences(text, 2..10, "x", &tokens), [8..9]);
+        let second_x = 8..9;
+        assert_eq!(occurrences(text, 2..10, "x", &tokens), [second_x]);
         assert!(occurrences(text, 0..text.len(), "", &tokens).is_empty());
     }
 

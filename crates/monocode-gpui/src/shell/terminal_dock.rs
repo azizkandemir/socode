@@ -188,9 +188,8 @@ impl Shell {
     /// actions and the footer button.
     pub(super) fn terminal_in_title(&self) -> bool {
         #[cfg(test)]
-        if self.terminals_in_dock {
-            return false;
-        }
+        return !self.terminals_in_dock;
+        #[cfg(not(test))]
         true
     }
     /// A shell that ended (`exit`, `logout`, a crash) takes its tab with it, in

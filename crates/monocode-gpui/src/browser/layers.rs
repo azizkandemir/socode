@@ -962,11 +962,11 @@ mod tests {
         // Before a window says which pages it holds, nothing is registered.
         assert!(css_scripts(&one_sent).is_empty());
         let (a, b) = (EntityId::from(1), EntityId::from(2));
-        publish_window(a, &site_layer(".from-a {}"), &[one.clone()]);
+        publish_window(a, &site_layer(".from-a {}"), std::slice::from_ref(&one));
         // A page no window holds yet gets the front window's.
         assert!(css_scripts(&one_sent).last().unwrap().contains(".from-a"));
         assert!(css_scripts(&two_sent).last().unwrap().contains(".from-a"));
-        publish_window(b, &site_layer(".from-b {}"), &[two.clone()]);
+        publish_window(b, &site_layer(".from-b {}"), std::slice::from_ref(&two));
         assert_eq!(
             css_scripts(&one_sent).len(),
             1,
@@ -975,7 +975,7 @@ mod tests {
         let two_scripts = css_scripts(&two_sent);
         assert!(two_scripts.last().unwrap().contains(".from-b"));
         // A change in one window reaches its pages only.
-        publish_window(a, &site_layer(".from-a2 {}"), &[one.clone()]);
+        publish_window(a, &site_layer(".from-a2 {}"), std::slice::from_ref(&one));
         assert!(css_scripts(&one_sent).last().unwrap().contains(".from-a2"));
         assert_eq!(css_scripts(&two_sent), two_scripts);
     }
@@ -1001,7 +1001,7 @@ mod tests {
         attach(&cdp);
         let (a, b) = (EntityId::from(1), EntityId::from(2));
         let mut boosts = site_layer("p {}");
-        publish_window(a, &boosts, &[cdp.clone()]);
+        publish_window(a, &boosts, std::slice::from_ref(&cdp));
         let call = |payload: &str| {
             let event = json!({"method": "Runtime.bindingCalled",
                 "params": {"name": BINDING, "payload": payload, "executionContextId": 3}});
@@ -1025,7 +1025,7 @@ mod tests {
         // A changed Layer has a new version: the old error is gone.
         boosts.rename(boost.id, "Renamed".into());
         assert!(last_error(a, boosts.get(boost.id).unwrap()).is_none());
-        publish_window(a, &boosts, &[cdp.clone()]);
+        publish_window(a, &boosts, std::slice::from_ref(&cdp));
         assert!(STATE.with(|state| state.borrow().errors.is_empty()));
         call(&payload);
         clear_error(a, 1);

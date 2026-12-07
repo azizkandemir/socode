@@ -1845,18 +1845,18 @@ mod tests {
         );
         cx.simulate_input("7");
         cx.run_until_parked();
-        assert_eq!(state(cx).3, true);
+        assert!(state(cx).3);
         let find = cx.debug_bounds("find-query").unwrap();
         cx.simulate_click(
             find.origin + point(px(3.), px(3.)),
             gpui::Modifiers::default(),
         );
         cx.run_until_parked();
-        assert_eq!(state(cx).2, true);
+        assert!(state(cx).2);
         // Closed and opened again, the query is still searched for.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert_eq!(state(cx).4, true, "the editor has the keyboard back");
+        assert!(state(cx).4, "the editor has the keyboard back");
         cx.simulate_keystrokes(&format!("{m}-alt-f"));
         cx.run_until_parked();
         assert_eq!(state(cx), ("$5".into(), 1, false, true, false, false));

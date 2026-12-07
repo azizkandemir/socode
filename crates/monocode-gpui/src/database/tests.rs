@@ -1637,7 +1637,7 @@ fn a_closed_tunnel_is_asked_about_before_it_opens(cx: &mut TestAppContext) {
             view.answer_tunnel(false, cx);
             assert!(view.confirm_tunnel.is_none());
             assert!(!view.expanded.contains(&format!("s:{source}")));
-            assert!(view.nodes.get(&source).is_none());
+            assert!(!view.nodes.contains_key(&source));
             // Accepting connects (which opens the tunnel).
             view.expanded.insert(format!("s:{source}"));
             view.confirm_tunnel = Some(source.clone());

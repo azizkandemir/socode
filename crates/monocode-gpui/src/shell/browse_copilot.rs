@@ -1772,13 +1772,11 @@ mod tests {
 
     #[test]
     fn the_list_shows_the_current_chat_then_running_ones_then_the_newest() {
-        let mut rows = vec![
-            row(1, 100, ChatState::Idle, false),
+        let mut rows = [row(1, 100, ChatState::Idle, false),
             row(2, 300, ChatState::Idle, false),
             row(3, 50, ChatState::Working, false),
             row(4, 10, ChatState::Idle, true),
-            row(5, 20, ChatState::Waiting, false),
-        ];
+            row(5, 20, ChatState::Waiting, false)];
         rows.sort_by_key(|row| (row.section(), std::cmp::Reverse(row.updated_at)));
         let order: Vec<i64> = rows.iter().map(|r| r.id).collect();
         assert_eq!(order, vec![4, 3, 5, 2, 1]);

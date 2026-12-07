@@ -582,8 +582,8 @@ mod tests {
         let mut card = MediaCard::default();
         let a = (1, playing("A"));
         let b = (2, playing("B"));
-        card.record(&[a.clone()]);
-        assert_eq!(source(&card, &[a.clone()], &[]).map(|s| s.0), Some(1));
+        card.record(std::slice::from_ref(&a));
+        assert_eq!(source(&card, std::slice::from_ref(&a), &[]).map(|s| s.0), Some(1));
         // B starts: the card is B's.
         card.record(&[a.clone(), b.clone()]);
         assert_eq!(

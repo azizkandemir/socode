@@ -49,7 +49,7 @@ pub(crate) enum Event {
     /// monday.com took an edit (sheets on their own only), for hosts that
     /// keep a copy of the card.
     #[allow(dead_code)]
-    Changed { item_id: String, card: Card },
+    Changed { item_id: String, card: Box<Card> },
     /// A note for the host to show (hosted sheets only; a sheet on its own
     /// shows it inside).
     Notice(String),
@@ -485,7 +485,7 @@ impl CardDetail {
                 match result {
                     Ok(()) => cx.emit(Event::Changed {
                         item_id: new.id.clone(),
-                        card: new,
+                        card: Box::new(new),
                     }),
                     Err(error) => {
                         if this.card.as_ref() == Some(&new) {

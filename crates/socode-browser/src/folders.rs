@@ -350,10 +350,7 @@ impl Browser {
             .map_or(MAX_FOLDER_DEPTH, |path| path.len() + 1)
         });
         let subtree_depth = folder_depth(&self.spaces[source], id, 0);
-        if parent_depth + subtree_depth > MAX_FOLDER_DEPTH {
-            return false;
-        }
-        true
+        parent_depth + subtree_depth <= MAX_FOLDER_DEPTH
     }
 
     pub fn move_folder(

@@ -1321,7 +1321,8 @@ fn details_tabs_share_the_session_titlebar_in_both_layouts(cx: &mut TestAppConte
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
     // Classic, the only layout, is boxy.
-    for classic in [true] {
+    {
+        let classic = true;
         s.window
             .update(visual, |shell, _, cx| {
                 shell.workspace.new_layout_boxy = classic;
@@ -1478,7 +1479,8 @@ fn mono_details_fit_the_panel_and_closed_panels_keep_the_corner(cx: &mut TestApp
     }
     // Classic, the only layout, is boxy: its panel resizes from its own
     // edge, not a title bar divider.
-    for classic in [true] {
+    {
+        let classic = true;
         s.window
             .update(visual, |shell, _, cx| {
                 shell.workspace.new_layout_boxy = classic;

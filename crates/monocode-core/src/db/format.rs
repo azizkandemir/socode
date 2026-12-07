@@ -376,10 +376,7 @@ fn space_before(prev: Option<&Item>, it: &Item, before_prev: Option<&Item>, unar
         }
         return true;
     }
-    if it.punct("*") && prev.punct(".") {
-        return false;
-    }
-    true
+    !(it.punct("*") && prev.punct("."))
 }
 
 /// `into users (` — a column list, written with a space.

@@ -26,7 +26,7 @@ fn drop_deep(value: Value) {
     let mut stack = vec![value];
     while let Some(mut v) = stack.pop() {
         match &mut v {
-            Value::Array(items) => stack.extend(items.drain(..)),
+            Value::Array(items) => stack.append(items),
             Value::Object(map) => {
                 for (_, child) in std::mem::take(map) {
                     stack.push(child);

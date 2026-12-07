@@ -906,9 +906,12 @@ mod tests {
         );
     }
 
+    /// Every request the fake runner saw: its command and its request.
+    type History = Rc<RefCell<Vec<(String, Option<Request>)>>>;
+
     struct Setup {
         window: WindowHandle<FileEditor>,
-        history: Rc<RefCell<Vec<(String, Option<Request>)>>>,
+        history: History,
         dir: tempfile::TempDir,
         path: String,
     }
@@ -1194,7 +1197,7 @@ mod tests {
                 let input = editor.input.read(cx);
                 assert!(input.annotation_width() > 20., "as wide as its text");
                 assert!(input.annotation_text(0).unwrap().ends_with("Ann"));
-                assert_eq!(row(&rows(editor, cx), "blame").2, true, "checked");
+                assert!(row(&rows(editor, cx), "blame").2, "checked");
                 let commit = editor.caret_commit(cx).expect("the caret's line has one");
                 assert_eq!(commit.subject, "first");
                 assert_eq!(
@@ -1358,7 +1361,7 @@ mod tests {
         assert!(column(visual, &s.path).is_none());
         s.window
             .update(visual, |editor, _, cx| {
-                assert_eq!(row(&rows(editor, cx), "blame").2, false, "unchecked");
+                assert!(!row(&rows(editor, cx), "blame").2, "unchecked");
             })
             .unwrap();
     }

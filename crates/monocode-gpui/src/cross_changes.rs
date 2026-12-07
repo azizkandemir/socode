@@ -665,11 +665,11 @@ mod tests {
                 live
             })
         };
-        assert_eq!(live(visual), [a.clone()]);
+        assert_eq!(live(visual), std::slice::from_ref(&a));
         // Opening the other project folds this one and stops its reads.
         visual.update(|_, cx| view.update(cx, |v, cx| v.toggle_fold(&b.clone(), cx)));
         visual.run_until_parked();
-        assert_eq!(live(visual), [b.clone()]);
+        assert_eq!(live(visual), std::slice::from_ref(&b));
         assert_eq!(visual.update(|_, cx| view.read(cx).surfaces.len()), 2);
         // Folding it shows only the list.
         visual.update(|_, cx| view.update(cx, |v, cx| v.toggle_fold(&b.clone(), cx)));

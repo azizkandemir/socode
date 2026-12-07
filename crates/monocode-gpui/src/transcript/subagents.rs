@@ -56,8 +56,8 @@ impl TranscriptView {
 
     fn agent_calls(&self) -> Vec<(usize, Arc<ToolCall>)> {
         let mut calls = self.subagent_cache.calls.borrow_mut();
-        for ix in calls.len()..self.source.len() {
-            let row = &self.source[ix];
+        let known = calls.len();
+        for row in &self.source[known..] {
             let call = (row.role == "tool")
                 .then(|| serde_json::from_str::<ToolCall>(&row.text).ok())
                 .flatten()

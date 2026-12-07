@@ -192,7 +192,6 @@ fn the_inbox_a_monday_note_and_show_on_sprint_board_lead_to_the_board(cx: &mut T
                 board: "200".into(),
                 board_name: "Sprint 14".into(),
                 mine: true,
-                ..Default::default()
             };
             shell.open_monday_note_board(&note, window, cx);
             assert_eq!(shell.workspace.mode, AppMode::Sprint);
