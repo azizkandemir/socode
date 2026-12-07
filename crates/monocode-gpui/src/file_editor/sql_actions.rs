@@ -441,6 +441,9 @@ mod tests {
     fn execute_and_explain_reach_the_console_and_read_only_sources_refuse_writes(
         cx: &mut TestAppContext,
     ) {
+        // The runs connect for real (and fail) on the database runtime's
+        // threads, which wake this test's tasks from outside the scheduler.
+        cx.executor().allow_parking();
         let s = setup(cx, "q.sql", SCRIPT);
         // Nothing listens on port 1, so a run fails without a server.
         let mut sources = monocode_core::db::DataSourceStore::new(s.db.path()).load();
