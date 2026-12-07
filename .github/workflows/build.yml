@@ -25,7 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS only until the Linux and Windows builds start: monocode-core
+        # does not build there yet (macOS-only code in mcp/login.rs, Unix
+        # file modes in socode-plugins/src/install.rs). Add ubuntu-latest and
+        # windows-latest back with those ports.
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

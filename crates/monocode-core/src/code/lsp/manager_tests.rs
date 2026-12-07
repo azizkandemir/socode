@@ -1133,6 +1133,8 @@ fn a_projects_settings_switch_servers_off_and_name_their_executables() {
     rig.wait_state("ruff", |state| {
         matches!(state, ServerState::ToolNotFound { .. })
     });
+    // basedpyright starts on its own; let it, so it is not counted below.
+    rig.wait_ready("basedpyright");
     rig.manager.close(&a);
 
     // The whole project off: nothing is opened, so nothing needs closing.
