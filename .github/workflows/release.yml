@@ -25,7 +25,7 @@ concurrency:
 jobs:
   release:
     name: Release ${{ github.ref_name }}
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 180
     environment: release
     env:
