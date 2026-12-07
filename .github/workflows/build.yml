@@ -46,7 +46,10 @@ jobs:
           sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
       - run: node --test scripts/native-dependencies.test.mjs scripts/appcast.test.mjs
       - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --all-targets --profile native-dev -- -D warnings
-      - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --profile native-dev
+      - uses: taiki-e/install-action@nextest
+      # Each test in its own process: tests share process-wide services (the
+      # run registry), so in one process one test's leftovers wake the next.
+      - run: cargo nextest run --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --cargo-profile native-dev
 
   desktop:
     name: SOCode (macOS)
@@ -60,7 +63,8 @@ jobs:
       - run: command -v ninja || brew install ninja
       - run: cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check
       - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-cef -p monocode-gpui --all-targets --profile native-dev -- -D warnings
-      - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-cef --profile native-dev
-      - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui --profile native-dev -- --test-threads=1
+      - uses: taiki-e/install-action@nextest
+      # Each test in its own process (see the core job).
+      - run: cargo nextest run --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-cef -p monocode-gpui --cargo-profile native-dev
       - run: cargo build --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui -p monocode-cef -p monocode-core --bin monocode-gpui --bin monocode-cef-helper --bin monocode-pty-exec --profile native-dev
 
