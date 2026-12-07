@@ -4,13 +4,8 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+  # Every pull request: these checks are required to merge into master.
   pull_request:
-    paths:
-      - 'crates/**'
-      - 'vendor/gpui-pre*/**'
-      - 'scripts/*.sh'
-      - 'scripts/*.mjs'
-      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
