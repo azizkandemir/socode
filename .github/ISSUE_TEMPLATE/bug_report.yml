@@ -1,0 +1,92 @@
+name: Bug report
+description: Something in SOCode does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. One problem per issue, please.
+        Security problems go to a [private report](https://github.com/socodehq/socode/security/advisories/new), not here.
+
+  - type: input
+    id: version
+    attributes:
+      label: SOCode version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: macOS version
+      description: SOCode supports macOS 14 Sonoma and later on Apple Silicon.
+      placeholder: "macOS 15.5"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - Chat and sessions
+        - Browser
+        - Editor and files
+        - Git and worktrees
+        - Database view
+        - Run and debug
+        - Plugins
+        - Settings
+        - Installing or updating
+        - Somewhere else
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider CLI
+      description: Only if the problem happens in a session.
+      options:
+        - Not about a session
+        - Claude Code
+        - Codex
+        - Cursor
+        - Grok Build
+        - OpenCode
+        - Antigravity
+        - Pi
+        - omp
+        - fx
+        - Hermes Agent
+        - Devin
+        - Several, or not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead? Screenshots or a screen recording help a lot.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash report
+      description: If SOCode crashed, paste the crash report from Console.app (Crash Reports → SOCode). Remove anything private first.
+      render: text

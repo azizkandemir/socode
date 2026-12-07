@@ -1,0 +1,144 @@
+[package]
+name = "monocode-gpui"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+monocode-core = { path = "../monocode-core" }
+socode-browser = { path = "../socode-browser" }
+socode-plugins = { path = "../socode-plugins" }
+# Link routing rules match parsed addresses (socode_browser::routing).
+url = "2"
+log = "0.4"
+pulldown-cmark = "0.13.5"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
+unicode-segmentation = "1"
+shlex = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+async-channel = "2"
+base64 = "0.22"
+# Attachment chips build their thumbnail sprites directly.
+image = { version = "0.25", default-features = false }
+# The terminal dock: PTY, VT parser and grid (as Zed's terminal uses).
+alacritty_terminal = "0.26"
+# The PTY wrapper that copies a run's output implements alacritty's polling traits.
+polling = "3"
+libc = "0.2"
+rquickjs = "0.14.0"
+# The file editor's native syntax: incremental parses, highlights, folds and
+# syntax errors. Languages without a grammar here use the QuickJS fallback.
+tree-sitter = "0.26"
+tree-sitter-language = "0.1"
+streaming-iterator = "0.1"
+notify = "8.2"
+similar = "2.7"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-css = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-go = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-ruby = "0.23"
+tree-sitter-zig = "1.1"
+# The Remote Control dialog draws its link code from the module matrix.
+qrcode = { version = "0.14", default-features = false }
+
+[features]
+# The unattended self-test of run, code insight and debug in a real window
+# (shell/code_selftest.rs, scripts/code-selftest): GPUI's test support gives
+# it the bounds of what was drawn and the frame as an image.
+selftest = ["gpui/test-support", "dep:gpui_macos"]
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
+tempfile = "3"
+rusqlite.workspace = true
+# The scripted language server and debug adapter the interface tests drive.
+monocode-core = { path = "../monocode-core", features = ["test-support"] }
+
+# The vendored renderer's backdrop-blur marker for frosted popovers.
+[target.'cfg(target_os = "macos")'.dependencies]
+# The browser's Chromium engine. macOS first;
+# Windows and Linux follow later.
+monocode-cef = { path = "../monocode-cef" }
+# SIGCHLD wakeups for the terminal's fork-free PTY (src/terminal/pty.rs), as
+# alacritty_terminal registers them.
+signal-hook = "0.4"
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9" }
+# Only named so that the self-test can turn on the window's render-to-image.
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.9", optional = true, features = ["test-support"] }
+# Pins the native traffic lights to the earlier desktop app's spacing.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSAlert", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSTextField", "NSSecureTextField", "NSText"] }
+raw-window-handle = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKUIDelegate", "WKWindowFeatures", "WKSnapshotConfiguration", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSURL", "NSURLRequest", "NSObject", "NSDictionary"] }
+objc2-user-notifications = "0.3"
+# libmalloc keeps freed large spans dirty, so startup and image churn stayed
+# resident. mimalloc 3 retains churn the same way; the v2 feature pins 2.x.
+mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }
+parking_lot = "0.12"
+
+# The app's crates resolve as one workspace.
+[workspace]
+resolver = "2"
+members = [".", "../monocode-core", "../monocode-cef", "../socode-browser", "../socode-ai", "../socode-plugins"]
+
+[workspace.package]
+version = "0.16.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.40.2", features = ["bundled", "hooks"], default-features = false }
+
+# Exclude the unused screen-capture dependency from all native platforms.
+# Keep the Apple renderer's alpha and font-matching fixes, and macOS windows
+# that restart a stalled display link instead of freezing.
+[patch.crates-io]
+gpui-pre = { path = "../../vendor/gpui-pre" }
+gpui-pre-apple = { path = "../../vendor/gpui-pre-apple" }
+gpui-pre-linux = { path = "../../vendor/gpui-pre-linux" }
+gpui-pre-macos = { path = "../../vendor/gpui-pre-macos" }
+gpui-pre-windows = { path = "../../vendor/gpui-pre-windows" }
+
+# The editor's QuickJS interpreter runs at the speed of its C build; at
+# opt-level 0 it cannot analyze a half-megabyte file within its time budget,
+# so tests and debug builds would see a different editor than releases.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+
+[profile.native-dev]
+inherits = "dev"
+debug = 0
+incremental = false
+
+[profile.native-dev.package."*"]
+opt-level = 1
+
+[profile.native-dev.package.monocode-gpui]
+opt-level = 1

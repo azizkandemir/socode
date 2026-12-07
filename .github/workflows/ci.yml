@@ -1,0 +1,36 @@
+name: Embedded scripts
+
+on:
+  push:
+    branches: [AK/monocode_enhancements]
+  pull_request:
+    paths:
+      - 'scripts/native-editor/**'
+      - 'scripts/native-settings/**'
+      - '.github/workflows/ci.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  embedded-scripts:
+    name: Embedded TypeScript
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: scripts/native-editor
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: scripts/native-editor/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck

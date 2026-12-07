@@ -1,0 +1,68 @@
+# SOCode
+
+SOCode is a native Rust + GPUI app (`crates/monocode-gpui/`, shared services in
+`crates/monocode-core/`, Chromium in `crates/monocode-cef/`, browser logic in
+`crates/socode-browser/` and `crates/socode-ai/`). It began as a fork of
+MonoCode and goes its own way now: there is no web frontend. Releases are
+built with `scripts/release-macos.sh` and the app updates itself with Sparkle
+(`docs/native/release.md`).
+
+## Names
+
+What people see is "SOCode". The bundle identifier is `dev.socode.desktop`
+(helpers `dev.socode.desktop.helper`), the keychain services are
+`dev.socode.desktop.plugins`, `dev.socode.desktop.browser-passwords` and
+`dev.socode.desktop.db`, and the data directories are "SOCode" and "SOCode
+Development". They replaced `dev.usemono.gpui`, `dev.usemono.gpui.*`,
+`com.monocode.db`, "com.monocode.desktop" and "Monocode Development" on
+2026-12-06; the app moves the old directories and keychain items once at
+startup (`crates/monocode-core/src/app_dirs.rs`). Release builds keep all
+their files in "SOCode" and development builds in "SOCode Development"; the
+first release run copies the files older release builds kept in the
+development directory.
+
+Other internal identifiers keep the earlier name on purpose: crate and binary
+names (`monocode-gpui`), `MONOCODE_*` environment variables and the agents'
+MCP server names (`monocode_browser`, …). Do not rename those, or any of the
+names above, without a migration.
+
+## Language
+
+English only, everywhere in the repository, with no exceptions: code,
+identifiers, comments, user-facing strings, commit messages, docs and test
+data. Never write any other language, not even a word or an alias (no
+Turkish keywords, units or tags). Non-ASCII characters may appear only as
+test fixtures that exercise encoding (`ş` as a two-byte, one-UTF-16-unit
+letter, for example), never as words or sentences.
+
+This rule covers what is written into the repository, not the conversation:
+always reply in chat in the language the user writes in.
+
+## Build
+
+`scripts/build.sh` builds the app and, on macOS, `SOCode.app`;
+`scripts/dev.sh` runs it with a separate development database. Both need only
+Rust. Format only the files you touch (`rustfmt --edition 2024`, `--edition
+2021` in `crates/monocode-core`): `cargo fmt --all` rewrites files that were
+never formatted.
+
+## Database
+
+Every change to the database schema raises `SCHEMA_REVISION`
+(`crates/monocode-core/src/store/backup.rs`), so the next release backs the
+database up before migrating it.
+
+## Embedded TypeScript
+
+The editor runs TypeScript from `scripts/native-editor/src/` as an embedded
+bundle for languages without a Tree-sitter grammar in
+`crates/monocode-gpui/src/editor_syntax.rs`, and the settings arcade comes from
+`scripts/native-settings/src/`. After changing either, run `npm run build` in
+`scripts/native-editor` and commit the bundles under
+`crates/monocode-gpui/assets/`, or the app will not see the change.
+
+## UI rules
+
+Every icon-only button has a tooltip naming its action (`theme::icon_button`
+and friends add one from their label; custom icon buttons call
+`.tooltip(theme::tip(...))`).
