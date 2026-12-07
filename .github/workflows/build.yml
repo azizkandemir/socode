@@ -2,13 +2,14 @@ name: SOCode
 
 on:
   push:
-    branches: [AK/monocode_enhancements]
+    branches: [master]
   workflow_dispatch:
   pull_request:
     paths:
       - 'crates/**'
       - 'vendor/gpui-pre*/**'
       - 'scripts/*.sh'
+      - 'scripts/*.mjs'
       - '.github/workflows/build.yml'
 
 permissions:
@@ -39,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
-      - run: node --test scripts/native-dependencies.test.mjs
+      - run: node --test scripts/native-dependencies.test.mjs scripts/appcast.test.mjs
       - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --all-targets --profile native-dev -- -D warnings
       - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --profile native-dev
 

@@ -2,7 +2,7 @@ name: Embedded scripts
 
 on:
   push:
-    branches: [AK/monocode_enhancements]
+    branches: [master]
   pull_request:
     paths:
       - 'scripts/native-editor/**'

@@ -58,6 +58,40 @@ protected by a password you choose (at least 12 characters; or set
    `--package-only` skips the build and packages the `SOCode.app` already in
    the release target directory, to try changes to the disk image quickly.
 
+## Release CI
+
+Pushing a `v<version>` tag runs `.github/workflows/release.yml` on a macOS
+runner. The tag must match the workspace version and
+`whats-new/<version>.md` must exist and pass `socode-whats-new check`;
+versions are `MAJOR.MINOR.PATCH`. The job:
+
+1. imports the release certificate into a temporary keychain and trusts it
+   for code signing, and writes the Sparkle key to a temporary file;
+2. runs `scripts/release-macos.sh`, then mounts the image and checks the
+   app's signature authority, version and `SUPublicEDKey`;
+3. opens the GitHub release `v<version>` with the `.dmg` and its `.sha256`.
+   The notes are the highlights, the body of `whats-new/<version>.md`, the
+   pull requests since the previous tag grouped by label
+   (`.github/release.yml`; `skip-changelog` leaves one out) and a short
+   install paragraph;
+4. adds the release to the appcast (`scripts/appcast.mjs`): it downloads
+   `https://updates.socode.dev/appcast.xml`, puts the new item on top
+   (replacing an item of the same version, so a rerun is safe) and uploads
+   the feed with `PUT https://updates.socode.dev/v1/appcast`. The Worker
+   keeps the feed it replaced under `history/` in its R2 bucket.
+
+Secrets, in the repository's `release` environment:
+
+| Secret | Value |
+|---|---|
+| `SOCODE_RELEASE_P12_BASE64` | `base64 -i SOCode-Release-Signing.p12` |
+| `SOCODE_RELEASE_P12_PASSWORD` | the `.p12` password |
+| `SOCODE_SPARKLE_PRIVATE_KEY` | the content of the file `generate_keys -x` wrote |
+| `SOCODE_APPCAST_TOKEN` | the updates Worker's `APPCAST_TOKEN` secret |
+
+A failed run can be rerun from the Actions page: the release upload uses
+`--clobber` and the appcast item is replaced.
+
 ## The disk image
 
 Opening the `.dmg` shows a 660x400 Finder window without toolbar, sidebar,
