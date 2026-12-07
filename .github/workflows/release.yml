@@ -218,9 +218,10 @@ jobs:
 
       - name: Remove the signing material
         if: always()
+        timeout-minutes: 2
         run: |
+          # The runner is discarded after the job; this only keeps the keys
+          # off its disk meanwhile. Removing the certificate's trust setting
+          # waits for an authorization prompt, so it is left to the VM's end.
           if [ -n "${RELEASE_KEYCHAIN:-}" ]; then security delete-keychain "$RELEASE_KEYCHAIN" || true; fi
-          if [ -f "$RUNNER_TEMP/release.pem" ]; then
-            sudo security remove-trusted-cert -d "$RUNNER_TEMP/release.pem" || true
-          fi
           rm -f "$RUNNER_TEMP/sparkle-private-key" "$RUNNER_TEMP/release.p12" "$RUNNER_TEMP/release.pem"
