@@ -1224,11 +1224,13 @@ fn fetch(request: Request) -> Loaded {
     } else {
         (cached_client(), None)
     };
-    if connected == Some(true) && account.is_none()
-        && let Ok(me) = client.me() {
-            let _ = cache.save_account(&me);
-            account = Some(me);
-        }
+    if connected == Some(true)
+        && account.is_none()
+        && let Ok(me) = client.me()
+    {
+        let _ = cache.save_account(&me);
+        account = Some(me);
+    }
     let mut loaded = Loaded {
         binding: binding.clone(),
         bound,

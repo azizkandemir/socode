@@ -38,21 +38,47 @@ impl WindowSelection {
 
 impl Deref for WindowProjection {
     type Target = Browser;
-    fn deref(&self) -> &Browser { &self.0 }
+    fn deref(&self) -> &Browser {
+        &self.0
+    }
 }
 
 impl Browser {
     pub fn window_selection(&self) -> WindowSelection {
         WindowSelection {
-            collapsed_folders: self.spaces.iter().flat_map(|space| &space.folders).map(|folder| (folder.id, folder.collapsed)).collect(),
-            collapsed_pinned: self.spaces.iter().map(|space| (space.id, space.pinned_collapsed)).collect(),
+            collapsed_folders: self
+                .spaces
+                .iter()
+                .flat_map(|space| &space.folders)
+                .map(|folder| (folder.id, folder.collapsed))
+                .collect(),
+            collapsed_pinned: self
+                .spaces
+                .iter()
+                .map(|space| (space.id, space.pinned_collapsed))
+                .collect(),
             active_space: self.space().id,
             space_index: self.active_space,
-            tabs: self.spaces.iter().map(|space| {
-                (space.id, TabSelection { active: space.active_tab, fallback: fallback(self, space) })
-            }).collect(),
-            panes: self.profiles.values().flat_map(|profile| &profile.favorite_splits).chain(self.spaces.iter().flat_map(|space| &space.splits))
-                .map(|split| (split.id, split.active)).collect(),
+            tabs: self
+                .spaces
+                .iter()
+                .map(|space| {
+                    (
+                        space.id,
+                        TabSelection {
+                            active: space.active_tab,
+                            fallback: fallback(self, space),
+                        },
+                    )
+                })
+                .collect(),
+            panes: self
+                .profiles
+                .values()
+                .flat_map(|profile| &profile.favorite_splits)
+                .chain(self.spaces.iter().flat_map(|space| &space.splits))
+                .map(|split| (split.id, split.active))
+                .collect(),
         }
     }
 
@@ -69,8 +95,19 @@ impl Browser {
 
     /// Library's Restore returns inventory without changing this window's page.
     /// The profile argument is the owner captured by the painted Archive row.
-    pub fn restore_archived_in_background(&mut self, id: TabId, profile: crate::UserProfileId, now: std::time::SystemTime) -> Option<TabId> {
-        if !self.archive.iter().any(|entry| entry.tab.id == id && entry.user_profile_id == profile) { return None; }
+    pub fn restore_archived_in_background(
+        &mut self,
+        id: TabId,
+        profile: crate::UserProfileId,
+        now: std::time::SystemTime,
+    ) -> Option<TabId> {
+        if !self
+            .archive
+            .iter()
+            .any(|entry| entry.tab.id == id && entry.user_profile_id == profile)
+        {
+            return None;
+        }
         let selection = self.window_selection();
         let restored = self.restore_archived(id, now);
         self.apply_window_selection(&selection);
@@ -86,7 +123,11 @@ impl Browser {
     /// Select the originating window, perform an edit on the shared model,
     /// then remember that window's resulting selection. The model retains
     /// the last edited window's selection as its session restoration default.
-    pub fn edit_in_window<R>(&mut self, selection: &mut WindowSelection, edit: impl FnOnce(&mut Browser) -> R) -> R {
+    pub fn edit_in_window<R>(
+        &mut self,
+        selection: &mut WindowSelection,
+        edit: impl FnOnce(&mut Browser) -> R,
+    ) -> R {
         self.apply_window_selection(selection);
         let result = edit(self);
         *selection = self.window_selection();
@@ -94,46 +135,91 @@ impl Browser {
     }
 
     fn apply_window_selection(&mut self, selection: &WindowSelection) {
-        self.active_space = self.spaces.iter().position(|space| space.id == selection.active_space)
+        self.active_space = self
+            .spaces
+            .iter()
+            .position(|space| space.id == selection.active_space)
             .unwrap_or_else(|| selection.space_index.min(self.spaces.len() - 1));
         for space in &mut self.spaces {
-            if let Some(collapsed) = selection.collapsed_pinned.get(&space.id) { space.pinned_collapsed = *collapsed; }
-            for folder in &mut space.folders {
-                if let Some(collapsed) = selection.collapsed_folders.get(&folder.id) { folder.collapsed = *collapsed; }
+            if let Some(collapsed) = selection.collapsed_pinned.get(&space.id) {
+                space.pinned_collapsed = *collapsed;
             }
-            let favorites: Vec<_> = self.profiles[&space.user_profile_id].favorites.iter().map(|tab| tab.id).collect();
+            for folder in &mut space.folders {
+                if let Some(collapsed) = selection.collapsed_folders.get(&folder.id) {
+                    folder.collapsed = *collapsed;
+                }
+            }
+            let favorites: Vec<_> = self.profiles[&space.user_profile_id]
+                .favorites
+                .iter()
+                .map(|tab| tab.id)
+                .collect();
             let valid = |id| favorites.contains(&id) || space.tabs().any(|tab| tab.id == id);
             let active = selection.tabs.get(&space.id).and_then(|saved| {
                 let active = saved.active?;
-                if valid(active) { Some(active) }
-                else { saved.fallback.iter().copied().find(|id| valid(*id)) }
+                if valid(active) {
+                    Some(active)
+                } else {
+                    saved.fallback.iter().copied().find(|id| valid(*id))
+                }
             });
             space.active_tab = active;
         }
-        for split in self.profiles.values_mut().flat_map(|profile| &mut profile.favorite_splits).chain(self.spaces.iter_mut().flat_map(|space| &mut space.splits)) {
-            if let Some(active) = selection.panes.get(&split.id).filter(|id| split.panes.contains(id)) {
+        for split in self
+            .profiles
+            .values_mut()
+            .flat_map(|profile| &mut profile.favorite_splits)
+            .chain(self.spaces.iter_mut().flat_map(|space| &mut space.splits))
+        {
+            if let Some(active) = selection
+                .panes
+                .get(&split.id)
+                .filter(|id| split.panes.contains(id))
+            {
                 split.active = *active;
             }
         }
         // The selected pane takes precedence if a group changed while this
         // window was inactive, including a split that did not exist before.
-        let selected: Vec<_> = self.spaces.iter().enumerate().filter(|(index, _)| *index != self.active_space)
-            .filter_map(|(_, space)| space.active_tab).chain(self.space().active_tab).collect();
-        for tab in selected { self.note_split_focus(tab); }
+        let selected: Vec<_> = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != self.active_space)
+            .filter_map(|(_, space)| space.active_tab)
+            .chain(self.space().active_tab)
+            .collect();
+        for tab in selected {
+            self.note_split_focus(tab);
+        }
     }
 }
 
 fn fallback(browser: &Browser, space: &Space) -> Vec<TabId> {
-    let Some(active) = space.active_tab else { return Vec::new(); };
+    let Some(active) = space.active_tab else {
+        return Vec::new();
+    };
     let mut candidates = Vec::new();
     if let Some(split) = browser.split_for(active) {
         candidates.extend(neighbors(&split.panes, active));
     }
-    let section = if space.today.iter().any(|tab| tab.id == active) { &space.today }
-        else if space.pinned.iter().any(|tab| tab.id == active) { &space.pinned }
-        else { &browser.profiles[&space.user_profile_id].favorites };
-    candidates.extend(neighbors(&section.iter().map(|tab| tab.id).collect::<Vec<_>>(), active));
-    candidates.extend(space.tabs().chain(&browser.profiles[&space.user_profile_id].favorites).map(|tab| tab.id));
+    let section = if space.today.iter().any(|tab| tab.id == active) {
+        &space.today
+    } else if space.pinned.iter().any(|tab| tab.id == active) {
+        &space.pinned
+    } else {
+        &browser.profiles[&space.user_profile_id].favorites
+    };
+    candidates.extend(neighbors(
+        &section.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+        active,
+    ));
+    candidates.extend(
+        space
+            .tabs()
+            .chain(&browser.profiles[&space.user_profile_id].favorites)
+            .map(|tab| tab.id),
+    );
     let mut seen = std::collections::HashSet::from([active]);
     candidates.retain(|id| seen.insert(*id));
     candidates
@@ -141,7 +227,11 @@ fn fallback(browser: &Browser, space: &Space) -> Vec<TabId> {
 
 fn neighbors(ids: &[TabId], active: TabId) -> impl Iterator<Item = TabId> + '_ {
     let index = ids.iter().position(|id| *id == active).unwrap_or(ids.len());
-    ids.get(index + 1..).unwrap_or_default().iter().chain(ids[..index].iter().rev()).copied()
+    ids.get(index + 1..)
+        .unwrap_or_default()
+        .iter()
+        .chain(ids[..index].iter().rev())
+        .copied()
 }
 
 #[cfg(test)]
@@ -178,14 +268,26 @@ mod tests {
         let first = profile.new_tab("https://first", NOW);
         let mut a = profile.window_selection();
         let mut b = profile.new_window_selection();
-        let second = profile.edit_in_window(&mut b, |profile| profile.new_tab("https://second", NOW));
+        let second =
+            profile.edit_in_window(&mut b, |profile| profile.new_tab("https://second", NOW));
         assert_ne!(first, second);
-        assert_eq!(profile.window_projection(&a).active_tab().unwrap().id, first);
-        assert_eq!(profile.window_projection(&b).active_tab().unwrap().id, second);
-        profile.edit_in_window(&mut a, |profile| profile.navigate(first, "https://first/changed"));
+        assert_eq!(
+            profile.window_projection(&a).active_tab().unwrap().id,
+            first
+        );
+        assert_eq!(
+            profile.window_projection(&b).active_tab().unwrap().id,
+            second
+        );
+        profile.edit_in_window(&mut a, |profile| {
+            profile.navigate(first, "https://first/changed")
+        });
         let window_b = profile.window_projection(&b);
         assert_eq!(window_b.active_tab().unwrap().id, second);
-        assert_eq!(window_b.all_tabs().find(|tab| tab.id == first).unwrap().url, "https://first/changed");
+        assert_eq!(
+            window_b.all_tabs().find(|tab| tab.id == first).unwrap().url,
+            "https://first/changed"
+        );
         assert_eq!(window_b.all_tabs().count(), 2);
         assert_eq!(profile.active_tab().unwrap().id, first);
     }
@@ -203,7 +305,10 @@ mod tests {
         });
         profile.edit_in_window(&mut a, |profile| profile.move_space(work, 0));
         assert_eq!(profile.window_projection(&a).space().name, "Personal");
-        assert_eq!(profile.window_projection(&a).active_tab().unwrap().id, personal);
+        assert_eq!(
+            profile.window_projection(&a).active_tab().unwrap().id,
+            personal
+        );
         assert_eq!(profile.window_projection(&b).space().name, "Work");
     }
 
@@ -221,8 +326,14 @@ mod tests {
             profile.activate_tab(oldest, NOW);
             profile.close_tab(middle, NOW);
         });
-        assert_eq!(profile.window_projection(&a).active_tab().unwrap().id, oldest);
-        assert_eq!(profile.window_projection(&b).active_tab().unwrap().id, oldest);
+        assert_eq!(
+            profile.window_projection(&a).active_tab().unwrap().id,
+            oldest
+        );
+        assert_eq!(
+            profile.window_projection(&b).active_tab().unwrap().id,
+            oldest
+        );
         assert!(profile.window_projection(&empty).active_tab().is_none());
         assert_eq!(profile.archive.len(), 1);
     }
@@ -232,7 +343,9 @@ mod tests {
         let mut profile = Browser::new();
         let left = profile.new_tab("https://left", NOW);
         let right = profile.new_tab("https://right", NOW);
-        profile.add_split(left, right, Placement::Right, NOW).unwrap();
+        profile
+            .add_split(left, right, Placement::Right, NOW)
+            .unwrap();
         profile.activate_tab(left, NOW);
         let a = profile.window_selection();
         let mut b = profile.window_selection();
@@ -245,8 +358,13 @@ mod tests {
         assert_eq!(window_a.active_split().unwrap().active, left);
         assert_eq!(window_b.active_split().unwrap().active, right);
         assert_eq!(window_a.active_split().unwrap().axis, Axis::Vertical);
-        assert_eq!(window_a.active_split().unwrap().panes, window_b.active_split().unwrap().panes);
-        profile.edit_in_window(&mut b, |profile| { profile.close_split_pane(right, NOW); });
+        assert_eq!(
+            window_a.active_split().unwrap().panes,
+            window_b.active_split().unwrap().panes
+        );
+        profile.edit_in_window(&mut b, |profile| {
+            profile.close_split_pane(right, NOW);
+        });
         assert_eq!(profile.window_projection(&a).active_tab().unwrap().id, left);
         assert_eq!(profile.window_projection(&b).active_tab().unwrap().id, left);
     }
@@ -256,11 +374,17 @@ mod tests {
         let mut profile = Browser::new();
         let left = profile.new_tab("https://left", NOW);
         let right = profile.new_tab("https://right", NOW);
-        profile.add_split(left, right, Placement::Right, NOW).unwrap();
+        profile
+            .add_split(left, right, Placement::Right, NOW)
+            .unwrap();
         profile.activate_tab(right, NOW);
         let mut window = profile.window_selection();
-        let source = profile.edit_in_window(&mut window, |profile| profile.new_tab("view-source:https://right", NOW));
-        profile.edit_in_window(&mut window, |profile| { profile.close_tab(source, NOW); });
+        let source = profile.edit_in_window(&mut window, |profile| {
+            profile.new_tab("view-source:https://right", NOW)
+        });
+        profile.edit_in_window(&mut window, |profile| {
+            profile.close_tab(source, NOW);
+        });
         let projected = profile.window_projection(&window);
         assert_eq!(projected.active_tab().unwrap().id, right);
         assert_eq!(projected.active_split().unwrap().active, right);
@@ -284,10 +408,19 @@ mod tests {
         let window_b = profile.window_projection(&b);
         assert_eq!(window_a.space().name, "Personal");
         assert_eq!(window_b.space().name, "Work");
-        assert_eq!(window_a.active_tab().unwrap().url, "https://favorite/changed");
-        assert_eq!(window_a.active_tab().unwrap().id, window_b.active_tab().unwrap().id);
+        assert_eq!(
+            window_a.active_tab().unwrap().url,
+            "https://favorite/changed"
+        );
+        assert_eq!(
+            window_a.active_tab().unwrap().id,
+            window_b.active_tab().unwrap().id
+        );
         assert!(profile.spaces.iter().all(|space| space.pinned.is_empty()));
-        assert!(profile.spaces.iter().all(|space| space.today.iter().all(|tab| tab.id != favorite)));
+        assert!(profile
+            .spaces
+            .iter()
+            .all(|space| space.today.iter().all(|tab| tab.id != favorite)));
     }
 
     #[test]
@@ -299,7 +432,14 @@ mod tests {
         let selection = profile.window_selection();
         let encoded = serde_json::to_string(&selection).unwrap();
         let restored = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(profile.window_projection(&restored).active_tab().unwrap().url, "https://work");
+        assert_eq!(
+            profile
+                .window_projection(&restored)
+                .active_tab()
+                .unwrap()
+                .url,
+            "https://work"
+        );
         profile.spaces.remove(1);
         let projected = profile.window_projection(&restored);
         assert_eq!(projected.space().name, "Personal");
@@ -311,7 +451,9 @@ mod tests {
         let mut profile = Browser::new();
         let left = profile.new_tab("https://left", NOW);
         let right = profile.new_tab("https://right", NOW);
-        profile.add_split(left, right, Placement::Right, NOW).unwrap();
+        profile
+            .add_split(left, right, Placement::Right, NOW)
+            .unwrap();
         profile.favorite_tab(left);
         profile.activate_tab(left, NOW);
         profile.add_space("Work", 40.);
@@ -324,7 +466,14 @@ mod tests {
         let projected = profile.window_projection(&personal);
         assert_eq!(projected.active_split().unwrap().active, left);
         assert_eq!(projected.spaces[1].active_tab, Some(right));
-        assert_eq!(profile.window_projection(&work).active_split().unwrap().active, right);
+        assert_eq!(
+            profile
+                .window_projection(&work)
+                .active_split()
+                .unwrap()
+                .active,
+            right
+        );
         assert_eq!(personal.selected_tabs().count(), 2);
         assert_eq!(crate::session::to_json(&profile), original);
     }
@@ -345,8 +494,14 @@ mod archive_background_tests {
         browser.switch_space(1);
         let current = browser.new_tab("https://selected.example/", now);
         let foreign = browser.create_user_profile("Foreign").unwrap();
-        assert_eq!(browser.restore_archived_in_background(restored, foreign, now), None);
-        assert_eq!(browser.restore_archived_in_background(restored, profile, now), Some(restored));
+        assert_eq!(
+            browser.restore_archived_in_background(restored, foreign, now),
+            None
+        );
+        assert_eq!(
+            browser.restore_archived_in_background(restored, profile, now),
+            Some(restored)
+        );
         assert_eq!(browser.space().id, other);
         assert_eq!(browser.space().active_tab, Some(current));
         assert_eq!(browser.spaces[0].active_tab, None);

@@ -338,20 +338,16 @@ mod tests {
         let sent = &script.calls("Runtime.evaluate")[0];
         assert_eq!(sent["contextId"], 4);
         assert_eq!(sent["userGesture"], true);
-        assert!(
-            sent["expression"]
-                .as_str()
-                .unwrap()
-                .ends_with("__monocodePlayback('nexttrack')")
-        );
+        assert!(sent["expression"]
+            .as_str()
+            .unwrap()
+            .ends_with("__monocodePlayback('nexttrack')"));
         assert!(watch.picture_in_picture(&cdp, true));
         let sent = &script.calls("Runtime.evaluate")[1];
-        assert!(
-            sent["expression"]
-                .as_str()
-                .unwrap()
-                .contains("requestPictureInPicture")
-        );
+        assert!(sent["expression"]
+            .as_str()
+            .unwrap()
+            .contains("requestPictureInPicture"));
 
         // Other bindings, garbage and iframes' sessions are not ours.
         script.emit(

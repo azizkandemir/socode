@@ -176,14 +176,10 @@ mod tests {
             Some(LinkDestination::MostRecentSpace)
         );
         assert_eq!(routes.resolve(&browser, "file:///private/test", None), None);
-        assert!(
-            !LinkMatch::Domain("example.com".into())
-                .matches(&url::Url::parse("https://badexample.com").unwrap(), None)
-        );
-        assert!(
-            !LinkMatch::Contains("".into())
-                .matches(&url::Url::parse("https://example.com").unwrap(), None)
-        );
+        assert!(!LinkMatch::Domain("example.com".into())
+            .matches(&url::Url::parse("https://badexample.com").unwrap(), None));
+        assert!(!LinkMatch::Contains("".into())
+            .matches(&url::Url::parse("https://example.com").unwrap(), None));
         browser.settings.air_traffic_control = Some(routes.clone());
         let loaded = crate::session::from_json(&crate::session::to_json(&browser)).unwrap();
         assert_eq!(loaded.settings.routing(), routes);

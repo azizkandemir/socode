@@ -4,7 +4,7 @@
 //! callback would hang an extension that uses the webextension polyfill.
 
 use rquickjs::{Context, Function, Runtime};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::{manifest::Manifest, scripts::SHIM};
 

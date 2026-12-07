@@ -2487,14 +2487,20 @@ fn a_merge_conflict_is_read_resolved_and_committed() {
         .collect();
     assert_eq!(
         names,
-        [("gone.txt", "Deleted by them"), ("same.txt", "Both modified")]
+        [
+            ("gone.txt", "Deleted by them"),
+            ("same.txt", "Both modified")
+        ]
     );
     let sides = conflict_sides(root, "same.txt").unwrap();
     assert_eq!(sides.base, "one\ntwo\nthree\n");
     assert_eq!(sides.ours, "one\nmain\nthree\n");
     assert_eq!(sides.theirs, "one\ntopic\nthree\n");
     assert!(!sides.opaque);
-    assert!(continue_after_conflicts(root).is_err(), "files still conflict");
+    assert!(
+        continue_after_conflicts(root).is_err(),
+        "files still conflict"
+    );
     resolve_conflict_content(root, "same.txt", "one\nmain and topic\nthree\n").unwrap();
     // Their side deleted the file: taking theirs removes it.
     resolve_conflict_with(root, "gone.txt", Side::Theirs).unwrap();

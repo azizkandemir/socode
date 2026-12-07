@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use super::{Reply, invalid, quote};
+use super::{invalid, quote, Reply};
 use crate::browser::{Host, Scope, ToolOutput, WatchEvery, WatchInfo, WatchSpec};
 
 /// The first line of every watch's Automation prompt: how the app tells
@@ -363,7 +363,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::fake::{Driver, FakeHost, text};
+    use super::super::fake::{text, Driver, FakeHost};
     use super::*;
 
     fn host() -> Rc<FakeHost> {
@@ -524,7 +524,11 @@ mod tests {
         host.read_only.set(true);
         let mut driver = Driver::new(&host);
         let out = driver.run("browser_watches", json!({}));
-        assert!(!text(&out).starts_with("browser_read_only"), "{}", text(&out));
+        assert!(
+            !text(&out).starts_with("browser_read_only"),
+            "{}",
+            text(&out)
+        );
         assert!(super::super::schema::is_read_only("browser_watches"));
         assert!(!super::super::NEEDS_APPROVAL.contains(&"browser_watches"));
     }

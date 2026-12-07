@@ -36,12 +36,10 @@ fn only_web_pages_are_kept() {
             .unwrap(),
         None
     );
-    assert!(
-        store
-            .visits("default", &Query::default())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store
+        .visits("default", &Query::default())
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -207,12 +205,10 @@ fn deleting_a_visit_a_range_a_url_or_everything() {
 
     // The last day of /p: b's visit; a's goes with its last visit.
     store.delete_range(Some("/p"), NOW - DAY, NOW + 1).unwrap();
-    assert!(
-        store
-            .entries(Some("/p"), "", Order::Recent, 10)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store
+        .entries(Some("/p"), "", Order::Recent, 10)
+        .unwrap()
+        .is_empty());
     assert_eq!(
         store
             .entries(Some("/q"), "", Order::Recent, 10)
@@ -225,12 +221,10 @@ fn deleting_a_visit_a_range_a_url_or_everything() {
         .record("/p", "https://a.test/", "", Transition::Link, NOW)
         .unwrap();
     store.delete_url(Some("/p"), "https://a.test/").unwrap();
-    assert!(
-        store
-            .entries(Some("/p"), "", Order::Recent, 10)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store
+        .entries(Some("/p"), "", Order::Recent, 10)
+        .unwrap()
+        .is_empty());
 
     store
         .record("/p", "https://a.test/", "", Transition::Link, NOW)
@@ -238,12 +232,10 @@ fn deleting_a_visit_a_range_a_url_or_everything() {
     store.clear(Some("/q")).unwrap();
     assert_eq!(store.entries(None, "", Order::Recent, 10).unwrap().len(), 1);
     store.clear(None).unwrap();
-    assert!(
-        store
-            .visits("default", &Query::default())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store
+        .visits("default", &Query::default())
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

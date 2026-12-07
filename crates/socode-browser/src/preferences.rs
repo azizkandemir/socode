@@ -3,7 +3,9 @@ use crate::{Browser, SpaceId};
 
 impl Browser {
     pub fn set_space_header(&mut self, space: SpaceId, visible: bool) -> bool {
-        let Some(space) = self.spaces.iter_mut().find(|entry| entry.id == space) else { return false; };
+        let Some(space) = self.spaces.iter_mut().find(|entry| entry.id == space) else {
+            return false;
+        };
         let changed = space.show_header != visible;
         space.show_header = visible;
         changed
@@ -25,8 +27,12 @@ mod tests {
             browser.switch_space(index);
             let a = browser.new_tab(format!("https://{index}-a.example"), SystemTime::UNIX_EPOCH);
             let b = browser.new_tab(format!("https://{index}-b.example"), SystemTime::UNIX_EPOCH);
-            browser.add_split(a, b, Placement::Right, SystemTime::UNIX_EPOCH).unwrap();
-            let folder = browser.create_folder(browser.space().id, None, "Folder").unwrap();
+            browser
+                .add_split(a, b, Placement::Right, SystemTime::UNIX_EPOCH)
+                .unwrap();
+            let folder = browser
+                .create_folder(browser.space().id, None, "Folder")
+                .unwrap();
             browser.move_item_to_folder(a, folder);
         }
         let json = session::to_json(&browser);
@@ -37,20 +43,45 @@ mod tests {
                     browser.switch_space(active);
                     let active_id = browser.space().id;
                     let active_tab = browser.space().active_tab;
-                    let snapshots: Vec<_> = browser.spaces.iter().map(|space| (space.id, serde_json::to_value(space).unwrap())).collect();
-                    let mut expected: Vec<_> = browser.spaces.iter().map(|space| space.id).collect();
+                    let snapshots: Vec<_> = browser
+                        .spaces
+                        .iter()
+                        .map(|space| (space.id, serde_json::to_value(space).unwrap()))
+                        .collect();
+                    let mut expected: Vec<_> =
+                        browser.spaces.iter().map(|space| space.id).collect();
                     let moved = expected.remove(source);
                     expected.insert(destination, moved);
-                    assert_eq!(browser.move_space(moved, destination), source != destination);
-                    assert_eq!(browser.spaces.iter().map(|space| space.id).collect::<Vec<_>>(), expected);
+                    assert_eq!(
+                        browser.move_space(moved, destination),
+                        source != destination
+                    );
+                    assert_eq!(
+                        browser
+                            .spaces
+                            .iter()
+                            .map(|space| space.id)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
                     assert_eq!(browser.space().id, active_id);
                     assert_eq!(browser.space().active_tab, active_tab);
                     for space in &browser.spaces {
-                        assert_eq!(serde_json::to_value(space).unwrap(), snapshots.iter().find(|(id, _)| *id == space.id).unwrap().1);
+                        assert_eq!(
+                            serde_json::to_value(space).unwrap(),
+                            snapshots.iter().find(|(id, _)| *id == space.id).unwrap().1
+                        );
                     }
                     let loaded = session::from_json(&session::to_json(&browser)).unwrap();
                     assert_eq!(loaded.space().id, active_id);
-                    assert_eq!(loaded.spaces.iter().map(|space| space.id).collect::<Vec<_>>(), expected);
+                    assert_eq!(
+                        loaded
+                            .spaces
+                            .iter()
+                            .map(|space| space.id)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
                 }
             }
         }
@@ -69,15 +100,30 @@ mod tests {
     #[test]
     fn old_sessions_enable_headers_and_favorites_ordering_and_new_preferences_persist() {
         let browser = Browser::new();
-        let mut json: serde_json::Value = serde_json::from_str(&session::to_json(&browser)).unwrap();
-        json["profiles"]["1"].as_object_mut().unwrap().remove("include_favorites_in_ordering");
-        json["spaces"][0].as_object_mut().unwrap().remove("show_header");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&session::to_json(&browser)).unwrap();
+        json["profiles"]["1"]
+            .as_object_mut()
+            .unwrap()
+            .remove("include_favorites_in_ordering");
+        json["spaces"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("show_header");
         let mut loaded = session::from_json(&json.to_string()).unwrap();
-        assert!(loaded.active_user_profile().include_favorites_in_ordering && loaded.space().show_header);
-        loaded.active_user_profile_mut().include_favorites_in_ordering = false;
+        assert!(
+            loaded.active_user_profile().include_favorites_in_ordering
+                && loaded.space().show_header
+        );
+        loaded
+            .active_user_profile_mut()
+            .include_favorites_in_ordering = false;
         loaded.set_space_header(loaded.space().id, false);
         let loaded = session::from_json(&session::to_json(&loaded)).unwrap();
-        assert!(!loaded.active_user_profile().include_favorites_in_ordering && !loaded.space().show_header);
+        assert!(
+            !loaded.active_user_profile().include_favorites_in_ordering
+                && !loaded.space().show_header
+        );
     }
 
     #[test]
@@ -91,7 +137,9 @@ mod tests {
         let local = browser.new_tab("https://local", now);
         browser.activate_item(Some(0), now);
         assert_eq!(browser.active_tab().unwrap().id, b);
-        browser.active_user_profile_mut().include_favorites_in_ordering = false;
+        browser
+            .active_user_profile_mut()
+            .include_favorites_in_ordering = false;
         browser.activate_item(Some(0), now);
         assert_eq!(browser.active_tab().unwrap().id, local);
         browser.activate_item(None, now);

@@ -369,12 +369,11 @@ mod tests {
         assert_eq!(reg.get(&id).unwrap().held.as_ref().unwrap().version, "1.2");
         assert_eq!(reg.approve_held(&id).unwrap().as_deref(), Some("1.2"));
         assert_eq!(reg.get(&id).unwrap().version, "1.2");
-        assert!(
-            reg.get(&id)
-                .unwrap()
-                .granted_permissions
-                .contains(&"clipboardRead".to_string())
-        );
+        assert!(reg
+            .get(&id)
+            .unwrap()
+            .granted_permissions
+            .contains(&"clipboardRead".to_string()));
         reg.set_enabled(&id, false).unwrap();
         assert!(reg.enabled().is_empty());
         let data = reg.data_dir("default", &id);
@@ -413,9 +412,8 @@ mod tests {
             .unwrap_or_default();
         assert!(left.is_empty());
         assert!(reg.list().is_empty());
-        assert!(
-            reg.install_crx(&package(&key, "1.0", &[]), None, true)
-                .is_err()
-        );
+        assert!(reg
+            .install_crx(&package(&key, "1.0", &[]), None, true)
+            .is_err());
     }
 }

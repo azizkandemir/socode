@@ -8,7 +8,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::snapshot::Refs;
 use crate::browser::{CdpClient, CdpError, PageId, Scope, Subscription};

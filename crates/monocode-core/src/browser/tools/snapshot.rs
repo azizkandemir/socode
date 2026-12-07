@@ -616,7 +616,7 @@ fn line_ref(line: &str) -> Option<&str> {
 /// `~ ` lines of an element whose ref stayed but whose line changed (its
 /// new line). The lines keep their indent after the mark.
 pub fn delta(old: &[String], new: &[String]) -> Vec<String> {
-    use similar::{Algorithm, DiffOp, capture_diff_slices};
+    use similar::{capture_diff_slices, Algorithm, DiffOp};
     let ops = capture_diff_slices(Algorithm::Myers, old, new);
     let mut removed: Vec<&str> = Vec::new();
     let mut added: Vec<&str> = Vec::new();

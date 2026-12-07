@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::browser::{CdpClient, CdpError, Subscription};
 
@@ -457,12 +457,10 @@ mod tests {
         assert_eq!(call["executionContextId"], 12);
         assert_eq!(call["arguments"][1]["value"], "s3cret!");
         // The password is an argument, never part of code the page could see.
-        assert!(
-            !call["functionDeclaration"]
-                .as_str()
-                .unwrap()
-                .contains("s3cret")
-        );
+        assert!(!call["functionDeclaration"]
+            .as_str()
+            .unwrap()
+            .contains("s3cret"));
     }
 
     #[test]

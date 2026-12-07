@@ -5,9 +5,9 @@
 //! there (a window can show several, in groups side by side), the one they
 //! focused or brought up last.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use super::pattern::{PatternSet, glob};
+use super::pattern::{glob, PatternSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabInfo {

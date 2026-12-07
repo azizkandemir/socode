@@ -1,7 +1,7 @@
 //! Pane closure is asymmetric in Arc: Undo reconstructs the group while
 //! retaining the surviving selection; Redo archives the entire restored item.
 use super::{insertion_index, locate, pool_mut, PinState, Scope, SidebarEdit};
-use crate::{ArchiveReason, Browser, SpaceId, Tab, TabId, folders::PinnedItem, splits::SplitView};
+use crate::{folders::PinnedItem, splits::SplitView, ArchiveReason, Browser, SpaceId, Tab, TabId};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug)]
@@ -18,22 +18,55 @@ impl PaneCapture {
     pub(crate) fn new(browser: &Browser, closed: TabId) -> Option<Self> {
         let before = PinState::capture(browser, closed)?;
         let split = browser.split_for(closed)?.clone();
-        let space = match before.tabs[0].scope { Scope::Favorites(_) => browser.space().id, Scope::Space(id, _) => id };
-        Some(Self(PaneEdit { closed, space, before, split, whole_archived: false }))
+        let space = match before.tabs[0].scope {
+            Scope::Favorites(_) => browser.space().id,
+            Scope::Space(id, _) => id,
+        };
+        Some(Self(PaneEdit {
+            closed,
+            space,
+            before,
+            split,
+            whole_archived: false,
+        }))
     }
-    pub(crate) fn record(self, browser: &mut Browser) { browser.sidebar_history.record(SidebarEdit::Pane(self.0)); }
-    pub(super) fn finish(self) -> PaneEdit { self.0 }
+    pub(crate) fn record(self, browser: &mut Browser) {
+        browser.sidebar_history.record(SidebarEdit::Pane(self.0));
+    }
+    pub(super) fn finish(self) -> PaneEdit {
+        self.0
+    }
 }
 
 impl PaneEdit {
     pub(super) fn apply(&mut self, redo: bool, browser: &mut Browser, now: SystemTime) -> bool {
-        if browser.spaces.iter().find(|space| space.id == self.space).is_none_or(|space| space.user_profile_id != self.before.user_profile_id) { return false; }
-        let Some(space_index) = browser.spaces.iter().position(|space| space.id == self.space) else { return false; };
+        if browser
+            .spaces
+            .iter()
+            .find(|space| space.id == self.space)
+            .is_none_or(|space| space.user_profile_id != self.before.user_profile_id)
+        {
+            return false;
+        }
+        let Some(space_index) = browser
+            .spaces
+            .iter()
+            .position(|space| space.id == self.space)
+        else {
+            return false;
+        };
         let scope = self.before.tabs[0].scope;
         if redo {
-            let Some(current) = browser.split_for(self.split.anchor) else { return false; };
-            if current.id != self.split.id || current.panes.len() != self.split.panes.len()
-                || !current.panes.iter().all(|id| self.split.panes.contains(id) && locate(browser, *id).is_some_and(|(place, _)| place == scope)) {
+            let Some(current) = browser.split_for(self.split.anchor) else {
+                return false;
+            };
+            if current.id != self.split.id
+                || current.panes.len() != self.split.panes.len()
+                || !current.panes.iter().all(|id| {
+                    self.split.panes.contains(id)
+                        && locate(browser, *id).is_some_and(|(place, _)| place == scope)
+                })
+            {
                 return false;
             }
             let split = current.clone();
@@ -41,35 +74,76 @@ impl PaneEdit {
             // Record current state so repeated Undo preserves subsequent page,
             // group customization, ordering and geometry changes.
             browser.active_space = space_index;
-            if !browser.archive_split_for_redo(split.anchor, now) { return false; }
+            if !browser.archive_split_for_redo(split.anchor, now) {
+                return false;
+            }
             self.before = before;
             self.split = split;
             self.whole_archived = true;
             return true;
         }
-        if self.whole_archived { return self.restore_group(browser, space_index, now); }
-        let remaining: Vec<_> = self.split.panes.iter().copied().filter(|id| *id != self.closed).collect();
-        if remaining.iter().any(|id| locate(browser, *id).is_none_or(|(place, _)| place != scope))
-            || browser.all_tabs().any(|tab| tab.id == self.closed) { return false; }
+        if self.whole_archived {
+            return self.restore_group(browser, space_index, now);
+        }
+        let remaining: Vec<_> = self
+            .split
+            .panes
+            .iter()
+            .copied()
+            .filter(|id| *id != self.closed)
+            .collect();
+        if remaining
+            .iter()
+            .any(|id| locate(browser, *id).is_none_or(|(place, _)| place != scope))
+            || browser.all_tabs().any(|tab| tab.id == self.closed)
+        {
+            return false;
+        }
         let current = browser.split_for(remaining[0]);
         if remaining.len() > 1 {
-            if current.is_none_or(|split| split.id != self.split.id || split.panes != remaining) { return false; }
-        } else if current.is_some() || all_splits(browser).any(|split| split.id == self.split.id) { return false; }
-        let Some(at) = browser.archive.iter().position(|entry| entry.tab.id == self.closed && entry.space == self.space
-            && entry.split.is_none() && entry.reason == ArchiveReason::Manual) else { return false; };
+            if current.is_none_or(|split| split.id != self.split.id || split.panes != remaining) {
+                return false;
+            }
+        } else if current.is_some() || all_splits(browser).any(|split| split.id == self.split.id) {
+            return false;
+        }
+        let Some(at) = browser.archive.iter().position(|entry| {
+            entry.tab.id == self.closed
+                && entry.space == self.space
+                && entry.split.is_none()
+                && entry.reason == ArchiveReason::Manual
+        }) else {
+            return false;
+        };
         let mut restored = current.cloned().unwrap_or_else(|| self.split.clone());
         let survivor = current.map_or(remaining[0], |split| split.active);
-        let active = browser.spaces[space_index].active_tab.filter(|id| remaining.contains(id)).unwrap_or(survivor);
-        let removed_at = self.split.panes.iter().position(|id| *id == self.closed).unwrap();
+        let active = browser.spaces[space_index]
+            .active_tab
+            .filter(|id| remaining.contains(id))
+            .unwrap_or(survivor);
+        let removed_at = self
+            .split
+            .panes
+            .iter()
+            .position(|id| *id == self.closed)
+            .unwrap();
         let closed_weight = self.split.weights[removed_at];
         let weights = current.map_or_else(|| vec![1.0], |split| split.weights.clone());
-        restored.weights = weights.into_iter().map(|weight| weight * (1.0 - closed_weight)).collect();
+        restored.weights = weights
+            .into_iter()
+            .map(|weight| weight * (1.0 - closed_weight))
+            .collect();
         restored.weights.insert(removed_at, closed_weight);
         restored.panes = self.split.panes.clone();
         restored.anchor = self.split.anchor;
         restored.active = active;
         let mut page = browser.archive.remove(at).tab;
-        let position = self.before.tabs.iter().find(|position| position.id == self.closed).unwrap();
+        let position = self
+            .before
+            .tabs
+            .iter()
+            .find(|position| position.id == self.closed)
+            .unwrap();
         page.pinned_url = position.pinned_url.clone();
         page.pinned_title = position.pinned_title.clone();
         insert_page(browser, &self.before, page, now);
@@ -84,22 +158,45 @@ impl PaneEdit {
     }
 
     fn restore_group(&self, browser: &mut Browser, space_index: usize, now: SystemTime) -> bool {
-        if matches!(self.before.tabs[0].scope, Scope::Favorites(_)) && super::favorite_count(browser, self.before.user_profile_id) >= crate::favorites::MAX_FAVORITES { return false; }
-        if self.split.panes.iter().any(|id| browser.all_tabs().any(|tab| tab.id == *id))
-            || all_splits(browser).any(|split| split.id == self.split.id) { return false; }
-        let Some(at) = browser.archive.iter().position(|entry| entry.tab.id == self.split.anchor && entry.space == self.space
-            && entry.reason == ArchiveReason::Manual && entry.split.as_ref().is_some_and(|saved|
-                saved.view.id == self.split.id && saved.view.panes == self.split.panes)) else { return false; };
+        if matches!(self.before.tabs[0].scope, Scope::Favorites(_))
+            && super::favorite_count(browser, self.before.user_profile_id)
+                >= crate::favorites::MAX_FAVORITES
+        {
+            return false;
+        }
+        if self
+            .split
+            .panes
+            .iter()
+            .any(|id| browser.all_tabs().any(|tab| tab.id == *id))
+            || all_splits(browser).any(|split| split.id == self.split.id)
+        {
+            return false;
+        }
+        let Some(at) = browser.archive.iter().position(|entry| {
+            entry.tab.id == self.split.anchor
+                && entry.space == self.space
+                && entry.reason == ArchiveReason::Manual
+                && entry.split.as_ref().is_some_and(|saved| {
+                    saved.view.id == self.split.id && saved.view.panes == self.split.panes
+                })
+        }) else {
+            return false;
+        };
         let entry = browser.archive.remove(at);
         let saved = entry.split.unwrap();
         let mut pages = vec![entry.tab];
         pages.extend(saved.panes);
-        for page in pages { insert_page(browser, &self.before, page, now); }
+        for page in pages {
+            insert_page(browser, &self.before, page, now);
+        }
         put_split(browser, self.before.tabs[0].scope, saved.view);
         self.before.restore_folder(browser);
         for &(id, active) in &self.before.selections {
             if active.is_some_and(|tab| self.split.panes.contains(&tab)) {
-                if let Some(space) = browser.spaces.iter_mut().find(|space| space.id == id) { space.active_tab = active; }
+                if let Some(space) = browser.spaces.iter_mut().find(|space| space.id == id) {
+                    space.active_tab = active;
+                }
             }
         }
         browser.active_space = space_index;
@@ -109,34 +206,66 @@ impl PaneEdit {
 }
 
 fn insert_page(browser: &mut Browser, state: &PinState, mut page: Tab, now: SystemTime) {
-    let position = state.tabs.iter().find(|position| position.id == page.id).unwrap();
+    let position = state
+        .tabs
+        .iter()
+        .find(|position| position.id == page.id)
+        .unwrap();
     page.last_active = now;
     let pool = pool_mut(browser, position.scope);
-    let index = insertion_index(&pool.iter().map(|tab| tab.id).collect::<Vec<_>>(), &position.order, page.id);
+    let index = insertion_index(
+        &pool.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+        &position.order,
+        page.id,
+    );
     pool.insert(index, page);
 }
 
 fn all_splits(browser: &Browser) -> impl Iterator<Item = &SplitView> {
-    browser.profiles.values().flat_map(|profile| &profile.favorite_splits).chain(browser.spaces.iter().flat_map(|space| &space.splits))
+    browser
+        .profiles
+        .values()
+        .flat_map(|profile| &profile.favorite_splits)
+        .chain(browser.spaces.iter().flat_map(|space| &space.splits))
 }
 fn remove_split(browser: &mut Browser, id: crate::splits::SplitId) {
-    for profile in browser.profiles.values_mut() { profile.favorite_splits.retain(|split| split.id != id); }
-    for space in &mut browser.spaces { space.splits.retain(|split| split.id != id); }
+    for profile in browser.profiles.values_mut() {
+        profile.favorite_splits.retain(|split| split.id != id);
+    }
+    for space in &mut browser.spaces {
+        space.splits.retain(|split| split.id != id);
+    }
 }
 fn put_split(browser: &mut Browser, scope: Scope, split: SplitView) {
     match scope {
-        Scope::Favorites(id) => browser.profiles.get_mut(&id).unwrap().favorite_splits.push(split),
-        Scope::Space(id, _) => browser.spaces.iter_mut().find(|space| space.id == id).unwrap().splits.push(split),
+        Scope::Favorites(id) => browser
+            .profiles
+            .get_mut(&id)
+            .unwrap()
+            .favorite_splits
+            .push(split),
+        Scope::Space(id, _) => browser
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == id)
+            .unwrap()
+            .splits
+            .push(split),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Section, splits::{Axis, Placement}};
+    use crate::{
+        splits::{Axis, Placement},
+        Section,
+    };
     use std::time::Duration;
     const NOW: SystemTime = SystemTime::UNIX_EPOCH;
-    fn later() -> SystemTime { NOW + Duration::from_secs(600) }
+    fn later() -> SystemTime {
+        NOW + Duration::from_secs(600)
+    }
     fn pair() -> (Browser, TabId, TabId) {
         let mut browser = Browser::new();
         let a = browser.new_tab("https://a", NOW);
@@ -166,7 +295,9 @@ mod tests {
         assert_eq!(view.active, a);
         assert_eq!(view.axis, Axis::Vertical);
         assert_eq!(view.title.as_deref(), Some("Named group"));
-        for (actual, expected) in view.weights.iter().zip([0.3, 0.7]) { assert!((actual - expected).abs() < 0.00001); }
+        for (actual, expected) in view.weights.iter().zip([0.3, 0.7]) {
+            assert!((actual - expected).abs() < 0.00001);
+        }
         assert_eq!(browser.active_tab().unwrap().url, "https://a/later");
         assert_eq!(browser.active_tab().unwrap().title, "Loaded later");
         assert!(browser.all_tabs().any(|tab| tab.id == newer));
@@ -184,11 +315,20 @@ mod tests {
         assert!(browser.redo_sidebar(later()));
         assert_eq!(browser.all_tabs().count(), 0);
         assert_eq!(browser.archive.len(), 1);
-        assert_eq!(browser.archive[0].split.as_ref().unwrap().view.panes, vec![a, b]);
+        assert_eq!(
+            browser.archive[0].split.as_ref().unwrap().view.panes,
+            vec![a, b]
+        );
         assert!(browser.undo_sidebar(later()));
         assert_eq!(browser.active_tab().unwrap().id, a);
-        assert_eq!(browser.active_split().unwrap().title.as_deref(), Some("Renamed after Undo"));
-        assert_eq!(browser.all_tabs().find(|tab| tab.id == b).unwrap().url, "https://b/later");
+        assert_eq!(
+            browser.active_split().unwrap().title.as_deref(),
+            Some("Renamed after Undo")
+        );
+        assert_eq!(
+            browser.all_tabs().find(|tab| tab.id == b).unwrap().url,
+            "https://b/later"
+        );
         assert!(browser.redo_sidebar(later()));
         assert_eq!(browser.archive.len(), 1);
     }
@@ -213,20 +353,27 @@ mod tests {
         assert_eq!(group.active, survivor);
         assert_eq!(group.title.as_deref(), Some("Changed while closed"));
         assert_eq!(group.axis, Axis::Vertical);
-        for (actual, expected) in group.weights.iter().zip([0.2, 0.2, 0.6]) { assert!((actual - expected).abs() < 0.00001); }
+        for (actual, expected) in group.weights.iter().zip([0.2, 0.2, 0.6]) {
+            assert!((actual - expected).abs() < 0.00001);
+        }
     }
 
     #[test]
     fn pinned_folder_pair_restores_pin_urls_folder_position_and_whole_pinned_redo() {
         let (mut browser, a, b) = pair();
         browser.toggle_pin(a);
-        let folder = browser.create_folder(browser.space().id, None, "Folder").unwrap();
+        let folder = browser
+            .create_folder(browser.space().id, None, "Folder")
+            .unwrap();
         browser.move_item_to_folder(a, folder);
         browser.navigate(b, "https://b/deeper");
         let item = browser.pinned_item(a);
         browser.clear_sidebar_history();
         browser.close_split_pane(b, NOW);
-        assert_eq!(browser.folder(folder).unwrap().items, vec![PinnedItem::Tab(a)]);
+        assert_eq!(
+            browser.folder(folder).unwrap().items,
+            vec![PinnedItem::Tab(a)]
+        );
         assert!(browser.undo_sidebar(later()));
         assert_eq!(browser.folder(folder).unwrap().items, vec![item]);
         let page = browser.all_tabs().find(|tab| tab.id == b).unwrap();
@@ -270,8 +417,12 @@ mod tests {
             let (mut browser, a, b) = pair();
             browser.close_split_pane(b, NOW);
             match scenario {
-                0 => { browser.delete_archived(b); }
-                1 => { browser.restore_last_archived(later()); }
+                0 => {
+                    browser.delete_archived(b);
+                }
+                1 => {
+                    browser.restore_last_archived(later());
+                }
                 _ => {
                     let c = browser.new_tab("https://c", NOW);
                     browser.add_split(a, c, Placement::Right, NOW).unwrap();
@@ -310,7 +461,10 @@ mod tests {
         assert_eq!(browser.active_tab().unwrap().id, a);
         assert!(browser.redo_sidebar(later()));
         assert_eq!(browser.archive.len(), 1);
-        assert_eq!(browser.archive[0].split.as_ref().unwrap().view.panes, original);
+        assert_eq!(
+            browser.archive[0].split.as_ref().unwrap().view.panes,
+            original
+        );
         assert!(!browser.redo_sidebar(later()));
         assert!(browser.undo_sidebar(later()));
         assert_eq!(browser.active_split().unwrap().panes, original);

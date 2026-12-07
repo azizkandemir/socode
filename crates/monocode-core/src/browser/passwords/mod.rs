@@ -22,8 +22,8 @@ pub mod vault;
 pub mod watch;
 
 pub use crypto::VaultKey;
-pub use mask::{MASK, mask_output, mask_text};
-pub use vault::{ImportReport, Login, Offer, Vault, Vaults, origin_of};
+pub use mask::{mask_output, mask_text, MASK};
+pub use vault::{origin_of, ImportReport, Login, Offer, Vault, Vaults};
 
 /// A saved login an agent may fill (the password stays in the app: tools
 /// never put it in an answer).

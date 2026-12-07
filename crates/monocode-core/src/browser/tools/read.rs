@@ -4,9 +4,9 @@
 //! Both are fixed scripts over JSON arguments, as `browser_query`'s reader:
 //! they run no code of the agent's and need no approval.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use super::{Ctx, Reply, cap, invalid, quote};
+use super::{cap, invalid, quote, Ctx, Reply};
 use crate::browser::ToolOutput;
 
 /// `max_chars` by default, and its bounds.

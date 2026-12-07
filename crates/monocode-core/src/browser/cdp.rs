@@ -16,7 +16,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Our ids stay below this; page captures in `monocode-cef` count from it.
 const MAX_ID: i64 = 0x3fff_ffff;

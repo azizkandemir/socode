@@ -6,9 +6,9 @@ use std::{
 };
 
 use base64::Engine as _;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use super::fake::{Driver, FakeHost, FakePage, text};
+use super::fake::{text, Driver, FakeHost, FakePage};
 use super::*;
 use crate::browser::DialogInfo;
 
@@ -95,11 +95,9 @@ fn definitions_and_instructions() {
         let schema = &def["inputSchema"];
         assert_eq!(schema["type"], "object");
         for required in schema["required"].as_array().unwrap() {
-            assert!(
-                schema["properties"]
-                    .get(required.as_str().unwrap())
-                    .is_some()
-            );
+            assert!(schema["properties"]
+                .get(required.as_str().unwrap())
+                .is_some());
         }
         assert!(def["description"].as_str().unwrap().len() > 20);
     }
@@ -198,10 +196,8 @@ fn tabs_open_show_close() {
         host.opened.borrow().as_slice(),
         &[("http://localhost:5173/".to_owned(), true)]
     );
-    assert!(
-        text(&opened)
-            .starts_with("Opened page 100 in the background (isolated profile). Page 100 is at")
-    );
+    assert!(text(&opened)
+        .starts_with("Opened page 100 in the background (isolated profile). Page 100 is at"));
     // The new page is the current one.
     let snap = driver.run("browser_snapshot", json!({}));
     assert!(text(&snap).starts_with("Page 100 "));
@@ -1018,10 +1014,9 @@ fn big_snapshots_are_cut_with_a_hint() {
     let body = text(&snap);
     assert!(body.len() <= MAX_ANSWER, "{}", body.len());
     assert!(body.contains("[cut at 30 KB: "));
-    assert!(
-        body.trim_end()
-            .ends_with("narrow it with selector (a CSS selector of the part you need) or depth]")
-    );
+    assert!(body
+        .trim_end()
+        .ends_with("narrow it with selector (a CSS selector of the part you need) or depth]"));
 
     page.script.reply(
         "Runtime.evaluate",
@@ -1800,11 +1795,8 @@ fn delta_snapshots() {
     let loader = loader_of(&page);
     let mut driver = Driver::new(&host);
     let first = text(&driver.run("browser_snapshot", json!({"delta": true})));
-    assert!(
-        first.contains(
-            "(There is no earlier snapshot to compare; all of it follows.)\n[Main Content]"
-        )
-    );
+    assert!(first
+        .contains("(There is no earlier snapshot to compare; all of it follows.)\n[Main Content]"));
     let same = text(&driver.run("browser_snapshot", json!({"delta": true})));
     assert_eq!(
         same,
@@ -2056,12 +2048,10 @@ fn downloads_land_in_the_project() {
                 .contains("a.download = ''")
         })
         .expect("the page fetched the URL");
-    assert!(
-        fetch["expression"]
-            .as_str()
-            .unwrap()
-            .contains("\"https://example.com/r.csv\"")
-    );
+    assert!(fetch["expression"]
+        .as_str()
+        .unwrap()
+        .contains("\"https://example.com/r.csv\""));
     assert_eq!(fetch["userGesture"], true);
 
     // Folders outside the project, bad URLs, both or neither.
@@ -2270,7 +2260,7 @@ fn an_untrusted_certificate_stops_an_agents_navigation() {
 
 #[test]
 fn history_lists_only_the_sessions_projects_visits() {
-    use crate::browser::history::{DEFAULT_PROFILE, Transition};
+    use crate::browser::history::{Transition, DEFAULT_PROFILE};
     let host = Rc::new(FakeHost::default());
     let now = crate::time::now_ms() as i64;
     {
@@ -3084,10 +3074,7 @@ fn layers_are_turned_on_off_and_removed() {
             .is_error
     );
     assert_eq!(
-        text(&driver.run(
-            "browser_layer_change",
-            json!({"id": 6, "change": "revert"})
-        )),
+        text(&driver.run("browser_layer_change", json!({"id": 6, "change": "revert"}))),
         "Layer 6: Revert."
     );
     for args in [

@@ -26,9 +26,8 @@ pub use blame::{
     BlameLine, LocalRepo, RemoteKind, RemoteWeb,
 };
 pub use conflict::{
-    abort_conflicts, conflict_sides, conflicts, continue_after_conflicts,
-    resolve_conflict_content, resolve_conflict_with, ConflictFile, ConflictOperation,
-    ConflictSides, Conflicts, Continued,
+    abort_conflicts, conflict_sides, conflicts, continue_after_conflicts, resolve_conflict_content,
+    resolve_conflict_with, ConflictFile, ConflictOperation, ConflictSides, Conflicts, Continued,
 };
 pub use landing::{commit_info, CommitInfo, CommitRef, Landing};
 pub(crate) use pull_request::github_enterprise_authenticated;

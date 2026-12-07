@@ -4,31 +4,66 @@ use crate::{Browser, Closed, TabId};
 use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Relative { Other, Above, Below }
+pub enum Relative {
+    Other,
+    Above,
+    Below,
+}
 
 impl Browser {
     pub fn tabs_to_archive(&self, reference: TabId, relative: Relative) -> Vec<TabId> {
         let anchor = self.item_anchor(reference);
-        let order: Vec<_> = self.active_user_profile().favorites.iter().chain(self.space().tabs())
-            .filter(|tab| !self.is_split_secondary(tab.id)).map(|tab| tab.id).collect();
-        let Some(position) = order.iter().position(|id| *id == anchor) else { return Vec::new(); };
-        self.space().today.iter().filter(|tab| !self.is_split_secondary(tab.id))
+        let order: Vec<_> = self
+            .active_user_profile()
+            .favorites
+            .iter()
+            .chain(self.space().tabs())
+            .filter(|tab| !self.is_split_secondary(tab.id))
+            .map(|tab| tab.id)
+            .collect();
+        let Some(position) = order.iter().position(|id| *id == anchor) else {
+            return Vec::new();
+        };
+        self.space()
+            .today
+            .iter()
+            .filter(|tab| !self.is_split_secondary(tab.id))
             .filter(|tab| tab.id != anchor)
             .filter(|tab| {
                 let index = order.iter().position(|id| *id == tab.id).unwrap();
-                match relative { Relative::Other => true, Relative::Above => index < position, Relative::Below => index > position }
-            }).map(|tab| tab.id).collect()
+                match relative {
+                    Relative::Other => true,
+                    Relative::Above => index < position,
+                    Relative::Below => index > position,
+                }
+            })
+            .map(|tab| tab.id)
+            .collect()
     }
 
     /// Split Views are archived as one item. If the focused item is removed,
     /// focus returns to the reference item; otherwise the current page stays.
-    pub fn archive_relative(&mut self, reference: TabId, relative: Relative, now: SystemTime) -> usize {
+    pub fn archive_relative(
+        &mut self,
+        reference: TabId,
+        relative: Relative,
+        now: SystemTime,
+    ) -> usize {
         let capture = crate::undo::ArchiveCapture::new(self);
         let tabs = self.tabs_to_archive(reference, relative);
-        let active_removed = self.space().active_tab.is_some_and(|active| tabs.contains(&self.item_anchor(active)));
+        let active_removed = self
+            .space()
+            .active_tab
+            .is_some_and(|active| tabs.contains(&self.item_anchor(active)));
         let mut count = 0;
-        for id in tabs { if self.close_tab_unrecorded(id, now) == Some(Closed::Archived) { count += 1; } }
-        if active_removed { self.activate_sidebar_item(reference, now); }
+        for id in tabs {
+            if self.close_tab_unrecorded(id, now) == Some(Closed::Archived) {
+                count += 1;
+            }
+        }
+        if active_removed {
+            self.activate_sidebar_item(reference, now);
+        }
         capture.record(self);
         count
     }
@@ -42,17 +77,30 @@ mod tests {
 
     #[test]
     fn above_and_below_follow_sidebar_order_and_keep_the_reference() {
-        for (relative, expected) in [(Relative::Above, vec![4]), (Relative::Below, vec![2]), (Relative::Other, vec![4, 2])] {
+        for (relative, expected) in [
+            (Relative::Above, vec![4]),
+            (Relative::Below, vec![2]),
+            (Relative::Other, vec![4, 2]),
+        ] {
             let mut browser = Browser::new();
             let a = browser.new_tab("https://a", NOW);
             let b = browser.new_tab("https://b", NOW);
             browser.new_tab("https://c", NOW);
             browser.activate_tab(b, NOW);
-            assert_eq!(browser.tabs_to_archive(b, relative).iter().map(|id| id.get()).collect::<Vec<_>>(), expected);
+            assert_eq!(
+                browser
+                    .tabs_to_archive(b, relative)
+                    .iter()
+                    .map(|id| id.get())
+                    .collect::<Vec<_>>(),
+                expected
+            );
             assert_eq!(browser.archive_relative(b, relative, NOW), expected.len());
             assert_eq!(browser.active_tab().unwrap().id, b);
             assert!(browser.all_tabs().any(|tab| tab.id == b));
-            if relative == Relative::Above { assert!(browser.all_tabs().any(|tab| tab.id == a)); }
+            if relative == Relative::Above {
+                assert!(browser.all_tabs().any(|tab| tab.id == a));
+            }
         }
     }
 
@@ -74,7 +122,9 @@ mod tests {
         assert!(browser.is_favorite(favorite));
         assert_eq!(browser.space().pinned[0].id, pin);
         assert_eq!(browser.spaces[1].today[0].id, elsewhere);
-        assert!(browser.tabs_to_archive(elsewhere, Relative::Other).is_empty());
+        assert!(browser
+            .tabs_to_archive(elsewhere, Relative::Other)
+            .is_empty());
         assert_eq!(browser.archive_relative(favorite, Relative::Above, NOW), 0);
         assert_eq!(browser.archive_relative(pin, Relative::Below, NOW), 1);
         assert_eq!(browser.active_tab().unwrap().id, pin);
@@ -99,6 +149,9 @@ mod tests {
         browser.restore_last_archived(NOW).unwrap();
         assert_eq!(browser.active_split().unwrap().panes.len(), 2);
         assert_eq!(browser.all_tabs().count(), 3);
-        assert_eq!(browser.tabs_to_archive(browser.active_tab().unwrap().id, Relative::Other), vec![target]);
+        assert_eq!(
+            browser.tabs_to_archive(browser.active_tab().unwrap().id, Relative::Other),
+            vec![target]
+        );
     }
 }

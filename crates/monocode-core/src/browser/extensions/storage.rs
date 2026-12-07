@@ -7,8 +7,8 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value, json};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Map, Value};
 
 pub const LOCAL_QUOTA: u64 = 10 * 1024 * 1024;
 pub const SESSION_QUOTA: u64 = 10 * 1024 * 1024;

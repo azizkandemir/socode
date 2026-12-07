@@ -466,12 +466,10 @@ mod tests {
             .map(|p| id_from_public_key(&p.public_key))
             .collect();
         assert!(ids.contains(&header.declared_id));
-        assert!(
-            header
-                .proofs
-                .iter()
-                .any(|p| { hex(&Sha256::digest(&p.public_key)) == WEB_STORE_PUBLISHER_KEY_SHA256 })
-        );
+        assert!(header
+            .proofs
+            .iter()
+            .any(|p| { hex(&Sha256::digest(&p.public_key)) == WEB_STORE_PUBLISHER_KEY_SHA256 }));
         // Every key is one ring can read.
         for p in &header.proofs {
             assert!(spki_key(&p.public_key, p.algorithm).is_some());

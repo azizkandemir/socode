@@ -11,10 +11,10 @@ use std::{
 };
 
 use base64::Engine as _;
-use futures_util::future::{Either, select};
-use serde_json::{Value, json};
+use futures_util::future::{select, Either};
+use serde_json::{json, Value};
 
-use super::{Ctx, Reply, act, effects, invalid, nav, quote};
+use super::{act, effects, invalid, nav, quote, Ctx, Reply};
 use crate::browser::{CdpError, ToolOutput};
 
 /// Where `browser_download` saves by default, in the project.

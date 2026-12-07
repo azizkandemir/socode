@@ -42,9 +42,8 @@ always reply in chat in the language the user writes in.
 
 `scripts/build.sh` builds the app and, on macOS, `SOCode.app`;
 `scripts/dev.sh` runs it with a separate development database. Both need only
-Rust. Format only the files you touch (`rustfmt --edition 2024`, `--edition
-2021` in `crates/monocode-core`): `cargo fmt --all` rewrites files that were
-never formatted.
+Rust. The workspace is formatted and CI checks it: run `cargo fmt
+--manifest-path crates/monocode-gpui/Cargo.toml --all` before committing.
 
 ## Database
 

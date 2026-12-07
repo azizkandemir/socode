@@ -12,10 +12,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::crypto::VaultKey;
-use crate::browser::import::{ImportedLogin, merge_logins};
+use crate::browser::import::{merge_logins, ImportedLogin};
 
 /// The default profile's vault.
 pub const DEFAULT_PROFILE: &str = "default";

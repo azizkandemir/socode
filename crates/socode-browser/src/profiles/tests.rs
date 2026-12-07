@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Section, session, splits::Placement};
+use crate::{session, splits::Placement, Section};
 use std::time::SystemTime;
 const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
@@ -75,8 +75,8 @@ fn background_history_and_icons_use_explicit_owner_even_when_another_profile_is_
 }
 
 #[test]
-fn assignment_preserves_space_order_tab_ids_and_reports_context_recreation_without_foreign_selection()
- {
+fn assignment_preserves_space_order_tab_ids_and_reports_context_recreation_without_foreign_selection(
+) {
     let mut browser = Browser::new();
     let favorite = browser.new_tab("https://favorite", NOW);
     browser.favorite_tab(favorite);
@@ -101,12 +101,10 @@ fn assignment_preserves_space_order_tab_ids_and_reports_context_recreation_witho
             .collect::<Vec<_>>(),
         order
     );
-    assert!(
-        !browser
-            .window_projection(&selection)
-            .active_tab()
-            .is_some_and(|tab| tab.id == favorite)
-    );
+    assert!(!browser
+        .window_projection(&selection)
+        .active_tab()
+        .is_some_and(|tab| tab.id == favorite));
     assert!(browser.active_tab().is_none());
     assert_eq!(
         browser.assign_space_user_profile(source, other).unwrap(),
@@ -168,8 +166,8 @@ fn profile_guards_names_and_deleted_identity_watermark_survive_reload() {
 }
 
 #[test]
-fn new_profile_data_is_empty_and_retention_initializes_from_default_without_public_interval_restrictions()
- {
+fn new_profile_data_is_empty_and_retention_initializes_from_default_without_public_interval_restrictions(
+) {
     let mut browser = Browser::new();
     let default = browser.default_user_profile_id();
     browser.user_profile_mut(default).unwrap().archive_after = None;
@@ -361,13 +359,11 @@ fn blank_captures_normal_source_identity_without_workspace_copyback_and_private_
         NOW,
     );
     assert_eq!(browser.user_profile(other).unwrap().history.len(), 2);
-    assert!(
-        browser
-            .user_profile(browser.default_user_profile_id())
-            .unwrap()
-            .history
-            .is_empty()
-    );
+    assert!(browser
+        .user_profile(browser.default_user_profile_id())
+        .unwrap()
+        .history
+        .is_empty());
     let mut private = Browser::new_private();
     private.record_visit(private.active_user_profile_id(), "https://private", NOW);
     assert!(private.active_user_profile().history.is_empty());
@@ -542,11 +538,9 @@ fn split_id_collision_with_foreign_favorite_preserves_pinned_folder_and_root_pos
         if let Some(folder) = folder {
             assert_eq!(loaded.folder(folder).unwrap().items, expected);
             assert_eq!(loaded.spaces[0].pinned_items, root_order);
-            assert!(
-                !loaded.spaces[0]
-                    .pinned_items
-                    .contains(&PinnedItem::Split(repaired))
-            );
+            assert!(!loaded.spaces[0]
+                .pinned_items
+                .contains(&PinnedItem::Split(repaired)));
         } else {
             assert_eq!(loaded.spaces[0].pinned_items, expected);
         }
@@ -564,12 +558,18 @@ fn unused_profile_deletion_is_atomic_and_preserves_storage_identity_watermarks()
     let space = browser.space().id;
     browser.assign_space_user_profile(space, b).unwrap();
     let before = session::to_json(&browser);
-    assert_eq!(browser.delete_unused_user_profiles(&[a,b]), Err(UserProfileError::AssignedProfile));
+    assert_eq!(
+        browser.delete_unused_user_profiles(&[a, b]),
+        Err(UserProfileError::AssignedProfile)
+    );
     assert_eq!(session::to_json(&browser), before);
-    assert_eq!(browser.delete_unused_user_profiles(&[a,default]), Err(UserProfileError::DefaultProfile));
+    assert_eq!(
+        browser.delete_unused_user_profiles(&[a, default]),
+        Err(UserProfileError::DefaultProfile)
+    );
     assert_eq!(session::to_json(&browser), before);
     browser.assign_space_user_profile(space, default).unwrap();
-    assert_eq!(browser.delete_unused_user_profiles(&[a,b,a]), Ok(2));
+    assert_eq!(browser.delete_unused_user_profiles(&[a, b, a]), Ok(2));
     let mut loaded = session::from_json(&session::to_json(&browser)).unwrap();
     let c = loaded.create_user_profile("First unused").unwrap();
     assert_ne!(c.storage_key(), a.storage_key());
@@ -580,12 +580,21 @@ fn unused_profile_deletion_is_atomic_and_preserves_storage_identity_watermarks()
 #[test]
 fn profile_management_never_edits_private_or_blank_projections() {
     for mut browser in [Browser::new_private(), Browser::new_blank()] {
-        let id=browser.default_user_profile_id();
-        let before=session::to_json(&browser);
-        assert_eq!(browser.rename_user_profile(id,"Changed"),Err(UserProfileError::WindowLocalModel));
-        assert_eq!(browser.delete_user_profile(id),Err(UserProfileError::WindowLocalModel));
-        assert_eq!(browser.delete_unused_user_profiles(&[id]),Err(UserProfileError::WindowLocalModel));
-        assert_eq!(session::to_json(&browser),before);
+        let id = browser.default_user_profile_id();
+        let before = session::to_json(&browser);
+        assert_eq!(
+            browser.rename_user_profile(id, "Changed"),
+            Err(UserProfileError::WindowLocalModel)
+        );
+        assert_eq!(
+            browser.delete_user_profile(id),
+            Err(UserProfileError::WindowLocalModel)
+        );
+        assert_eq!(
+            browser.delete_unused_user_profiles(&[id]),
+            Err(UserProfileError::WindowLocalModel)
+        );
+        assert_eq!(session::to_json(&browser), before);
     }
 }
 
@@ -594,19 +603,42 @@ fn localhost_developer_choices_are_profile_owned_and_survive_sessions() {
     let mut browser = Browser::new();
     let first = browser.active_user_profile_id();
     let other = browser.create_user_profile("Other").unwrap();
-    browser.user_profile_mut(first).unwrap()
+    browser
+        .user_profile_mut(first)
+        .unwrap()
         .set_developer_mode_for_host("fixture.localhost".into(), false);
-    browser.user_profile_mut(first).unwrap()
+    browser
+        .user_profile_mut(first)
+        .unwrap()
         .set_developer_mode_for_host("web.example".into(), true);
     let restored = session::from_json(&session::to_json(&browser)).unwrap();
-    assert!(!restored.user_profile(first).unwrap().developer_mode_for_host("fixture.localhost"));
-    assert!(restored.user_profile(other).unwrap().developer_mode_for_host("fixture.localhost"));
-    assert!(restored.user_profile(first).unwrap().developer_mode_for_host("localhost"));
-    assert!(!restored.user_profile(first).unwrap().developer_mode_for_host("localhost.example"));
-    assert!(!restored.user_profile(first).unwrap().developer_mode_for_host("notlocalhost"));
+    assert!(!restored
+        .user_profile(first)
+        .unwrap()
+        .developer_mode_for_host("fixture.localhost"));
+    assert!(restored
+        .user_profile(other)
+        .unwrap()
+        .developer_mode_for_host("fixture.localhost"));
+    assert!(restored
+        .user_profile(first)
+        .unwrap()
+        .developer_mode_for_host("localhost"));
+    assert!(!restored
+        .user_profile(first)
+        .unwrap()
+        .developer_mode_for_host("localhost.example"));
+    assert!(!restored
+        .user_profile(first)
+        .unwrap()
+        .developer_mode_for_host("notlocalhost"));
     let blank = restored.new_blank_for_user_profile(first).unwrap();
-    assert!(!blank.active_user_profile().developer_mode_for_host("fixture.localhost"));
-    assert!(blank.active_user_profile().developer_mode_for_host("web.example"));
+    assert!(!blank
+        .active_user_profile()
+        .developer_mode_for_host("fixture.localhost"));
+    assert!(blank
+        .active_user_profile()
+        .developer_mode_for_host("web.example"));
 }
 
 #[test]
@@ -617,10 +649,14 @@ fn retired_profile_storage_is_explicit_persistent_and_never_reuses_a_deleted_ide
     assert!(browser.retired_profile_storage_keys().is_empty());
     browser.delete_user_profile(delete).unwrap();
     let restored = crate::session::from_json(&crate::session::to_json(&browser)).unwrap();
-    assert_eq!(restored.retired_profile_storage_keys(), vec![delete.storage_key().unwrap()]);
+    assert_eq!(
+        restored.retired_profile_storage_keys(),
+        vec![delete.storage_key().unwrap()]
+    );
     assert!(restored.user_profile(keep).is_some());
     for id in [restored.default_user_profile_id(), keep] {
-        let mut value: serde_json::Value = serde_json::from_str(&crate::session::to_json(&restored)).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_str(&crate::session::to_json(&restored)).unwrap();
         value["retired_user_profiles"] = serde_json::json!([id]);
         assert!(crate::session::from_json(&value.to_string()).is_err());
     }

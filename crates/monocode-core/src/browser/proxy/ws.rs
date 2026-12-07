@@ -7,23 +7,22 @@ use std::{
     io::{self, Read, Write},
     net::TcpStream,
     sync::{
-        Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     thread,
 };
 
 use base64::Engine as _;
 use futures_util::FutureExt as _;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha1::{Digest as _, Sha1};
 use tungstenite::{
-    Message, WebSocket,
     protocol::{Role, WebSocketConfig},
+    Message, WebSocket,
 };
 
-use super::{Grant, Input, MAX_MESSAGE, Server, hub};
+use super::{hub, Grant, Input, Server, MAX_MESSAGE};
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 

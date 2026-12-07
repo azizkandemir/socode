@@ -2,8 +2,8 @@
 #[path = "download_paths.rs"]
 mod path_encoding;
 mod rename;
-pub use rename::DownloadRenamePlan;
 use crate::{Browser, UserProfileId};
+pub use rename::DownloadRenamePlan;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -156,8 +156,12 @@ impl Browser {
     }
     /// Hiding a completed record never deletes its file or reuses its identity.
     pub fn hide_completed_download(&mut self, id: CompletedDownloadId) -> bool {
-        if self.is_private() || self.is_blank() { return false; }
-        let Some(profile) = self.profiles.get_mut(&id.profile) else { return false; };
+        if self.is_private() || self.is_blank() {
+            return false;
+        }
+        let Some(profile) = self.profiles.get_mut(&id.profile) else {
+            return false;
+        };
         let records = &mut profile.downloads.records;
         let before = records.len();
         records.retain(|record| record.id != id);

@@ -1,7 +1,7 @@
 //! The tools as the agent is told about them. The descriptions are the
 //! agent's whole manual, so they say what comes back and what is untrusted.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 struct Tool {
     name: &'static str,

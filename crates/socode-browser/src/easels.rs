@@ -18,7 +18,11 @@ impl EaselId {
     }
     /// The Easel an address opens, if it names one.
     pub fn from_url(url: &str) -> Option<Self> {
-        url.strip_prefix(URL_PREFIX)?.trim_end_matches('/').parse().ok().map(Self)
+        url.strip_prefix(URL_PREFIX)?
+            .trim_end_matches('/')
+            .parse()
+            .ok()
+            .map(Self)
     }
 }
 
@@ -41,8 +45,17 @@ pub enum Color {
 impl Color {
     /// Swatch order: two rows, as in the color picker.
     pub const ALL: [Self; 11] = [
-        Self::Black, Self::Yellow, Self::Pink, Self::Red, Self::LightGreen, Self::DarkGreen,
-        Self::White, Self::Gray, Self::Purple, Self::LightBlue, Self::DarkBlue,
+        Self::Black,
+        Self::Yellow,
+        Self::Pink,
+        Self::Red,
+        Self::LightGreen,
+        Self::DarkGreen,
+        Self::White,
+        Self::Gray,
+        Self::Purple,
+        Self::LightBlue,
+        Self::DarkBlue,
     ];
 }
 
@@ -78,10 +91,18 @@ pub enum ParagraphStyle {
 impl ParagraphStyle {
     const ORDER: [Self; 5] = [Self::Body, Self::H2, Self::H1, Self::H0, Self::Ultra];
     pub fn larger(self) -> Option<Self> {
-        Self::ORDER.iter().position(|style| *style == self).and_then(|index| Self::ORDER.get(index + 1)).copied()
+        Self::ORDER
+            .iter()
+            .position(|style| *style == self)
+            .and_then(|index| Self::ORDER.get(index + 1))
+            .copied()
     }
     pub fn smaller(self) -> Option<Self> {
-        Self::ORDER.iter().position(|style| *style == self).and_then(|index| index.checked_sub(1)).map(|index| Self::ORDER[index])
+        Self::ORDER
+            .iter()
+            .position(|style| *style == self)
+            .and_then(|index| index.checked_sub(1))
+            .map(|index| Self::ORDER[index])
     }
 }
 
@@ -96,7 +117,12 @@ pub enum FontFamily {
 }
 impl FontFamily {
     pub fn next(self) -> Self {
-        match self { Self::Clean => Self::Hip, Self::Hip => Self::Fancy, Self::Fancy => Self::Mono, Self::Mono => Self::Clean }
+        match self {
+            Self::Clean => Self::Hip,
+            Self::Hip => Self::Fancy,
+            Self::Fancy => Self::Mono,
+            Self::Mono => Self::Clean,
+        }
     }
 }
 
@@ -117,11 +143,18 @@ pub struct Frame {
 impl Frame {
     /// The frame spanning two corners in any order.
     pub fn spanning(a: Point, b: Point) -> Self {
-        Self { x: a.x.min(b.x), y: a.y.min(b.y), width: (a.x - b.x).abs(), height: (a.y - b.y).abs() }
+        Self {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            width: (a.x - b.x).abs(),
+            height: (a.y - b.y).abs(),
+        }
     }
     pub fn contains(&self, point: Point, slop: f32) -> bool {
-        point.x >= self.x - slop && point.x <= self.x + self.width + slop
-            && point.y >= self.y - slop && point.y <= self.y + self.height + slop
+        point.x >= self.x - slop
+            && point.x <= self.x + self.width + slop
+            && point.y >= self.y - slop
+            && point.y <= self.y + self.height + slop
     }
     pub fn bottom(&self) -> f32 {
         self.y + self.height
@@ -132,10 +165,20 @@ impl Frame {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Content {
     #[serde(rename_all = "camelCase")]
-    Text { string: String, paragraph_style: ParagraphStyle, #[serde(default)] font_family: FontFamily },
+    Text {
+        string: String,
+        paragraph_style: ParagraphStyle,
+        #[serde(default)]
+        font_family: FontFamily,
+    },
     /// Arrow ends and freehand points are fractions of the frame, so a
     /// resize stretches them with it.
-    Shape { kind: ShapeKind, color: Color, #[serde(default, skip_serializing_if = "Vec::is_empty")] points: Vec<Point> },
+    Shape {
+        kind: ShapeKind,
+        color: Color,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        points: Vec<Point>,
+    },
     /// A copy kept in the profile, so the original may move or disappear.
     Image { file: String },
 }
@@ -177,15 +220,24 @@ impl Easel {
     }
     /// The topmost object under `point`.
     pub fn hit(&self, point: Point, slop: f32) -> Option<u64> {
-        self.objects.iter().rev().find(|object| object.frame.contains(point, slop)).map(|object| object.id)
+        self.objects
+            .iter()
+            .rev()
+            .find(|object| object.frame.contains(point, slop))
+            .map(|object| object.id)
     }
     /// The lowest edge of any object, in points.
     pub fn bottom(&self) -> f32 {
-        self.objects.iter().map(|object| object.frame.bottom()).fold(0., f32::max)
+        self.objects
+            .iter()
+            .map(|object| object.frame.bottom())
+            .fold(0., f32::max)
     }
     /// Keeps object ids unique after an undo restores older objects.
     pub fn set_objects(&mut self, objects: Vec<Object>) {
-        self.next_object = self.next_object.max(objects.iter().map(|object| object.id).max().unwrap_or(0));
+        self.next_object = self
+            .next_object
+            .max(objects.iter().map(|object| object.id).max().unwrap_or(0));
         self.objects = objects;
     }
 }
@@ -205,7 +257,12 @@ impl Easels {
     pub fn create(&mut self) -> EaselId {
         self.next_id += 1;
         let id = EaselId(self.next_id);
-        self.entries.push(Easel { id, title: DEFAULT_TITLE.into(), objects: Vec::new(), next_object: 0 });
+        self.entries.push(Easel {
+            id,
+            title: DEFAULT_TITLE.into(),
+            objects: Vec::new(),
+            next_object: 0,
+        });
         id
     }
     pub fn get(&self, id: EaselId) -> Option<&Easel> {
@@ -221,9 +278,15 @@ impl Easels {
     }
     /// A blank title falls back to the default, as an empty field does in Arc.
     pub fn rename(&mut self, id: EaselId, title: &str) -> bool {
-        let Some(easel) = self.get_mut(id) else { return false; };
+        let Some(easel) = self.get_mut(id) else {
+            return false;
+        };
         let title = title.trim();
-        easel.title = if title.is_empty() { DEFAULT_TITLE.into() } else { title.into() };
+        easel.title = if title.is_empty() {
+            DEFAULT_TITLE.into()
+        } else {
+            title.into()
+        };
         true
     }
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
@@ -246,14 +309,41 @@ mod tests {
         let mut easels = Easels::default();
         let id = easels.create();
         let easel = easels.get_mut(id).unwrap();
-        let shape = easel.add(Frame { x: 10., y: 20., width: 100., height: 50. }, Content::Shape { kind: ShapeKind::Rectangle, color: Color::LightGreen, points: Vec::new() });
-        easel.add(Frame { x: 0., y: 0., width: 300., height: 30. }, Content::Text { string: "Hello".into(), paragraph_style: ParagraphStyle::Body, font_family: FontFamily::Clean });
+        let shape = easel.add(
+            Frame {
+                x: 10.,
+                y: 20.,
+                width: 100.,
+                height: 50.,
+            },
+            Content::Shape {
+                kind: ShapeKind::Rectangle,
+                color: Color::LightGreen,
+                points: Vec::new(),
+            },
+        );
+        easel.add(
+            Frame {
+                x: 0.,
+                y: 0.,
+                width: 300.,
+                height: 30.,
+            },
+            Content::Text {
+                string: "Hello".into(),
+                paragraph_style: ParagraphStyle::Body,
+                font_family: FontFamily::Clean,
+            },
+        );
         assert!(easels.rename(id, "  Plans "));
         let json = serde_json::to_string(&easels).unwrap();
         let restored: Easels = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, easels);
         assert_eq!(restored.get(id).unwrap().title, "Plans");
-        assert_eq!(restored.get(id).unwrap().hit(Point { x: 50., y: 40. }, 0.), Some(shape));
+        assert_eq!(
+            restored.get(id).unwrap().hit(Point { x: 50., y: 40. }, 0.),
+            Some(shape)
+        );
         assert!(restored.validate().is_ok());
     }
 
@@ -272,14 +362,40 @@ mod tests {
         let mut easels = Easels::default();
         let id = easels.create();
         let easel = easels.get_mut(id).unwrap();
-        let frame = Frame { x: 0., y: 0., width: 10., height: 10. };
-        let below = easel.add(frame, Content::Shape { kind: ShapeKind::Circle, color: Color::Red, points: Vec::new() });
+        let frame = Frame {
+            x: 0.,
+            y: 0.,
+            width: 10.,
+            height: 10.,
+        };
+        let below = easel.add(
+            frame,
+            Content::Shape {
+                kind: ShapeKind::Circle,
+                color: Color::Red,
+                points: Vec::new(),
+            },
+        );
         let saved = easel.objects.clone();
-        let above = easel.add(frame, Content::Shape { kind: ShapeKind::Circle, color: Color::Red, points: Vec::new() });
+        let above = easel.add(
+            frame,
+            Content::Shape {
+                kind: ShapeKind::Circle,
+                color: Color::Red,
+                points: Vec::new(),
+            },
+        );
         assert_eq!(easel.hit(Point { x: 5., y: 5. }, 0.), Some(above));
         easel.set_objects(saved);
         assert_eq!(easel.hit(Point { x: 5., y: 5. }, 0.), Some(below));
-        assert!(easel.add(frame, Content::Image { file: "a.png".into() }) > above);
+        assert!(
+            easel.add(
+                frame,
+                Content::Image {
+                    file: "a.png".into()
+                }
+            ) > above
+        );
     }
 
     #[test]

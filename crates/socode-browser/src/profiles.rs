@@ -1,8 +1,7 @@
 //! User profiles own browsing data inside one globally ordered workspace.
 mod repair;
 use crate::{
-    Browser, DEFAULT_ARCHIVE_AFTER, SpaceId, Tab, TabId, favicons::SiteIcon,
-    splits::SplitView,
+    favicons::SiteIcon, splits::SplitView, Browser, SpaceId, Tab, TabId, DEFAULT_ARCHIVE_AFTER,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -68,7 +67,8 @@ impl UserProfile {
     pub fn developer_mode_for_host(&self, host: &str) -> bool {
         !self.developer_disabled_sites.contains(host)
             && (self.developer_sites.contains(host)
-                || host == "localhost" || host.ends_with(".localhost"))
+                || host == "localhost"
+                || host.ends_with(".localhost"))
     }
     pub fn set_developer_mode_for_host(&mut self, host: String, enabled: bool) {
         if enabled {
@@ -214,7 +214,9 @@ impl Browser {
         id: UserProfileId,
         name: &str,
     ) -> Result<(), UserProfileError> {
-        if self.is_blank() || self.is_private() { return Err(UserProfileError::WindowLocalModel); }
+        if self.is_blank() || self.is_private() {
+            return Err(UserProfileError::WindowLocalModel);
+        }
         let name = name.trim();
         if name.is_empty() {
             return Err(UserProfileError::EmptyName);
@@ -226,7 +228,9 @@ impl Browser {
         Ok(())
     }
     pub fn delete_user_profile(&mut self, id: UserProfileId) -> Result<(), UserProfileError> {
-        if self.is_blank() || self.is_private() { return Err(UserProfileError::WindowLocalModel); }
+        if self.is_blank() || self.is_private() {
+            return Err(UserProfileError::WindowLocalModel);
+        }
         if !self.profiles.contains_key(&id) {
             return Err(UserProfileError::UnknownProfile);
         }
@@ -244,25 +248,45 @@ impl Browser {
     }
     /// Delete only the captured unused inventory. A newly assigned, missing or
     /// default profile invalidates the whole operation before any removal.
-    pub fn delete_unused_user_profiles(&mut self, ids: &[UserProfileId]) -> Result<usize, UserProfileError> {
-        if self.is_blank() || self.is_private() { return Err(UserProfileError::WindowLocalModel); }
+    pub fn delete_unused_user_profiles(
+        &mut self,
+        ids: &[UserProfileId],
+    ) -> Result<usize, UserProfileError> {
+        if self.is_blank() || self.is_private() {
+            return Err(UserProfileError::WindowLocalModel);
+        }
         let ids: std::collections::BTreeSet<_> = ids.iter().copied().collect();
         for id in &ids {
-            if !self.profiles.contains_key(id) { return Err(UserProfileError::UnknownProfile); }
-            if *id == self.default_user_profile_id { return Err(UserProfileError::DefaultProfile); }
-            if self.spaces.iter().any(|space| space.user_profile_id == *id) { return Err(UserProfileError::AssignedProfile); }
+            if !self.profiles.contains_key(id) {
+                return Err(UserProfileError::UnknownProfile);
+            }
+            if *id == self.default_user_profile_id {
+                return Err(UserProfileError::DefaultProfile);
+            }
+            if self.spaces.iter().any(|space| space.user_profile_id == *id) {
+                return Err(UserProfileError::AssignedProfile);
+            }
         }
-        for id in &ids { self.profiles.remove(id); }
+        for id in &ids {
+            self.profiles.remove(id);
+        }
         self.retired_user_profiles.extend(ids.iter().copied());
-        if !ids.is_empty() { self.clear_sidebar_history(); }
+        if !ids.is_empty() {
+            self.clear_sidebar_history();
+        }
         Ok(ids.len())
     }
 
     /// Only explicit, persisted deletions may reclaim named engine storage.
     /// Live contexts refuse reclamation until a later process starts.
     pub fn retired_profile_storage_keys(&self) -> Vec<String> {
-        if self.is_private() || self.is_blank() { return Vec::new(); }
-        self.retired_user_profiles.iter().filter_map(|id| id.storage_key()).collect()
+        if self.is_private() || self.is_blank() {
+            return Vec::new();
+        }
+        self.retired_user_profiles
+            .iter()
+            .filter_map(|id| id.storage_key())
+            .collect()
     }
 
     pub fn assign_space_user_profile(
@@ -276,7 +300,7 @@ impl Browser {
         if !self.profiles.contains_key(&to) {
             return Err(UserProfileError::UnknownProfile);
         }
-        let github = self.profiles.get(&to).and_then(|p|p.github.clone());
+        let github = self.profiles.get(&to).and_then(|p| p.github.clone());
         let space = self
             .spaces
             .iter_mut()
@@ -293,7 +317,15 @@ impl Browser {
         {
             space.active_tab = None;
         }
-        for folder in &mut space.folders { if let Some(live) = &mut folder.live { live.disconnect(); if let Some(account)=&github { live.credential_id=account.credential_id.clone();live.login=account.login.clone(); } } }
+        for folder in &mut space.folders {
+            if let Some(live) = &mut folder.live {
+                live.disconnect();
+                if let Some(account) = &github {
+                    live.credential_id = account.credential_id.clone();
+                    live.login = account.login.clone();
+                }
+            }
+        }
         space.user_profile_id = to;
         let transition = UserProfileTransition {
             space: space.id,
@@ -320,7 +352,11 @@ impl Browser {
         blank.profiles.get_mut(&id).unwrap().boosts = source.boosts.clone();
         blank.profiles.get_mut(&id).unwrap().site_settings = source.site_settings.clone();
         blank.profiles.get_mut(&id).unwrap().developer_sites = source.developer_sites.clone();
-        blank.profiles.get_mut(&id).unwrap().developer_disabled_sites = source.developer_disabled_sites.clone();
+        blank
+            .profiles
+            .get_mut(&id)
+            .unwrap()
+            .developer_disabled_sites = source.developer_disabled_sites.clone();
         blank.spaces[0].user_profile_id = id;
         blank.blank_source_user_profile_id = Some(id);
         blank.next_user_profile_id = self.next_user_profile_id;

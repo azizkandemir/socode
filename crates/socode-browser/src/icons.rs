@@ -10,46 +10,90 @@ pub static SYMBOL_NAMES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock:
 
 pub fn valid_icon(icon: &str) -> bool {
     let icon = icon.trim();
-    if icon == "shape:circle" { return true; }
-    if let Some(name) = icon.strip_prefix("ion:") {
-        return SYMBOL_NAMES.binary_search_by(|entry| entry.as_str().cmp(name)).is_ok();
+    if icon == "shape:circle" {
+        return true;
     }
-    !icon.is_empty() && icon.len() <= 128 && icon.graphemes(true).count() == 1
-        && !icon.chars().any(|character| character.is_control() || character.is_whitespace())
+    if let Some(name) = icon.strip_prefix("ion:") {
+        return SYMBOL_NAMES
+            .binary_search_by(|entry| entry.as_str().cmp(name))
+            .is_ok();
+    }
+    !icon.is_empty()
+        && icon.len() <= 128
+        && icon.graphemes(true).count() == 1
+        && !icon
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
 }
 
 fn normalized(icon: Option<&str>) -> Option<Option<String>> {
-    match icon { Some(icon) if valid_icon(icon) => Some(Some(icon.trim().to_string())), Some(_) => None, None => Some(None) }
+    match icon {
+        Some(icon) if valid_icon(icon) => Some(Some(icon.trim().to_string())),
+        Some(_) => None,
+        None => Some(None),
+    }
 }
 fn replace(target: &mut Option<String>, icon: Option<String>) -> bool {
-    if *target == icon { return false; }
+    if *target == icon {
+        return false;
+    }
     *target = icon;
     true
 }
 
 impl Browser {
     pub fn item_icon(&self, tab: TabId) -> Option<&str> {
-        if let Some(split) = self.split_for(tab) { return split.custom_icon.as_deref(); }
-        self.all_tabs().find(|entry| entry.id == tab)?.custom_icon.as_deref()
+        if let Some(split) = self.split_for(tab) {
+            return split.custom_icon.as_deref();
+        }
+        self.all_tabs()
+            .find(|entry| entry.id == tab)?
+            .custom_icon
+            .as_deref()
     }
 
     pub fn set_item_icon(&mut self, tab: TabId, icon: Option<&str>) -> bool {
-        let Some(icon) = normalized(icon) else { return false; };
-        if let Some(split) = self.profiles.values_mut().flat_map(|profile| &mut profile.favorite_splits).chain(self.spaces.iter_mut().flat_map(|space| &mut space.splits)).find(|split| split.panes.contains(&tab)) {
+        let Some(icon) = normalized(icon) else {
+            return false;
+        };
+        if let Some(split) = self
+            .profiles
+            .values_mut()
+            .flat_map(|profile| &mut profile.favorite_splits)
+            .chain(self.spaces.iter_mut().flat_map(|space| &mut space.splits))
+            .find(|split| split.panes.contains(&tab))
+        {
             return replace(&mut split.custom_icon, icon);
         }
-        self.tab_mut(tab).is_some_and(|tab| replace(&mut tab.custom_icon, icon))
+        self.tab_mut(tab)
+            .is_some_and(|tab| replace(&mut tab.custom_icon, icon))
     }
 
     pub fn set_space_icon(&mut self, space: SpaceId, icon: Option<&str>) -> bool {
-        let Some(icon) = normalized(icon) else { return false; };
-        self.spaces.iter_mut().find(|entry| entry.id == space).is_some_and(|space| replace(&mut space.custom_icon, icon))
+        let Some(icon) = normalized(icon) else {
+            return false;
+        };
+        self.spaces
+            .iter_mut()
+            .find(|entry| entry.id == space)
+            .is_some_and(|space| replace(&mut space.custom_icon, icon))
     }
 
-    pub fn set_folder_icon(&mut self, folder: crate::folders::FolderId, icon: Option<&str>) -> bool {
-        if !self.can_edit_persistent_sidebar() { return false; }
-        let Some(icon) = normalized(icon) else { return false; };
-        self.spaces.iter_mut().flat_map(|space| &mut space.folders).find(|entry| entry.id == folder)
+    pub fn set_folder_icon(
+        &mut self,
+        folder: crate::folders::FolderId,
+        icon: Option<&str>,
+    ) -> bool {
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
+        let Some(icon) = normalized(icon) else {
+            return false;
+        };
+        self.spaces
+            .iter_mut()
+            .flat_map(|space| &mut space.folders)
+            .find(|entry| entry.id == folder)
             .is_some_and(|folder| replace(&mut folder.custom_icon, icon))
     }
 
@@ -72,14 +116,22 @@ mod tests {
         let space = browser.space().id;
         let tab = browser.new_tab("https://example.com", NOW);
         let folder = browser.create_folder(space, None, "Symbols").unwrap();
-        for symbol in ["ion:heart-outline", "ion:airplane", "ion:planet-outline", "shape:circle"] {
+        for symbol in [
+            "ion:heart-outline",
+            "ion:airplane",
+            "ion:planet-outline",
+            "shape:circle",
+        ] {
             assert!(browser.set_space_icon(space, Some(symbol)));
             assert!(browser.set_item_icon(tab, Some(symbol)));
             assert!(browser.set_folder_icon(folder, Some(symbol)));
             let restored = session::from_json(&session::to_json(&browser)).unwrap();
             assert_eq!(restored.space().custom_icon.as_deref(), Some(symbol));
             assert_eq!(restored.item_icon(tab), Some(symbol));
-            assert_eq!(restored.folder(folder).unwrap().custom_icon.as_deref(), Some(symbol));
+            assert_eq!(
+                restored.folder(folder).unwrap().custom_icon.as_deref(),
+                Some(symbol)
+            );
         }
         assert!(!valid_icon("ion:logo-apple"));
         assert!(!valid_icon("ion:unknown"));
@@ -89,8 +141,13 @@ mod tests {
 
     #[test]
     fn icons_accept_one_grapheme_including_flags_skin_tones_and_families() {
-        for icon in ["A", "★", "🧭", "🇺🇦", "👨‍👩‍👧‍👦", "👩🏽‍💻", "  🔬  "] { assert!(valid_icon(icon), "{icon}"); }
-        for icon in ["", " ", "AB", "🧭🔬", "x\ny", "\0"] { assert!(!valid_icon(icon), "{icon:?}"); }
+        for icon in ["A", "★", "🧭", "🇺🇦", "👨‍👩‍👧‍👦", "👩🏽‍💻", "  🔬  "]
+        {
+            assert!(valid_icon(icon), "{icon}");
+        }
+        for icon in ["", " ", "AB", "🧭🔬", "x\ny", "\0"] {
+            assert!(!valid_icon(icon), "{icon:?}");
+        }
         assert!(!valid_icon(&format!("a{}", "\u{0301}".repeat(128))));
     }
 

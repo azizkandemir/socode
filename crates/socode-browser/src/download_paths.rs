@@ -1,6 +1,6 @@
 //! Lossless local-platform download paths. Foreign native encodings fail closed;
 //! local-only sessions never transcode arbitrary bytes/surrogates through UTF-8.
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},

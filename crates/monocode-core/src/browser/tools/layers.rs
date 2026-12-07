@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
-use super::{Ctx, Reply, invalid, page_list, quote};
+use super::{invalid, page_list, quote, Ctx, Reply};
 use crate::browser::{Host, LayerChange, LayerDraft, LayerInfo, Page, Scope, ToolOutput};
 
 /// The most CSS or JavaScript a draft may carry, in bytes.

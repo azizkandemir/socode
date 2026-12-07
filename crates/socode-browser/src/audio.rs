@@ -3,7 +3,9 @@ use crate::{omnibox::is_internal_url, Browser, TabId};
 
 impl Browser {
     pub fn set_tab_muted(&mut self, id: TabId, muted: bool) -> bool {
-        let Some(tab) = self.tab_mut(id).filter(|tab| !is_internal_url(&tab.url)) else { return false; };
+        let Some(tab) = self.tab_mut(id).filter(|tab| !is_internal_url(&tab.url)) else {
+            return false;
+        };
         let changed = tab.muted != muted;
         tab.muted = muted;
         changed
@@ -46,7 +48,13 @@ mod tests {
         assert_eq!(browser.active_tab().unwrap().id, history);
         let mut restored = crate::session::from_json(&crate::session::to_json(&browser)).unwrap();
         assert!(restored.active_user_profile().favorites[0].muted);
-        assert!(restored.all_tabs().find(|tab| tab.id == local).unwrap().muted);
+        assert!(
+            restored
+                .all_tabs()
+                .find(|tab| tab.id == local)
+                .unwrap()
+                .muted
+        );
         assert_eq!(restored.set_all_tabs_muted(false), 2);
         assert!(!restored.set_tab_muted(archived, true));
     }

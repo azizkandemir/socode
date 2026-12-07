@@ -15,12 +15,12 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 use serde_json::json;
 
 use super::{
-    Ctx, describe_dialog,
+    describe_dialog,
     nav::{self, Load},
     observe, quote,
     snapshot::{self, Mode},
     state::Shot,
-    timed,
+    timed, Ctx,
 };
 use crate::browser::{CdpError, PageId, Subscription, ToolOutput};
 

@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{Host, Reply, Scope, ToolOutput, invalid, quote};
+use super::{invalid, quote, Host, Reply, Scope, ToolOutput};
 use crate::browser::history::{Query, Transition};
 
 const DEFAULT_LIMIT: u64 = 50;

@@ -6,7 +6,7 @@
 
 use std::{io::Read, time::Duration};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// The Chromium version the store is told: CEF 156's.
 pub const CHROME_VERSION: &str = "156.0.0.0";

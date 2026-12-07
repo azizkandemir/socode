@@ -48,12 +48,10 @@ fn old_profile_without_downloads_migrates_empty_but_malformed_data_never_falls_b
         .unwrap()
         .remove("downloads");
     let restored = session::from_json(&value.to_string()).unwrap();
-    assert!(
-        restored
-            .completed_downloads(restored.default_user_profile_id())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(restored
+        .completed_downloads(restored.default_user_profile_id())
+        .unwrap()
+        .is_empty());
     value["profiles"]["1"]["downloads"] =
         serde_json::json!({"last_sequence": "bad", "records": []});
     assert!(session::from_json(&value.to_string()).is_err());
@@ -200,12 +198,10 @@ fn unowned_root_downloads_are_rejected_before_both_versioned_and_legacy_loading(
         .unwrap()
         .remove("downloads");
     let old_v2 = session::from_json(&value.to_string()).unwrap();
-    assert!(
-        old_v2
-            .completed_downloads(old_v2.default_user_profile_id())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(old_v2
+        .completed_downloads(old_v2.default_user_profile_id())
+        .unwrap()
+        .is_empty());
     for root_data in [
         serde_json::json!([]),
         serde_json::json!({"records": []}),
@@ -313,14 +309,26 @@ fn hiding_downloads_preserves_other_profiles_and_persisted_identity_watermarks()
     let mut browser = Browser::new();
     let first = browser.default_user_profile_id();
     let second = browser.create_user_profile("Second").unwrap();
-    let hidden = browser.record_completed_download(first, completion("same.bin")).unwrap();
-    let retained = browser.record_completed_download(second, completion("same.bin")).unwrap();
+    let hidden = browser
+        .record_completed_download(first, completion("same.bin"))
+        .unwrap();
+    let retained = browser
+        .record_completed_download(second, completion("same.bin"))
+        .unwrap();
     assert!(browser.hide_completed_download(hidden));
     assert!(!browser.hide_completed_download(hidden));
     assert!(browser.completed_downloads(first).unwrap().is_empty());
-    assert_eq!(browser.completed_downloads(second).unwrap()[0].id(),retained);
+    assert_eq!(
+        browser.completed_downloads(second).unwrap()[0].id(),
+        retained
+    );
     let mut restored = session::from_json(&session::to_json(&browser)).unwrap();
-    let next = restored.record_completed_download(first, completion("same.bin")).unwrap();
-    assert_eq!(next.sequence(),hidden.sequence()+1);
-    assert_eq!(restored.completed_downloads(second).unwrap()[0].id(),retained);
+    let next = restored
+        .record_completed_download(first, completion("same.bin"))
+        .unwrap();
+    assert_eq!(next.sequence(), hidden.sequence() + 1);
+    assert_eq!(
+        restored.completed_downloads(second).unwrap()[0].id(),
+        retained
+    );
 }

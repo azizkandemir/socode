@@ -6,13 +6,13 @@
 
 use serde_json::Value;
 
-use super::{Ctx, Reply, act, effects, invalid, quote};
+use super::{act, effects, invalid, quote, Ctx, Reply};
 use crate::browser::{
-    ToolOutput,
     passwords::{
         origin_of,
-        watch::{FillTarget, fill},
+        watch::{fill, FillTarget},
     },
+    ToolOutput,
 };
 
 fn no_login(message: impl Into<String>) -> ToolOutput {

@@ -268,7 +268,8 @@ mod access_tests {
             .media
             .paths()
             .is_empty());
-        let mut legacy: serde_json::Value = serde_json::from_str(&crate::session::to_json(&browser)).unwrap();
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&crate::session::to_json(&browser)).unwrap();
         legacy["profiles"]["1"]["settings"]
             .as_object_mut()
             .unwrap()

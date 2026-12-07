@@ -1,5 +1,5 @@
 //! Repair global tab identities without coalescing identical URLs or profiles.
-use crate::{Browser, Tab, TabId, folders::PinnedItem, splits::SplitView};
+use crate::{folders::PinnedItem, splits::SplitView, Browser, Tab, TabId};
 use std::collections::{HashMap, HashSet};
 
 type Mapping = HashMap<TabId, TabId>;
@@ -72,10 +72,14 @@ impl Browser {
             );
             if let Some(saved) = &mut entry.folder {
                 pages(&mut saved.tabs, &mut used, &mut next, &mut mapping);
-                for folder in &mut saved.folders { items(&mut folder.items, &mapping); }
+                for folder in &mut saved.folders {
+                    items(&mut folder.items, &mapping);
+                }
                 views(&mut saved.splits, &mapping);
-                for id in &mut saved.pinned_order { *id=mapped(&mapping,*id); }
-                saved.selected = saved.selected.map(|id| mapped(&mapping,id));
+                for id in &mut saved.pinned_order {
+                    *id = mapped(&mapping, *id);
+                }
+                saved.selected = saved.selected.map(|id| mapped(&mapping, id));
             }
             if let Some(saved) = &mut entry.split {
                 pages(&mut saved.panes, &mut used, &mut next, &mut mapping);

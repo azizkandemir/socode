@@ -203,7 +203,11 @@ mod tests {
             let keep = ask.audio;
             log.borrow_mut().push(ask.clone());
             // Audio is answered later; the rest is given back.
-            if keep { Ok(()) } else { Err(ask) }
+            if keep {
+                Ok(())
+            } else {
+                Err(ask)
+            }
         });
         let binding = &script.calls("Runtime.addBinding")[0];
         assert_eq!(binding["name"], BINDING);
@@ -244,12 +248,10 @@ mod tests {
         call(8, payload(2, false, true));
         let evaluated = &script.calls("Runtime.evaluate")[1];
         assert_eq!(evaluated["contextId"], 8);
-        assert!(
-            evaluated["expression"]
-                .as_str()
-                .unwrap()
-                .ends_with("(2, true)")
-        );
+        assert!(evaluated["expression"]
+            .as_str()
+            .unwrap()
+            .ends_with("(2, true)"));
         assert_eq!(heard.borrow()[1].names(), ["camera"]);
 
         // Other bindings, garbage, nothing asked and iframes' sessions are not ours.

@@ -91,7 +91,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-
 /// Creation progress, reported in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {

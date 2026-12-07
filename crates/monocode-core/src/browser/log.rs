@@ -12,7 +12,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::cdp::{CdpClient, CdpError, CdpEvent, Subscription};
 

@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, collections::HashMap, path::Path};
 
 use serde_json::{Map, Value};
 
-use super::pattern::{PatternSet, glob};
+use super::pattern::{glob, PatternSet};
 
 /// Chrome's default for extension pages.
 pub const DEFAULT_PAGE_CSP: &str = "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';";
@@ -497,13 +497,12 @@ mod tests {
         assert_eq!(m.icon(20), Some("assets/protonpass-icon-32.png"));
         assert_eq!(m.icon(512), Some("assets/protonpass-icon-128.png"));
         assert_eq!(m.options_page.as_deref(), Some("settings.html"));
-        assert!(
-            m.externally_connectable
-                .as_ref()
-                .unwrap()
-                .matches
-                .matches("https://account.proton.me/x")
-        );
+        assert!(m
+            .externally_connectable
+            .as_ref()
+            .unwrap()
+            .matches
+            .matches("https://account.proton.me/x"));
         assert!(m.has_permission("webRequest"));
         assert!(m.hosts().matches("http://127.0.0.1:18765/"));
         assert_eq!(

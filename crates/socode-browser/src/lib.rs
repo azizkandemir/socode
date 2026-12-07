@@ -5,45 +5,47 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-pub mod scripting;
-pub mod omnibox;
-pub mod links;
-pub mod history;
-pub mod import;
-pub mod onboarding;
-pub mod favorites;
-pub mod favicons;
-pub mod audio;
-pub mod splits;
-pub mod bulk_archive;
 pub mod archive_query;
-pub mod preferences;
-pub mod settings;
-pub mod payments;
-pub mod shortcuts;
-pub mod max;
-pub mod routing;
-pub mod site_settings;
-pub mod sidebar_export;
-pub mod icons;
-pub mod folders;
-pub mod live_folders;
-pub mod undo;
-pub mod themes;
-pub mod windows;
-pub mod window_restore;
-pub mod extension_tabs;
-pub mod recent_items;
-pub mod save_page;
-pub mod documents;
-pub mod profiles;
+pub mod audio;
 pub mod boosts;
-pub mod easels;
-pub mod downloads;
 pub mod browsing_data;
+pub mod bulk_archive;
+pub mod documents;
+pub mod downloads;
+pub mod easels;
+pub mod extension_tabs;
+pub mod favicons;
+pub mod favorites;
+pub mod folders;
+pub mod history;
+pub mod icons;
+pub mod import;
+pub mod links;
+pub mod live_folders;
+pub mod max;
+pub mod omnibox;
+pub mod onboarding;
+pub mod payments;
+pub mod preferences;
+pub mod profiles;
+pub mod recent_items;
+pub mod routing;
+pub mod save_page;
+pub mod scripting;
+pub mod settings;
+pub mod shortcuts;
+pub mod sidebar_export;
+pub mod site_settings;
+pub mod splits;
+pub mod themes;
+pub mod undo;
+pub mod window_restore;
+pub mod windows;
 pub use profiles::UserProfileId;
 
-fn default_enabled() -> bool { true }
+fn default_enabled() -> bool {
+    true
+}
 pub mod session;
 
 #[cfg(test)]
@@ -103,10 +105,17 @@ pub struct Tab {
 
 impl Tab {
     fn reset_to_pinned_url(&mut self) -> bool {
-        let Some(url) = self.pinned_url.clone() else { return false; };
+        let Some(url) = self.pinned_url.clone() else {
+            return false;
+        };
         self.url = url;
         self.page_title = self.pinned_title.clone();
-        if let Some(title) = self.custom_title.clone().or_else(|| self.ai_title.clone()).or_else(|| self.pinned_title.clone()) {
+        if let Some(title) = self
+            .custom_title
+            .clone()
+            .or_else(|| self.ai_title.clone())
+            .or_else(|| self.pinned_title.clone())
+        {
             self.title = title;
         }
         true
@@ -265,7 +274,10 @@ impl Browser {
             spaces: Vec::new(),
             active_space: 0,
             archive: Vec::new(),
-            profiles: std::collections::BTreeMap::from([(UserProfileId::DEFAULT, profiles::UserProfile::default_profile())]),
+            profiles: std::collections::BTreeMap::from([(
+                UserProfileId::DEFAULT,
+                profiles::UserProfile::default_profile(),
+            )]),
             default_user_profile_id: UserProfileId::DEFAULT,
             next_user_profile_id: 2,
             retired_user_profiles: Default::default(),
@@ -289,13 +301,19 @@ impl Browser {
         browser
     }
 
-    pub fn is_private(&self) -> bool { self.private }
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
 
-    pub fn is_blank(&self) -> bool { self.blank }
+    pub fn is_blank(&self) -> bool {
+        self.blank
+    }
 
     /// Whether Favorites, Pinned tabs and folders may be edited. Independent
     /// of privacy; callers can also use this to route sidebar controls.
-    pub fn can_edit_persistent_sidebar(&self) -> bool { !self.is_blank() }
+    pub fn can_edit_persistent_sidebar(&self) -> bool {
+        !self.is_blank()
+    }
 
     /// Makes a deserialized model consistent: at least one space, a valid
     /// active space and ids that never repeat.
@@ -308,18 +326,33 @@ impl Browser {
             .spaces
             .iter()
             .flat_map(|space| std::iter::once(space.id.0).chain(space.tabs().map(|t| t.id.0)))
-            .chain(self.archive.iter().flat_map(|a| std::iter::once(a.tab.id.0).chain(a.folder.iter().flat_map(|f| f.all_ids()))))
-            .chain(self.profiles.values().flat_map(|profile| profile.favorites.iter().map(|tab| tab.id.0)))
+            .chain(self.archive.iter().flat_map(|a| {
+                std::iter::once(a.tab.id.0).chain(a.folder.iter().flat_map(|f| f.all_ids()))
+            }))
+            .chain(
+                self.profiles
+                    .values()
+                    .flat_map(|profile| profile.favorites.iter().map(|tab| tab.id.0)),
+            )
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
-        self.next_id = self.next_id.max(self.split_max_id() + 1).max(self.folder_max_id().saturating_add(1));
+        self.next_id = self
+            .next_id
+            .max(self.split_max_id() + 1)
+            .max(self.folder_max_id().saturating_add(1));
         self.repair_profile_tab_ids();
         self.repair_splits();
         self.repair_folders();
         self.repair_today_groups();
         for space in &mut self.spaces {
-            if space.active_tab.is_some_and(|id| !space.tabs().any(|tab| tab.id == id) && !self.profiles[&space.user_profile_id].favorites.iter().any(|tab| tab.id == id)) {
+            if space.active_tab.is_some_and(|id| {
+                !space.tabs().any(|tab| tab.id == id)
+                    && !self.profiles[&space.user_profile_id]
+                        .favorites
+                        .iter()
+                        .any(|tab| tab.id == id)
+            }) {
                 space.active_tab = None;
             }
         }
@@ -342,12 +375,19 @@ impl Browser {
     pub fn active_tab(&self) -> Option<&Tab> {
         let space = self.space();
         let id = space.active_tab?;
-        self.active_user_profile().favorites.iter().chain(space.tabs()).find(|t| t.id == id)
+        self.active_user_profile()
+            .favorites
+            .iter()
+            .chain(space.tabs())
+            .find(|t| t.id == id)
     }
 
     pub fn add_space(&mut self, name: impl Into<String>, hue: f32) -> SpaceId {
         let id = SpaceId(self.next_id());
-        let user_profile_id = self.spaces.get(self.active_space).map_or(self.default_user_profile_id, |space| space.user_profile_id);
+        let user_profile_id = self
+            .spaces
+            .get(self.active_space)
+            .map_or(self.default_user_profile_id, |space| space.user_profile_id);
         self.spaces.push(Space {
             id,
             user_profile_id,
@@ -371,20 +411,32 @@ impl Browser {
     /// Renames a Space without changing its identity, tabs or theme.
     pub fn rename_space(&mut self, id: SpaceId, name: &str) -> bool {
         let name = name.trim();
-        if name.is_empty() { return false; }
-        let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) else { return false; };
+        if name.is_empty() {
+            return false;
+        }
+        let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) else {
+            return false;
+        };
         space.name = name.to_string();
         true
     }
 
     /// Reorders Spaces while keeping the active Space and all tab identities.
     pub fn move_space(&mut self, id: SpaceId, destination: usize) -> bool {
-        let Some(source) = self.spaces.iter().position(|space| space.id == id) else { return false; };
-        if destination >= self.spaces.len() || source == destination { return false; }
+        let Some(source) = self.spaces.iter().position(|space| space.id == id) else {
+            return false;
+        };
+        if destination >= self.spaces.len() || source == destination {
+            return false;
+        }
         let active = self.space().id;
         let space = self.spaces.remove(source);
         self.spaces.insert(destination, space);
-        self.active_space = self.spaces.iter().position(|space| space.id == active).unwrap();
+        self.active_space = self
+            .spaces
+            .iter()
+            .position(|space| space.id == active)
+            .unwrap();
         true
     }
 
@@ -422,23 +474,37 @@ impl Browser {
     /// Publish a lookup as a Today tab only if its live document can be adopted.
     /// The acceptance callback runs before the model is published; rejection
     /// restores selection and leaves no archive or sidebar Undo entry.
-    pub fn adopt_lookup_tab(&mut self, mut tab: Tab, now: SystemTime,
-        accept: impl FnOnce(&Self, TabId) -> bool) -> Option<TabId> {
+    pub fn adopt_lookup_tab(
+        &mut self,
+        mut tab: Tab,
+        now: SystemTime,
+        accept: impl FnOnce(&Self, TabId) -> bool,
+    ) -> Option<TabId> {
         let previous = self.space().active_tab;
         let id = self.new_tab(tab.url.clone(), now);
         tab.id = id;
         tab.last_active = now;
         tab.pinned_url = None;
         tab.pinned_title = None;
-        *self.spaces[self.active_space].today.first_mut().expect("new lookup tab") = tab;
-        if accept(self, id) { return Some(id); }
+        *self.spaces[self.active_space]
+            .today
+            .first_mut()
+            .expect("new lookup tab") = tab;
+        if accept(self, id) {
+            return Some(id);
+        }
         self.remove_tab(id);
         self.spaces[self.active_space].active_tab = previous;
         None
     }
 
     pub fn activate_tab(&mut self, id: TabId, now: SystemTime) {
-        if let Some(tab) = self.active_user_profile_mut().favorites.iter_mut().find(|tab| tab.id == id) {
+        if let Some(tab) = self
+            .active_user_profile_mut()
+            .favorites
+            .iter_mut()
+            .find(|tab| tab.id == id)
+        {
             tab.last_active = now;
             self.space_mut().active_tab = Some(id);
             self.note_split_focus(id);
@@ -457,7 +523,14 @@ impl Browser {
     /// Pinned, then Today), wrapping around. Like Ctrl+Tab / Ctrl+Shift+Tab.
     pub fn cycle_tab(&mut self, delta: isize, now: SystemTime) {
         let space = self.space();
-        let ids: Vec<TabId> = self.active_user_profile().favorites.iter().chain(space.tabs()).filter(|tab| !self.is_split_secondary(tab.id)).map(|t| t.id).collect();
+        let ids: Vec<TabId> = self
+            .active_user_profile()
+            .favorites
+            .iter()
+            .chain(space.tabs())
+            .filter(|tab| !self.is_split_secondary(tab.id))
+            .map(|t| t.id)
+            .collect();
         if ids.is_empty() {
             return;
         }
@@ -487,8 +560,13 @@ impl Browser {
     /// Takes a standalone Today page out of its Space without archiving it,
     /// e.g. when it is dragged out into a window of its own.
     pub fn detach_today_tab(&mut self, id: TabId) -> Option<Tab> {
-        if self.split_for(id).is_some() { return None; }
-        let index = self.spaces.iter().position(|space| space.today.iter().any(|tab| tab.id == id))?;
+        if self.split_for(id).is_some() {
+            return None;
+        }
+        let index = self
+            .spaces
+            .iter()
+            .position(|space| space.today.iter().any(|tab| tab.id == id))?;
         let previous = self.active_space;
         self.active_space = index;
         let tab = self.remove_tab(id);
@@ -506,7 +584,9 @@ impl Browser {
     }
 
     pub(crate) fn close_tab_unrecorded(&mut self, id: TabId, now: SystemTime) -> Option<Closed> {
-        if self.split_for(id).is_some() { return self.close_split_item(id, now); }
+        if self.split_for(id).is_some() {
+            return self.close_split_item(id, now);
+        }
         if self.is_favorite(id) {
             self.close_favorite(id);
             return Some(Closed::Unloaded);
@@ -530,7 +610,16 @@ impl Browser {
             (Section::Today, _) => {
                 let space_id = space.id;
                 let tab = self.remove_tab(id)?;
-                self.archive.push(ArchivedTab { folder: None, origin: ArchiveOrigin::Space, tab, user_profile_id: self.space().user_profile_id, space: space_id, archived_at: now, reason: ArchiveReason::Manual, split: None });
+                self.archive.push(ArchivedTab {
+                    folder: None,
+                    origin: ArchiveOrigin::Space,
+                    tab,
+                    user_profile_id: self.space().user_profile_id,
+                    space: space_id,
+                    archived_at: now,
+                    reason: ArchiveReason::Manual,
+                    split: None,
+                });
                 Some(Closed::Archived)
             }
         }
@@ -558,15 +647,33 @@ impl Browser {
 
     /// Restores a chosen archived tab to its original Space and focuses it.
     pub fn restore_archived(&mut self, id: TabId, now: SystemTime) -> Option<TabId> {
-        let index = self.archive.iter().position(|archived| archived.tab.id == id)?;
+        let index = self
+            .archive
+            .iter()
+            .position(|archived| archived.tab.id == id)?;
         let source = &self.archive[index];
-        let target = self.spaces.iter().position(|space| space.id == source.space && space.user_profile_id == source.user_profile_id)
-            .or_else(|| self.spaces.iter().position(|space| space.user_profile_id == source.user_profile_id))?;
-        if !self.can_restore_folder_entry(source, target) { return None; }
+        let target = self
+            .spaces
+            .iter()
+            .position(|space| {
+                space.id == source.space && space.user_profile_id == source.user_profile_id
+            })
+            .or_else(|| {
+                self.spaces
+                    .iter()
+                    .position(|space| space.user_profile_id == source.user_profile_id)
+            })?;
+        if !self.can_restore_folder_entry(source, target) {
+            return None;
+        }
         let mut archived = self.archive.remove(index);
-        if archived.folder.is_some() { return self.restore_folder_archive_entry(archived, now, target); }
+        if archived.folder.is_some() {
+            return self.restore_folder_archive_entry(archived, now, target);
+        }
         archived.space = self.spaces[target].id;
-        if archived.split.is_some() { return Some(self.restore_split_archived(archived, now)); }
+        if archived.split.is_some() {
+            return Some(self.restore_split_archived(archived, now));
+        }
         let index = self
             .spaces
             .iter()
@@ -592,7 +699,15 @@ impl Browser {
     /// Focuses the `n`th sidebar item (0-based, optional Favorites, Pinned, Today), or the
     /// last one for `None`. Like Arc's ⌘1…⌘8 and ⌘9.
     pub fn activate_item(&mut self, n: Option<usize>, now: SystemTime) {
-        let ids: Vec<TabId> = self.active_user_profile().favorites.iter().filter(|_| self.active_user_profile().include_favorites_in_ordering).chain(self.space().tabs()).filter(|tab| !self.is_split_secondary(tab.id)).map(|t| t.id).collect();
+        let ids: Vec<TabId> = self
+            .active_user_profile()
+            .favorites
+            .iter()
+            .filter(|_| self.active_user_profile().include_favorites_in_ordering)
+            .chain(self.space().tabs())
+            .filter(|tab| !self.is_split_secondary(tab.id))
+            .map(|t| t.id)
+            .collect();
         let id = match n {
             Some(n) => ids.get(n),
             None => ids.last(),
@@ -605,7 +720,9 @@ impl Browser {
     /// Moves a tab between Pinned and Today. Newly pinned tabs go to the
     /// bottom of Pinned; unpinned tabs go to the top of Today.
     pub fn toggle_pin(&mut self, id: TabId) {
-        if !self.can_edit_persistent_sidebar() { return; }
+        if !self.can_edit_persistent_sidebar() {
+            return;
+        }
         let before = undo::PinState::capture(self, id);
         self.toggle_pin_unrecorded(id);
         if let Some(before) = before {
@@ -616,7 +733,10 @@ impl Browser {
     }
 
     fn toggle_pin_unrecorded(&mut self, id: TabId) {
-        if self.split_for(id).is_some() { self.toggle_split_pin(id); return; }
+        if self.split_for(id).is_some() {
+            self.toggle_split_pin(id);
+            return;
+        }
         if self.is_favorite(id) {
             self.unfavorite_tab(id);
             return;
@@ -644,11 +764,26 @@ impl Browser {
     /// Moves an existing tab without cloning it. Source focus moves to a neighbor;
     /// the caller chooses whether to focus the destination Space and tab.
     pub fn move_tab(&mut self, id: TabId, destination: SpaceId, section: Section) -> bool {
-        if section == Section::Pinned && !self.can_edit_persistent_sidebar() { return false; }
-        let Some(target_profile) = self.spaces.iter().find(|space| space.id == destination).map(|space| space.user_profile_id) else { return false; };
-        if self.user_profile_id_for_tab(id) != Some(target_profile) { return false; }
-        if self.split_for(id).is_some() { return self.move_split(id, destination, section); }
-        let Some(target) = self.spaces.iter().position(|space| space.id == destination) else { return false; };
+        if section == Section::Pinned && !self.can_edit_persistent_sidebar() {
+            return false;
+        }
+        let Some(target_profile) = self
+            .spaces
+            .iter()
+            .find(|space| space.id == destination)
+            .map(|space| space.user_profile_id)
+        else {
+            return false;
+        };
+        if self.user_profile_id_for_tab(id) != Some(target_profile) {
+            return false;
+        }
+        if self.split_for(id).is_some() {
+            return self.move_split(id, destination, section);
+        }
+        let Some(target) = self.spaces.iter().position(|space| space.id == destination) else {
+            return false;
+        };
         if let Some(mut tab) = self.take_favorite(id) {
             match section {
                 Section::Pinned => {
@@ -664,12 +799,22 @@ impl Browser {
             self.repair_folders();
             return true;
         }
-        let Some((source, old_section, index)) = self.spaces.iter().enumerate().find_map(|(index, space)| space.find(id).map(|(section, tab)| (index, section, tab))) else { return false; };
-        if source == target && old_section == section { return false; }
+        let Some((source, old_section, index)) =
+            self.spaces.iter().enumerate().find_map(|(index, space)| {
+                space.find(id).map(|(section, tab)| (index, section, tab))
+            })
+        else {
+            return false;
+        };
+        if source == target && old_section == section {
+            return false;
+        }
         self.forget_pinned_item(id);
         let source_space = &mut self.spaces[source];
         let mut tab = source_space.section_mut(old_section).remove(index);
-        if source_space.active_tab == Some(id) { source_space.active_tab = neighbor(source_space, old_section, index); }
+        if source_space.active_tab == Some(id) {
+            source_space.active_tab = neighbor(source_space, old_section, index);
+        }
         match section {
             Section::Pinned => {
                 if old_section != Section::Pinned {
@@ -693,16 +838,20 @@ impl Browser {
     pub fn reset_pinned_tab(&mut self, id: TabId) -> bool {
         let ids = self.related_tabs(id);
         let mut changed = false;
-        for id in ids { changed |= self.tab_mut(id).is_some_and(Tab::reset_to_pinned_url); }
+        for id in ids {
+            changed |= self.tab_mut(id).is_some_and(Tab::reset_to_pinned_url);
+        }
         changed
     }
 
     /// Resets every pinned page in the current Space, leaving Today untouched.
     /// The returned pages should be unloaded to reset their navigation state too.
     pub fn reset_space(&mut self) -> Vec<TabId> {
-        self.space_mut().pinned.iter_mut().filter_map(|tab| {
-            tab.reset_to_pinned_url().then_some(tab.id)
-        }).collect()
+        self.space_mut()
+            .pinned
+            .iter_mut()
+            .filter_map(|tab| tab.reset_to_pinned_url().then_some(tab.id))
+            .collect()
     }
 
     /// Changes the original pinned URL without navigating the current page.
@@ -721,7 +870,13 @@ impl Browser {
 
     /// Editing a pin changes its reset destination and navigates the same page.
     pub fn edit_pinned_url(&mut self, id: TabId, url: &str) -> bool {
-        if url.trim().is_empty() || !self.all_tabs().any(|tab| tab.id == id && tab.pinned_url.is_some()) { return false; }
+        if url.trim().is_empty()
+            || !self
+                .all_tabs()
+                .any(|tab| tab.id == id && tab.pinned_url.is_some())
+        {
+            return false;
+        }
         self.navigate(id, url);
         if let Some(tab) = self.tab_mut(id) {
             tab.pinned_url = Some(url.into());
@@ -735,7 +890,11 @@ impl Browser {
         let url = url.into();
         if let Some(tab) = self.tab_mut(id) {
             tab.page_title = None;
-            tab.title = tab.custom_title.clone().or_else(|| tab.ai_title.clone()).unwrap_or_else(|| url.clone());
+            tab.title = tab
+                .custom_title
+                .clone()
+                .or_else(|| tab.ai_title.clone())
+                .unwrap_or_else(|| url.clone());
             tab.url = url;
         }
     }
@@ -743,12 +902,17 @@ impl Browser {
     /// Records the URL a tab's page actually shows (after redirects or
     /// in-page navigation) without touching its title.
     pub fn set_url(&mut self, id: TabId, url: impl Into<String>) {
-        if let Some(tab) = self.tab_mut(id) { tab.url = url.into(); }
+        if let Some(tab) = self.tab_mut(id) {
+            tab.url = url.into();
+        }
     }
 
     /// Every open tab, with shared Favorites included once.
     pub fn all_tabs(&self) -> impl Iterator<Item = &Tab> {
-        self.profiles.values().flat_map(|profile| &profile.favorites).chain(self.spaces.iter().flat_map(|space| space.tabs()))
+        self.profiles
+            .values()
+            .flat_map(|profile| &profile.favorites)
+            .chain(self.spaces.iter().flat_map(|space| space.tabs()))
     }
 
     pub fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
@@ -756,38 +920,63 @@ impl Browser {
     }
 
     fn all_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.profiles.values_mut().flat_map(|profile| &mut profile.favorites).chain(self.spaces.iter_mut().flat_map(|space| {
-            space.pinned.iter_mut().chain(&mut space.today)
-        }))
+        self.profiles
+            .values_mut()
+            .flat_map(|profile| &mut profile.favorites)
+            .chain(
+                self.spaces
+                    .iter_mut()
+                    .flat_map(|space| space.pinned.iter_mut().chain(&mut space.today)),
+            )
     }
 
     pub fn set_title(&mut self, id: TabId, title: impl Into<String>) {
         let title = title.into();
         if let Some(tab) = self.tab_mut(id) {
             tab.page_title = Some(title.clone());
-            if tab.pinned_url.as_ref() == Some(&tab.url) { tab.pinned_title = Some(title.clone()); }
-            tab.title = tab.custom_title.clone().or_else(|| tab.ai_title.clone()).unwrap_or(title);
+            if tab.pinned_url.as_ref() == Some(&tab.url) {
+                tab.pinned_title = Some(title.clone());
+            }
+            tab.title = tab
+                .custom_title
+                .clone()
+                .or_else(|| tab.ai_title.clone())
+                .unwrap_or(title);
         }
     }
 
     pub fn rename_tab(&mut self, id: TabId, name: &str) -> bool {
         let name = name.trim();
-        if name.is_empty() { return false; }
-        if self.split_for(id).is_some() { return self.rename_split(id, Some(name.to_string())); }
-        let Some(tab) = self.tab_mut(id) else { return false; };
+        if name.is_empty() {
+            return false;
+        }
+        if self.split_for(id).is_some() {
+            return self.rename_split(id, Some(name.to_string()));
+        }
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
         // Preserve the page label from sessions saved before page_title existed.
-        if tab.custom_title.is_none() && tab.page_title.is_none() { tab.page_title = Some(tab.title.clone()); }
+        if tab.custom_title.is_none() && tab.page_title.is_none() {
+            tab.page_title = Some(tab.title.clone());
+        }
         tab.custom_title = Some(name.to_string());
         tab.title = name.to_string();
         true
     }
 
     pub fn reset_tab_name(&mut self, id: TabId) -> bool {
-        if self.split_for(id).is_some() { return self.rename_split(id, None); }
-        let Some(tab) = self.tab_mut(id) else { return false; };
+        if self.split_for(id).is_some() {
+            return self.rename_split(id, None);
+        }
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
         let custom = tab.custom_title.take();
         let ai = tab.ai_title.take();
-        if custom.is_none() && ai.is_none() { return false; }
+        if custom.is_none() && ai.is_none() {
+            return false;
+        }
         tab.title = tab.page_title.clone().unwrap_or_else(|| tab.url.clone());
         true
     }
@@ -815,7 +1004,13 @@ fn neighbor(space: &Space, section: Section, i: usize) -> Option<TabId> {
         .or_else(|| i.checked_sub(1).and_then(|j| tabs.get(j)))
         .map(|t| t.id)
         .or_else(|| space.tabs().next().map(|t| t.id))
-        .map(|id| space.splits.iter().find(|split| split.panes.contains(&id)).map_or(id, |split| split.active))
+        .map(|id| {
+            space
+                .splits
+                .iter()
+                .find(|split| split.panes.contains(&id))
+                .map_or(id, |split| split.active)
+        })
 }
 
 #[cfg(test)]
@@ -826,12 +1021,26 @@ mod tests {
         let mut browser = super::Browser::new();
         let original = browser.new_tab("https://source.example", now);
         let mut lookup = browser.active_tab().unwrap().clone();
-        lookup.url = "https://lookup.example".into(); lookup.title = "Live lookup".into(); lookup.muted = true;
-        let id = browser.adopt_lookup_tab(lookup, now, |browser, id| browser.active_tab().unwrap().id == id).unwrap();
+        lookup.url = "https://lookup.example".into();
+        lookup.title = "Live lookup".into();
+        lookup.muted = true;
+        let id = browser
+            .adopt_lookup_tab(lookup, now, |browser, id| {
+                browser.active_tab().unwrap().id == id
+            })
+            .unwrap();
         assert_ne!(id, original);
         assert_eq!(browser.active_tab().unwrap().title, "Live lookup");
         assert!(browser.active_tab().unwrap().muted);
-        assert_eq!(browser.spaces[browser.active_space].today.iter().find(|tab| tab.id == original).unwrap().url, "https://source.example");
+        assert_eq!(
+            browser.spaces[browser.active_space]
+                .today
+                .iter()
+                .find(|tab| tab.id == original)
+                .unwrap()
+                .url,
+            "https://source.example"
+        );
     }
 
     #[test]
@@ -841,7 +1050,9 @@ mod tests {
         let original = browser.new_tab("https://source.example", now);
         browser.clear_sidebar_history();
         let lookup = browser.active_tab().unwrap().clone();
-        assert!(browser.adopt_lookup_tab(lookup, now, |_, _| false).is_none());
+        assert!(browser
+            .adopt_lookup_tab(lookup, now, |_, _| false)
+            .is_none());
         assert_eq!(browser.active_tab().unwrap().id, original);
         assert_eq!(browser.all_tabs().count(), 1);
         assert!(browser.archive.is_empty());
@@ -882,7 +1093,10 @@ mod tests {
         assert_eq!(b.active_tab().unwrap().id, d);
         b.close_tab(d, t0());
         assert!(b.active_tab().is_none());
-        assert_eq!(b.archive.iter().map(|a| a.tab.id).collect::<Vec<_>>(), vec![c, a, d]);
+        assert_eq!(
+            b.archive.iter().map(|a| a.tab.id).collect::<Vec<_>>(),
+            vec![c, a, d]
+        );
     }
 
     #[test]
@@ -972,7 +1186,10 @@ mod tests {
         let mut restored = session::from_json(&session::to_json(&b)).unwrap();
 
         assert_eq!(restored.active_space, 1);
-        assert_eq!(restored.spaces[0].pinned[0].pinned_url.as_deref(), Some("https://p"));
+        assert_eq!(
+            restored.spaces[0].pinned[0].pinned_url.as_deref(),
+            Some("https://p")
+        );
         assert_eq!(restored.archive[0].tab.id, a);
         let new = restored.new_tab("n", t0());
         assert!(new != p && new != a);
@@ -1073,12 +1290,12 @@ mod tests {
         let tab = browser.new_tab("manual", t0());
         browser.close_tab(tab, t0());
         assert_eq!(browser.archive[0].reason, ArchiveReason::Manual);
-        let mut json: serde_json::Value = serde_json::from_str(&session::to_json(&browser)).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&session::to_json(&browser)).unwrap();
         json["archive"][0].as_object_mut().unwrap().remove("reason");
         let restored = session::from_json(&json.to_string()).unwrap();
         assert_eq!(restored.archive[0].reason, ArchiveReason::Unknown);
     }
-
 
     #[test]
     fn pinned_url_can_be_reset_or_replaced_without_unpinning() {
@@ -1100,7 +1317,6 @@ mod tests {
         assert!(!browser.replace_pinned_url(unpinned));
     }
 
-
     #[test]
     fn resetting_a_space_preserves_today_focus_and_other_spaces() {
         let mut browser = Browser::new();
@@ -1121,7 +1337,6 @@ mod tests {
         assert_eq!(browser.spaces[1].pinned[0].url, "https://other/elsewhere");
         assert!(browser.archive.is_empty());
     }
-
 
     #[test]
     fn custom_tab_names_survive_navigation_and_pinned_resets() {
@@ -1159,7 +1374,6 @@ mod tests {
         assert_eq!(restored.active_tab().unwrap().title, "Updated page");
     }
 
-
     #[test]
     fn saved_browser_addresses_become_socode_addresses() {
         let now = std::time::SystemTime::UNIX_EPOCH;
@@ -1167,10 +1381,13 @@ mod tests {
         let id = browser.new_tab("https://example.com", now);
         browser.set_url(id, "https://example.com/keep");
         let kept = browser.new_tab("https://browser.example/browser://kept", now);
-        let mut json: serde_json::Value = serde_json::from_str(&session::to_json(&browser)).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&session::to_json(&browser)).unwrap();
         fn rewrite(value: &mut serde_json::Value) {
             match value {
-                serde_json::Value::String(text) if text == "https://example.com/keep" => *text = "browser://settings/privacy".into(),
+                serde_json::Value::String(text) if text == "https://example.com/keep" => {
+                    *text = "browser://settings/privacy".into()
+                }
                 serde_json::Value::Array(items) => items.iter_mut().for_each(rewrite),
                 serde_json::Value::Object(fields) => fields.values_mut().for_each(rewrite),
                 _ => {}
@@ -1178,7 +1395,14 @@ mod tests {
         }
         rewrite(&mut json);
         let restored = session::from_json(&json.to_string()).unwrap();
-        let url = |tab| restored.all_tabs().find(|entry| entry.id == tab).unwrap().url.clone();
+        let url = |tab| {
+            restored
+                .all_tabs()
+                .find(|entry| entry.id == tab)
+                .unwrap()
+                .url
+                .clone()
+        };
         assert_eq!(url(id), "socode://settings/privacy");
         assert_eq!(url(kept), "https://browser.example/browser://kept");
     }
@@ -1188,16 +1412,21 @@ mod tests {
         let mut browser = Browser::new();
         let id = browser.new_tab("https://legacy", t0());
         browser.set_title(id, "Legacy page title");
-        let mut json: serde_json::Value = serde_json::from_str(&session::to_json(&browser)).unwrap();
-        json["profiles"]["1"].as_object_mut().unwrap().remove("history");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&session::to_json(&browser)).unwrap();
+        json["profiles"]["1"]
+            .as_object_mut()
+            .unwrap()
+            .remove("history");
         let tab = json["spaces"][0]["today"][0].as_object_mut().unwrap();
-        for field in ["custom_title", "page_title", "pinned_title"] { tab.remove(field); }
+        for field in ["custom_title", "page_title", "pinned_title"] {
+            tab.remove(field);
+        }
         let mut restored = session::from_json(&json.to_string()).unwrap();
         assert!(restored.rename_tab(id, "Custom label"));
         assert!(restored.reset_tab_name(id));
         assert_eq!(restored.active_tab().unwrap().title, "Legacy page title");
     }
-
 
     #[test]
     fn moving_tabs_preserves_identity_labels_and_original_pin_urls() {
@@ -1213,7 +1442,10 @@ mod tests {
         assert_eq!(browser.active_tab().unwrap().id, today);
         assert_eq!(browser.spaces[1].pinned[0].id, tab);
         assert_eq!(browser.spaces[1].pinned[0].url, "https://elsewhere");
-        assert_eq!(browser.spaces[1].pinned[0].pinned_url.as_deref(), Some("https://original"));
+        assert_eq!(
+            browser.spaces[1].pinned[0].pinned_url.as_deref(),
+            Some("https://original")
+        );
         assert_eq!(browser.spaces[1].pinned[0].title, "Custom title");
         assert!(!browser.move_tab(tab, work, Section::Pinned));
         assert!(browser.move_tab(tab, work, Section::Today));
@@ -1222,7 +1454,6 @@ mod tests {
         assert_eq!(browser.spaces[1].today[0].title, "Custom title");
         assert!(browser.archive.is_empty());
     }
-
 }
 
 pub mod space_creation;

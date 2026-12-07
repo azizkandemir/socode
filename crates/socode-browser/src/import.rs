@@ -1,5 +1,5 @@
 //! A local import is published atomically into newly allocated Spaces.
-use crate::{Browser, SpaceId, UserProfileId, folders::FolderId, history::HistoryEntry};
+use crate::{folders::FolderId, history::HistoryEntry, Browser, SpaceId, UserProfileId};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +107,11 @@ impl Browser {
         let space = self.add_space(name, hue);
         self.assign_space_user_profile(space, profile)
             .map_err(|_| "Cannot assign the imported Space.")?;
-        let index = self.spaces.iter().position(|candidate| candidate.id == space).unwrap();
+        let index = self
+            .spaces
+            .iter()
+            .position(|candidate| candidate.id == space)
+            .unwrap();
         self.switch_space(index);
         Ok(space)
     }
@@ -184,7 +188,10 @@ impl Browser {
             let owner = match imported.name.as_deref().map(str::trim) {
                 None | Some("") => profile,
                 Some(name) => {
-                    let existing = next.user_profiles().find(|p| p.name() == name).map(|p| p.id());
+                    let existing = next
+                        .user_profiles()
+                        .find(|p| p.name() == name)
+                        .map(|p| p.id());
                     match existing {
                         Some(existing) => existing,
                         None => next
@@ -209,7 +216,14 @@ impl Browser {
                     if title.is_empty() { "Space" } else { title },
                     imported_space.hue.unwrap_or(self.space().hue),
                 )?;
-                bookmarks(&mut next, space, None, &imported_space.pinned, now, &mut counts)?;
+                bookmarks(
+                    &mut next,
+                    space,
+                    None,
+                    &imported_space.pinned,
+                    now,
+                    &mut counts,
+                )?;
                 next.import_tabs(&imported_space.tabs, now, &mut counts);
                 home.get_or_insert(space);
                 first.get_or_insert(space);
@@ -321,7 +335,8 @@ mod tests {
         let saved = crate::session::from_json(&crate::session::to_json(&b)).unwrap();
         assert_eq!(saved.space().pinned[0].title, "A");
         assert_eq!(saved.user_profile(other).unwrap().history[0].visit_count, 6);
-        b.import_local(other, "Repeated import", &data, time).unwrap();
+        b.import_local(other, "Repeated import", &data, time)
+            .unwrap();
         assert_eq!(b.user_profile(other).unwrap().history.len(), 1);
         assert_eq!(b.user_profile(other).unwrap().history[0].visit_count, 6);
     }
@@ -339,8 +354,8 @@ mod tests {
                 children: vec![node],
             };
         }
-        assert!(
-            b.import_local(
+        assert!(b
+            .import_local(
                 b.active_user_profile_id(),
                 "Import",
                 &ImportedData {
@@ -349,28 +364,33 @@ mod tests {
                 },
                 SystemTime::UNIX_EPOCH
             )
-            .is_err()
-        );
+            .is_err());
         assert_eq!(crate::session::to_json(&b), before);
         let mut private = Browser::new_private();
-        assert!(
-            private
-                .import_local(
-                    private.active_user_profile_id(),
-                    "Import",
-                    &ImportedData::default(),
-                    SystemTime::UNIX_EPOCH
-                )
-                .is_err()
-        );
+        assert!(private
+            .import_local(
+                private.active_user_profile_id(),
+                "Import",
+                &ImportedData::default(),
+                SystemTime::UNIX_EPOCH
+            )
+            .is_err());
     }
     #[test]
     fn whole_browser_import_recreates_spaces_favorites_and_profiles() {
         let mut b = Browser::new();
         let main = b.space().user_profile_id;
         let time = SystemTime::UNIX_EPOCH;
-        let page = |url: &str| ImportedPage { title: "T".into(), url: url.into() };
-        let visit = |url: &str| HistoryEntry { url: url.into(), title: String::new(), visited_at: time, visit_count: 1 };
+        let page = |url: &str| ImportedPage {
+            title: "T".into(),
+            url: url.into(),
+        };
+        let visit = |url: &str| HistoryEntry {
+            url: url.into(),
+            title: String::new(),
+            visited_at: time,
+            visit_count: 1,
+        };
         let data = ImportedData {
             profiles: vec![
                 ImportedProfile {
@@ -379,10 +399,16 @@ mod tests {
                         ImportedSpace {
                             title: "Home".into(),
                             hue: Some(200.),
-                            pinned: vec![Bookmark::Folder { title: "Docs".into(), children: vec![Bookmark::Page(page("https://docs.example"))] }],
+                            pinned: vec![Bookmark::Folder {
+                                title: "Docs".into(),
+                                children: vec![Bookmark::Page(page("https://docs.example"))],
+                            }],
                             tabs: vec![page("https://open.example")],
                         },
-                        ImportedSpace { title: "Side".into(), ..Default::default() },
+                        ImportedSpace {
+                            title: "Side".into(),
+                            ..Default::default()
+                        },
                     ],
                     favorites: vec![page("https://mail.example")],
                     history: vec![visit("https://seen.example")],
@@ -401,7 +427,10 @@ mod tests {
         // No extra "From Arc" Space: the source's own Spaces arrive instead.
         assert_eq!(b.spaces.len(), before + 2);
         let home = b.spaces.iter().find(|s| s.id == space).unwrap();
-        assert_eq!((home.name.as_str(), home.hue, home.user_profile_id), ("Home", 200., main));
+        assert_eq!(
+            (home.name.as_str(), home.hue, home.user_profile_id),
+            ("Home", 200., main)
+        );
         assert_eq!(home.folders.len(), 1);
         assert_eq!(home.today.len(), 1);
         assert!(b.spaces.iter().any(|s| s.name == "Side"));

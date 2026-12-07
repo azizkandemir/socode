@@ -20,7 +20,12 @@ pub struct PaymentSettings {
 
 impl Default for PaymentSettings {
     fn default() -> Self {
-        Self { save_and_fill: true, verify_before_fill: false, save_security_codes: true, sites_can_check: true }
+        Self {
+            save_and_fill: true,
+            verify_before_fill: false,
+            save_security_codes: true,
+            sites_can_check: true,
+        }
     }
 }
 
@@ -45,13 +50,30 @@ impl CardBrand {
     pub fn detect(number: &str) -> Self {
         let digits: String = number.chars().filter(char::is_ascii_digit).collect();
         let prefix = |len: usize| digits.get(..len).and_then(|p| p.parse::<u32>().ok());
-        let within = |len: usize, low: u32, high: u32| prefix(len).is_some_and(|p| (low..=high).contains(&p));
-        if within(6, 431274, 431274) || within(6, 438935, 438935) || within(6, 451416, 451416) || within(6, 457393, 457393)
-            || within(6, 504175, 504175) || within(6, 506699, 506778) || within(6, 509000, 509999) || within(6, 627780, 627780)
-            || within(6, 636297, 636297) || within(6, 636368, 636368) || within(6, 650031, 650033)
-            || within(6, 650035, 650051) || within(6, 650405, 650439) || within(6, 650485, 650538) || within(6, 650541, 650598)
-            || within(6, 650700, 650718) || within(6, 650720, 650727) || within(6, 650901, 650920) || within(6, 651652, 651679)
-            || within(6, 655000, 655019) || within(6, 655021, 655058)
+        let within = |len: usize, low: u32, high: u32| {
+            prefix(len).is_some_and(|p| (low..=high).contains(&p))
+        };
+        if within(6, 431274, 431274)
+            || within(6, 438935, 438935)
+            || within(6, 451416, 451416)
+            || within(6, 457393, 457393)
+            || within(6, 504175, 504175)
+            || within(6, 506699, 506778)
+            || within(6, 509000, 509999)
+            || within(6, 627780, 627780)
+            || within(6, 636297, 636297)
+            || within(6, 636368, 636368)
+            || within(6, 650031, 650033)
+            || within(6, 650035, 650051)
+            || within(6, 650405, 650439)
+            || within(6, 650485, 650538)
+            || within(6, 650541, 650598)
+            || within(6, 650700, 650718)
+            || within(6, 650720, 650727)
+            || within(6, 650901, 650920)
+            || within(6, 651652, 651679)
+            || within(6, 655000, 655019)
+            || within(6, 655021, 655058)
         {
             return Self::Elo;
         }
@@ -121,12 +143,18 @@ impl CardBrand {
             Self::DinersClub => &[14, 15, 16, 17, 18, 19],
             Self::Visa => &[13, 16, 19],
             Self::Mastercard | Self::Elo => &[16],
-            Self::UnionPay | Self::Discover | Self::Jcb | Self::Mir | Self::Troy => &[16, 17, 18, 19],
+            Self::UnionPay | Self::Discover | Self::Jcb | Self::Mir | Self::Troy => {
+                &[16, 17, 18, 19]
+            }
             Self::Unknown => &[12, 13, 14, 15, 16, 17, 18, 19],
         }
     }
     fn cvc_length(self) -> usize {
-        if self == Self::Amex { 4 } else { 3 }
+        if self == Self::Amex {
+            4
+        } else {
+            3
+        }
     }
 }
 
@@ -148,17 +176,31 @@ pub fn luhn(digits: &str) -> bool {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    let sum: u32 = digits.bytes().rev().enumerate().map(|(i, b)| {
-        let d = u32::from(b - b'0');
-        if i % 2 == 1 { if d * 2 > 9 { d * 2 - 9 } else { d * 2 } } else { d }
-    }).sum();
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| {
+            let d = u32::from(b - b'0');
+            if i % 2 == 1 {
+                if d * 2 > 9 {
+                    d * 2 - 9
+                } else {
+                    d * 2
+                }
+            } else {
+                d
+            }
+        })
+        .sum();
     sum.is_multiple_of(10)
 }
 
 /// A valid card number: digits only (after removing separators), a length
 /// the brand issues, and a passing Luhn checksum.
 pub fn valid_card_number(number: &str) -> bool {
-    card_digits(number).is_some_and(|d| CardBrand::detect(&d).lengths().contains(&d.len()) && luhn(&d))
+    card_digits(number)
+        .is_some_and(|d| CardBrand::detect(&d).lengths().contains(&d.len()) && luhn(&d))
 }
 
 /// The card fields as typed in the Add/Edit form.
@@ -191,13 +233,20 @@ impl CardInput {
             return Err(CardError::Number);
         }
         let brand = CardBrand::detect(&self.number);
-        if !(1..=12).contains(&self.month) || (self.year, self.month) < today || self.year > today.0 + 50 {
+        if !(1..=12).contains(&self.month)
+            || (self.year, self.month) < today
+            || self.year > today.0 + 50
+        {
             return Err(CardError::Expiration);
         }
-        if !self.cvc.is_empty() && (self.cvc.len() != brand.cvc_length() || !self.cvc.bytes().all(|b| b.is_ascii_digit())) {
+        if !self.cvc.is_empty()
+            && (self.cvc.len() != brand.cvc_length()
+                || !self.cvc.bytes().all(|b| b.is_ascii_digit()))
+        {
             return Err(CardError::Cvc);
         }
-        if self.nickname.chars().count() > MAX_NICKNAME || self.nickname.chars().any(|c| c.is_ascii_digit())
+        if self.nickname.chars().count() > MAX_NICKNAME
+            || self.nickname.chars().any(|c| c.is_ascii_digit())
             || self.name.chars().count() > MAX_NAME
         {
             return Err(CardError::Nickname);
@@ -210,7 +259,11 @@ impl CardInput {
 pub fn card_label(number: &str, nickname: &str) -> String {
     let digits = card_digits(number).unwrap_or_default();
     let last4 = &digits[digits.len().saturating_sub(4)..];
-    let title = if nickname.is_empty() { CardBrand::detect(&digits).name() } else { nickname };
+    let title = if nickname.is_empty() {
+        CardBrand::detect(&digits).name()
+    } else {
+        nickname
+    };
     format!("{title} •• {last4}")
 }
 
@@ -247,7 +300,12 @@ mod tests {
 
     #[test]
     fn card_input_validates_expiration_cvc_and_nickname() {
-        let mut card = CardInput { number: "5555555555554444".into(), month: 2, year: 2028, ..Default::default() };
+        let mut card = CardInput {
+            number: "5555555555554444".into(),
+            month: 2,
+            year: 2028,
+            ..Default::default()
+        };
         assert_eq!(card.validate((2026, 11)), Ok(CardBrand::Mastercard));
         card.month = 10;
         card.year = 2026;
@@ -273,6 +331,10 @@ mod tests {
     fn older_settings_load_with_payment_defaults() {
         let settings: crate::settings::ProfileSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.payments, PaymentSettings::default());
-        assert!(settings.payments.save_and_fill && settings.payments.sites_can_check && !settings.payments.verify_before_fill);
+        assert!(
+            settings.payments.save_and_fill
+                && settings.payments.sites_can_check
+                && !settings.payments.verify_before_fill
+        );
     }
 }

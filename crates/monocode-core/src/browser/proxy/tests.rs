@@ -11,20 +11,20 @@ use std::{
     net::TcpStream,
     pin::Pin,
     rc::{Rc, Weak},
-    sync::{Arc, atomic::AtomicBool, mpsc},
+    sync::{atomic::AtomicBool, mpsc, Arc},
     task::{Context, Poll, Waker},
     thread,
     time::{Duration, Instant},
 };
 
 use futures_executor::LocalPool;
-use futures_util::{FutureExt as _, future::LocalBoxFuture, task::LocalSpawnExt as _};
-use serde_json::{Value, json};
-use tungstenite::{Message, WebSocket, protocol::Role};
+use futures_util::{future::LocalBoxFuture, task::LocalSpawnExt as _, FutureExt as _};
+use serde_json::{json, Value};
+use tungstenite::{protocol::Role, Message, WebSocket};
 
-use super::{Server, ws::accept_key};
+use super::{ws::accept_key, Server};
 use crate::browser::{
-    CdpClient, DialogInfo, Host, Job, Page, PageId, PageInfo, Scope, log::PageLog,
+    log::PageLog, CdpClient, DialogInfo, Host, Job, Page, PageId, PageInfo, Scope,
 };
 
 const PROJECT: &str = "/work/shop";
@@ -692,12 +692,10 @@ fn discovery_lists_the_scopes_pages_with_their_target_ids() {
         let version: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(version["Browser"], "Chrome/140.0.7339.5");
         assert_eq!(version["Protocol-Version"], "1.3");
-        assert!(
-            version["User-Agent"]
-                .as_str()
-                .unwrap()
-                .contains("Chrome/140")
-        );
+        assert!(version["User-Agent"]
+            .as_str()
+            .unwrap()
+            .contains("Chrome/140"));
         let ws = version["webSocketDebuggerUrl"].as_str().unwrap();
         let expected = format!(
             "ws://127.0.0.1:{}{}/devtools/browser/",
@@ -908,12 +906,9 @@ fn child_sessions_pass_through_with_their_own_ids() {
     let attach = json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true});
     client.call("Target.setAutoAttach", attach, Some("IFRAME-1"));
     let sent = h.sent(page);
-    assert!(
-        !sent
-            .iter()
-            .any(|m| m["method"] == "Runtime.runIfWaitingForDebugger"
-                && m["sessionId"] == "IFRAME-1")
-    );
+    assert!(!sent
+        .iter()
+        .any(|m| m["method"] == "Runtime.runIfWaitingForDebugger" && m["sessionId"] == "IFRAME-1"));
     let auto = sent
         .iter()
         .rfind(|m| m["method"] == "Target.setAutoAttach")
@@ -1029,11 +1024,9 @@ fn focus_stealing_and_browser_wide_commands_are_swallowed_or_refused() {
         -32601
     );
     let methods = h.methods(page);
-    assert!(
-        !methods
-            .iter()
-            .any(|m| m.starts_with("Browser.close") || m == "Target.createTarget")
-    );
+    assert!(!methods
+        .iter()
+        .any(|m| m.starts_with("Browser.close") || m == "Target.createTarget"));
 
     let cookies = client.call("Storage.getCookies", json!({}), None);
     assert_eq!(cookies["result"]["cookies"][0]["name"], "a");

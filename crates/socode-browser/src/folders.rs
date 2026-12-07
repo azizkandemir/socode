@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_FOLDER_DEPTH: usize = 32;
 
-mod copy;
-mod convert;
-mod order;
 pub mod archive;
+mod convert;
+mod copy;
+mod order;
 pub mod selection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -107,14 +107,28 @@ impl Browser {
     }
 
     pub fn folder_tabs(&self, id: FolderId) -> Vec<TabId> {
-        let Some(space) = self.spaces.iter().find(|space| space.folders.iter().any(|folder| folder.id == id)) else { return Vec::new(); };
+        let Some(space) = self
+            .spaces
+            .iter()
+            .find(|space| space.folders.iter().any(|folder| folder.id == id))
+        else {
+            return Vec::new();
+        };
         let mut items = Vec::new();
         all_items(space, &[PinnedItem::Folder(id)], 0, &mut items);
-        items.into_iter().flat_map(|item| match item {
-            PinnedItem::Tab(id) => vec![id],
-            PinnedItem::Split(id) => space.splits.iter().find(|split| split.id == id).map(|split| split.panes.clone()).unwrap_or_default(),
-            PinnedItem::Folder(_) => Vec::new(),
-        }).collect()
+        items
+            .into_iter()
+            .flat_map(|item| match item {
+                PinnedItem::Tab(id) => vec![id],
+                PinnedItem::Split(id) => space
+                    .splits
+                    .iter()
+                    .find(|split| split.id == id)
+                    .map(|split| split.panes.clone())
+                    .unwrap_or_default(),
+                PinnedItem::Folder(_) => Vec::new(),
+            })
+            .collect()
     }
 
     pub fn folder_path(&self, id: FolderId) -> String {
@@ -147,14 +161,18 @@ impl Browser {
         parent: Option<FolderId>,
         name: &str,
     ) -> Option<FolderId> {
-        if !self.can_edit_persistent_sidebar() { return None; }
+        if !self.can_edit_persistent_sidebar() {
+            return None;
+        }
         let name = name.trim();
         if name.is_empty() {
             return None;
         }
         let index = self.spaces.iter().position(|entry| entry.id == space)?;
         if let Some(parent) = parent {
-            if self.folder(parent).is_some_and(|f|f.live.is_some()) {return None;}
+            if self.folder(parent).is_some_and(|f| f.live.is_some()) {
+                return None;
+            }
             if self.folder_space(parent) != Some(space) {
                 return None;
             }
@@ -187,7 +205,9 @@ impl Browser {
     }
 
     pub fn rename_folder(&mut self, id: FolderId, name: &str) -> bool {
-        if !self.can_edit_persistent_sidebar() { return false; }
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
         let name = name.trim();
         if name.is_empty() {
             return false;
@@ -205,7 +225,9 @@ impl Browser {
     }
 
     pub fn set_folder_collapsed(&mut self, id: FolderId, collapsed: bool) -> bool {
-        if !self.can_edit_persistent_sidebar() { return false; }
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
         let Some(folder) = self
             .spaces
             .iter_mut()
@@ -220,7 +242,9 @@ impl Browser {
     }
 
     pub fn set_all_folders_collapsed(&mut self, space: SpaceId, collapsed: bool) -> usize {
-        if !self.can_edit_persistent_sidebar() { return 0; }
+        if !self.can_edit_persistent_sidebar() {
+            return 0;
+        }
         let Some(space) = self.spaces.iter_mut().find(|entry| entry.id == space) else {
             return 0;
         };
@@ -235,7 +259,9 @@ impl Browser {
     }
 
     pub fn delete_empty_folder(&mut self, id: FolderId) -> bool {
-        if !self.can_edit_persistent_sidebar() { return false; }
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
         let Some(index) = self.spaces.iter().position(|space| {
             space
                 .folders
@@ -252,8 +278,12 @@ impl Browser {
     /// Pins the whole item in the destination Space, without expanding a closed
     /// destination folder. The caller chooses whether to focus its page.
     pub fn move_item_to_folder(&mut self, tab: TabId, folder: FolderId) -> bool {
-        if self.folder(folder).is_some_and(|f|f.live.is_some()) {return false;}
-        if !self.can_edit_persistent_sidebar() { return false; }
+        if self.folder(folder).is_some_and(|f| f.live.is_some()) {
+            return false;
+        }
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
         let Some(space) = self.folder_space(folder) else {
             return false;
         };
@@ -294,9 +324,12 @@ impl Browser {
     }
 
     pub fn move_item_to_pinned_root(&mut self, tab: TabId, space: SpaceId) -> bool {
-        if !self.can_edit_persistent_sidebar() { return false; }
-        if !self.spaces.iter().any(|entry| entry.id == space && Some(entry.user_profile_id) == self.user_profile_id_for_tab(tab))
-            || !self.all_tabs().any(|entry| entry.id == tab)
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
+        if !self.spaces.iter().any(|entry| {
+            entry.id == space && Some(entry.user_profile_id) == self.user_profile_id_for_tab(tab)
+        }) || !self.all_tabs().any(|entry| entry.id == tab)
         {
             return false;
         }
@@ -319,8 +352,15 @@ impl Browser {
 
     /// Moves a complete subtree. Pages and Split Views keep their identities,
     /// original URLs and loaded engine views, including across Spaces.
-    pub fn can_move_folder(&self, id: FolderId, destination: SpaceId, parent: Option<FolderId>) -> bool {
-        if !self.can_edit_persistent_sidebar() { return false; }
+    pub fn can_move_folder(
+        &self,
+        id: FolderId,
+        destination: SpaceId,
+        parent: Option<FolderId>,
+    ) -> bool {
+        if !self.can_edit_persistent_sidebar() {
+            return false;
+        }
         let Some(source) = self
             .spaces
             .iter()
@@ -331,8 +371,13 @@ impl Browser {
         let Some(target) = self.spaces.iter().position(|space| space.id == destination) else {
             return false;
         };
-        if self.spaces[source].user_profile_id != self.spaces[target].user_profile_id { return false; }
-        if parent.is_some_and(|parent| self.folder_space(parent) != Some(destination) || self.folder(parent).is_some_and(|f|f.live.is_some())) {
+        if self.spaces[source].user_profile_id != self.spaces[target].user_profile_id {
+            return false;
+        }
+        if parent.is_some_and(|parent| {
+            self.folder_space(parent) != Some(destination)
+                || self.folder(parent).is_some_and(|f| f.live.is_some())
+        }) {
             return false;
         }
         let descendants = subtree_folders(&self.spaces[source], id);
@@ -359,9 +404,19 @@ impl Browser {
         destination: SpaceId,
         parent: Option<FolderId>,
     ) -> bool {
-        if !self.can_move_folder(id, destination, parent) { return false; }
-        let source = self.spaces.iter().position(|space| space.folders.iter().any(|folder| folder.id == id)).unwrap();
-        let target = self.spaces.iter().position(|space| space.id == destination).unwrap();
+        if !self.can_move_folder(id, destination, parent) {
+            return false;
+        }
+        let source = self
+            .spaces
+            .iter()
+            .position(|space| space.folders.iter().any(|folder| folder.id == id))
+            .unwrap();
+        let target = self
+            .spaces
+            .iter()
+            .position(|space| space.id == destination)
+            .unwrap();
         let descendants = subtree_folders(&self.spaces[source], id);
         self.repair_folders();
         remove_item(&mut self.spaces[source], PinnedItem::Folder(id));
@@ -463,12 +518,18 @@ impl Browser {
                 self.spaces
                     .iter()
                     .flat_map(|space| &space.splits)
-                    .chain(self.profiles.values().flat_map(|profile| &profile.favorite_splits))
+                    .chain(
+                        self.profiles
+                            .values()
+                            .flat_map(|profile| &profile.favorite_splits),
+                    )
                     .map(|split| split.id.get()),
             )
             .collect();
         for entry in &self.archive {
-            if let Some(folder) = &entry.folder { used.extend(folder.all_ids()); }
+            if let Some(folder) = &entry.folder {
+                used.extend(folder.all_ids());
+            }
             if let Some(split) = &entry.split {
                 used.insert(split.view.id.get());
                 used.extend(split.panes.iter().map(|tab| tab.id.0));

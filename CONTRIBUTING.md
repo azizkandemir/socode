@@ -56,9 +56,9 @@ SOCode was forked from on purpose; please do not rename them.
 - **English only** in everything that goes into the repository: code,
   identifiers, comments, user-facing strings, docs, commit messages and test
   data.
-- **Format only the files you touch** with `rustfmt --edition 2024`
-  (`--edition 2021` in `crates/monocode-core`). Do not run `cargo fmt --all`:
-  it rewrites files that were never formatted and buries your change.
+- **Format your code** with
+  `cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all`; CI
+  checks that the whole workspace is formatted.
 - **Icon-only buttons have a tooltip** naming their action.
 - **Run the checks** in [building](docs/building.md#checks) before you push.
 

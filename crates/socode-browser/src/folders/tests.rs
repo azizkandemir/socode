@@ -4,22 +4,33 @@ use std::time::SystemTime;
 const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 #[test]
-fn relative_ordering_in_sections_and_closed_folders_keeps_splits_atomic_and_page_metadata_unchanged() {
+fn relative_ordering_in_sections_and_closed_folders_keeps_splits_atomic_and_page_metadata_unchanged(
+) {
     for location in 0..3 {
         let pinned = location > 0;
         let mut browser = Browser::new();
         let a = browser.new_tab("https://a", NOW);
         let b = browser.new_tab("https://b", NOW);
         let c = browser.new_tab("https://c", NOW);
-        browser.add_split(b, c, crate::splits::Placement::Above, NOW).unwrap();
+        browser
+            .add_split(b, c, crate::splits::Placement::Above, NOW)
+            .unwrap();
         browser.rename_tab(b, "Pair");
         browser.set_item_icon(b, Some("🧭"));
         let d = browser.new_tab("https://d", NOW);
         let e = browser.new_tab("https://e", NOW);
-        if pinned { for tab in [a, b, d, e] { browser.toggle_pin(tab); } }
+        if pinned {
+            for tab in [a, b, d, e] {
+                browser.toggle_pin(tab);
+            }
+        }
         if location == 2 {
-            let folder = browser.create_folder(browser.space().id, None, "Folder").unwrap();
-            for tab in [a, b, d, e] { browser.move_item_to_folder(tab, folder); }
+            let folder = browser
+                .create_folder(browser.space().id, None, "Folder")
+                .unwrap();
+            for tab in [a, b, d, e] {
+                browser.move_item_to_folder(tab, folder);
+            }
             browser.set_folder_collapsed(folder, true);
         }
         let json = session::to_json(&browser);
@@ -28,10 +39,21 @@ fn relative_ordering_in_sections_and_closed_folders_keeps_splits_atomic_and_page
                 for after in [false, true] {
                     let mut browser = session::from_json(&json).unwrap();
                     let active = browser.space().active_tab;
-                    let pages: Vec<_> = browser.all_tabs().map(|tab| (tab.id, serde_json::to_value(tab).unwrap())).collect();
+                    let pages: Vec<_> = browser
+                        .all_tabs()
+                        .map(|tab| (tab.id, serde_json::to_value(tab).unwrap()))
+                        .collect();
                     let splits = serde_json::to_value(&browser.space().splits).unwrap();
-                    let tabs = if pinned { &browser.space().pinned } else { &browser.space().today };
-                    let mut order: Vec<_> = tabs.iter().filter(|tab| !browser.is_split_secondary(tab.id)).map(|tab| tab.id).collect();
+                    let tabs = if pinned {
+                        &browser.space().pinned
+                    } else {
+                        &browser.space().today
+                    };
+                    let mut order: Vec<_> = tabs
+                        .iter()
+                        .filter(|tab| !browser.is_split_secondary(tab.id))
+                        .map(|tab| tab.id)
+                        .collect();
                     let source_id = order[source];
                     let target_id = order[target];
                     if source == target {
@@ -41,24 +63,59 @@ fn relative_ordering_in_sections_and_closed_folders_keeps_splits_atomic_and_page
                         continue;
                     }
                     order.remove(source);
-                    let position = order.iter().position(|id| *id == target_id).unwrap() + usize::from(after);
+                    let position =
+                        order.iter().position(|id| *id == target_id).unwrap() + usize::from(after);
                     order.insert(position, source_id);
                     let source_id = if source_id == b { c } else { source_id };
                     let target_id = if target_id == b { c } else { target_id };
                     assert!(browser.move_tab_relative(source_id, target_id, after));
-                    let tabs = if pinned { &browser.space().pinned } else { &browser.space().today };
-                    assert_eq!(tabs.iter().filter(|tab| !browser.is_split_secondary(tab.id)).map(|tab| tab.id).collect::<Vec<_>>(), order);
+                    let tabs = if pinned {
+                        &browser.space().pinned
+                    } else {
+                        &browser.space().today
+                    };
+                    assert_eq!(
+                        tabs.iter()
+                            .filter(|tab| !browser.is_split_secondary(tab.id))
+                            .map(|tab| tab.id)
+                            .collect::<Vec<_>>(),
+                        order
+                    );
                     assert_eq!(browser.space().active_tab, active);
-                    assert_eq!(serde_json::to_value(&browser.space().splits).unwrap(), splits);
+                    assert_eq!(
+                        serde_json::to_value(&browser.space().splits).unwrap(),
+                        splits
+                    );
                     assert_eq!(browser.all_tabs().count(), pages.len());
-                    for tab in browser.all_tabs() { assert_eq!(serde_json::to_value(tab).unwrap(), pages.iter().find(|(id, _)| *id == tab.id).unwrap().1); }
+                    for tab in browser.all_tabs() {
+                        assert_eq!(
+                            serde_json::to_value(tab).unwrap(),
+                            pages.iter().find(|(id, _)| *id == tab.id).unwrap().1
+                        );
+                    }
                     let group = browser.related_tabs(b);
                     let start = tabs.iter().position(|tab| tab.id == group[0]).unwrap();
-                    assert_eq!(tabs[start..start + group.len()].iter().map(|tab| tab.id).collect::<Vec<_>>(), group);
+                    assert_eq!(
+                        tabs[start..start + group.len()]
+                            .iter()
+                            .map(|tab| tab.id)
+                            .collect::<Vec<_>>(),
+                        group
+                    );
                     assert_consistent(&browser);
                     let loaded = session::from_json(&session::to_json(&browser)).unwrap();
-                    let tabs = if pinned { &loaded.space().pinned } else { &loaded.space().today };
-                    assert_eq!(tabs.iter().filter(|tab| !loaded.is_split_secondary(tab.id)).map(|tab| tab.id).collect::<Vec<_>>(), order);
+                    let tabs = if pinned {
+                        &loaded.space().pinned
+                    } else {
+                        &loaded.space().today
+                    };
+                    assert_eq!(
+                        tabs.iter()
+                            .filter(|tab| !loaded.is_split_secondary(tab.id))
+                            .map(|tab| tab.id)
+                            .collect::<Vec<_>>(),
+                        order
+                    );
                 }
             }
         }
@@ -70,13 +127,17 @@ fn relative_moves_adopt_folder_section_and_space_without_losing_pin_urls_or_spli
     let mut browser = Browser::new();
     let source = browser.space().id;
     let parent = browser.create_folder(source, None, "Projects").unwrap();
-    let folder = browser.create_folder(source, Some(parent), "Reference").unwrap();
+    let folder = browser
+        .create_folder(source, Some(parent), "Reference")
+        .unwrap();
     let a = pin(&mut browser, "a");
     browser.move_item_to_folder(a, folder);
     browser.set_folder_collapsed(folder, true);
     let b = browser.new_tab("https://b", NOW);
     let c = browser.new_tab("https://c", NOW);
-    let split = browser.add_split(b, c, crate::splits::Placement::Right, NOW).unwrap();
+    let split = browser
+        .add_split(b, c, crate::splits::Placement::Right, NOW)
+        .unwrap();
     browser.rename_tab(b, "Pair");
     browser.set_split_weights(b, &[1., 3.]);
     let favorite = pin(&mut browser, "favorite");
@@ -87,19 +148,41 @@ fn relative_moves_adopt_folder_section_and_space_without_losing_pin_urls_or_spli
     browser.switch_space(0);
     let original = tab_ids(&browser);
     assert!(browser.move_tab_relative(c, a, true));
-    assert_eq!(browser.folder(folder).unwrap().items, vec![PinnedItem::Tab(a), PinnedItem::Split(split)]);
+    assert_eq!(
+        browser.folder(folder).unwrap().items,
+        vec![PinnedItem::Tab(a), PinnedItem::Split(split)]
+    );
     assert!(browser.folder(folder).unwrap().collapsed);
-    assert!(browser.space().pinned.iter().filter(|tab| tab.id == b || tab.id == c).all(|tab| tab.pinned_url.is_some()));
+    assert!(browser
+        .space()
+        .pinned
+        .iter()
+        .filter(|tab| tab.id == b || tab.id == c)
+        .all(|tab| tab.pinned_url.is_some()));
     assert!(browser.move_tab_relative(b, d, false));
-    let destination = browser.spaces.iter().find(|space| space.id == other).unwrap();
-    assert_eq!(destination.today.iter().map(|tab| tab.id).collect::<Vec<_>>(), vec![b, c, d]);
+    let destination = browser
+        .spaces
+        .iter()
+        .find(|space| space.id == other)
+        .unwrap();
+    assert_eq!(
+        destination
+            .today
+            .iter()
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>(),
+        vec![b, c, d]
+    );
     assert!(destination.today.iter().all(|tab| tab.pinned_url.is_none()));
     assert_eq!(browser.split_for(b).unwrap().id, split);
     assert_eq!(browser.split_for(b).unwrap().weights, vec![0.25, 0.75]);
     assert_eq!(browser.split_for(b).unwrap().title.as_deref(), Some("Pair"));
     assert!(browser.move_tab_relative(favorite, a, false));
     assert!(browser.active_user_profile().favorites.is_empty());
-    assert_eq!(browser.folder(folder).unwrap().items, vec![PinnedItem::Tab(favorite), PinnedItem::Tab(a)]);
+    assert_eq!(
+        browser.folder(folder).unwrap().items,
+        vec![PinnedItem::Tab(favorite), PinnedItem::Tab(a)]
+    );
     assert_eq!(browser.folder_ancestors(favorite), vec![parent, folder]);
     assert_eq!(tab_ids(&browser), original);
     assert!(browser.archive.is_empty());
@@ -111,7 +194,9 @@ fn invalid_relative_targets_and_drops_onto_the_same_split_leave_the_session_unch
     let mut browser = Browser::new();
     let a = browser.new_tab("https://a", NOW);
     let b = browser.new_tab("https://b", NOW);
-    browser.add_split(a, b, crate::splits::Placement::Right, NOW).unwrap();
+    browser
+        .add_split(a, b, crate::splits::Placement::Right, NOW)
+        .unwrap();
     let favorite = browser.new_tab("https://favorite", NOW);
     browser.favorite_tab(favorite);
     let before = session::to_json(&browser);
@@ -126,9 +211,15 @@ fn invalid_relative_targets_and_drops_onto_the_same_split_leave_the_session_unch
 fn turning_a_nested_folder_into_a_space_promotes_children_without_copying_pages() {
     let mut browser = Browser::new();
     let source_space = browser.space().id;
-    let parent = browser.create_folder(source_space, None, "Projects").unwrap();
-    let folder = browser.create_folder(source_space, Some(parent), "Research").unwrap();
-    let child = browser.create_folder(source_space, Some(folder), "Reference").unwrap();
+    let parent = browser
+        .create_folder(source_space, None, "Projects")
+        .unwrap();
+    let folder = browser
+        .create_folder(source_space, Some(parent), "Research")
+        .unwrap();
+    let child = browser
+        .create_folder(source_space, Some(folder), "Reference")
+        .unwrap();
     browser.set_folder_collapsed(child, true);
     browser.set_folder_icon(folder, Some("🧭"));
     let a = pin(&mut browser, "a");
@@ -136,7 +227,9 @@ fn turning_a_nested_folder_into_a_space_promotes_children_without_copying_pages(
     let c = pin(&mut browser, "c");
     browser.move_item_to_folder(a, folder);
     browser.move_item_to_folder(b, child);
-    let split = browser.add_split(b, c, crate::splits::Placement::Below, NOW).unwrap();
+    let split = browser
+        .add_split(b, c, crate::splits::Placement::Below, NOW)
+        .unwrap();
     browser.set_split_weights(b, &[2., 1.]);
     browser.rename_tab(b, "Pair");
     browser.navigate(a, "https://a/visited");
@@ -152,12 +245,22 @@ fn turning_a_nested_folder_into_a_space_promotes_children_without_copying_pages(
     assert_eq!(browser.space().pinned_items, items);
     assert_eq!(browser.space().active_tab, Some(c));
     assert_eq!(browser.active_split().unwrap().id, split);
-    assert_eq!(browser.active_split().unwrap().weights, vec![2./3., 1./3.]);
-    assert_eq!(browser.active_split().unwrap().title.as_deref(), Some("Pair"));
+    assert_eq!(
+        browser.active_split().unwrap().weights,
+        vec![2. / 3., 1. / 3.]
+    );
+    assert_eq!(
+        browser.active_split().unwrap().title.as_deref(),
+        Some("Pair")
+    );
     assert_eq!(browser.folder_ancestors(b), vec![child]);
     assert!(browser.folder(child).unwrap().collapsed);
     assert!(browser.folder(folder).is_none());
-    let original = browser.spaces.iter().find(|space| space.id == source_space).unwrap();
+    let original = browser
+        .spaces
+        .iter()
+        .find(|space| space.id == source_space)
+        .unwrap();
     assert_eq!(original.today[0].id, outside);
     assert_eq!(original.active_tab, Some(outside));
     assert!(browser.folder(parent).unwrap().items.is_empty());
@@ -172,18 +275,29 @@ fn turning_a_nested_folder_into_a_space_promotes_children_without_copying_pages(
 }
 
 #[test]
-fn turning_an_inactive_or_empty_folder_into_a_space_remembers_split_focus_and_preserves_other_pages() {
+fn turning_an_inactive_or_empty_folder_into_a_space_remembers_split_focus_and_preserves_other_pages(
+) {
     let mut browser = Browser::new();
     let source = browser.space().id;
     let folder = browser.create_folder(source, None, "Pair").unwrap();
     let a = pin(&mut browser, "a");
     let b = pin(&mut browser, "b");
-    browser.add_split(a, b, crate::splits::Placement::Right, NOW).unwrap();
+    browser
+        .add_split(a, b, crate::splits::Placement::Right, NOW)
+        .unwrap();
     browser.move_item_to_folder(a, folder);
     let outside = browser.new_tab("https://outside", NOW);
     browser.folder_into_space(folder, NOW).unwrap();
     assert_eq!(browser.space().active_tab, Some(b));
-    assert_eq!(browser.spaces.iter().find(|space| space.id == source).unwrap().active_tab, Some(outside));
+    assert_eq!(
+        browser
+            .spaces
+            .iter()
+            .find(|space| space.id == source)
+            .unwrap()
+            .active_tab,
+        Some(outside)
+    );
     let empty = browser.create_folder(source, None, "Empty").unwrap();
     let before = tab_ids(&browser);
     browser.folder_into_space(empty, NOW).unwrap();
@@ -202,14 +316,20 @@ fn duplicating_a_folder_preserves_nested_order_and_split_metadata_with_independe
     let mut browser = Browser::new();
     let space = browser.space().id;
     let parent = browser.create_folder(space, None, "Projects").unwrap();
-    let source = browser.create_folder(space, Some(parent), "Reading").unwrap();
-    let nested = browser.create_folder(space, Some(source), "Reference").unwrap();
+    let source = browser
+        .create_folder(space, Some(parent), "Reading")
+        .unwrap();
+    let nested = browser
+        .create_folder(space, Some(source), "Reference")
+        .unwrap();
     let a = pin(&mut browser, "a");
     let b = pin(&mut browser, "b");
     let c = pin(&mut browser, "c");
     browser.move_item_to_folder(a, source);
     browser.move_item_to_folder(b, nested);
-    browser.add_split(b, c, crate::splits::Placement::Below, NOW).unwrap();
+    browser
+        .add_split(b, c, crate::splits::Placement::Below, NOW)
+        .unwrap();
     browser.set_split_weights(b, &[1., 3.]);
     browser.rename_tab(b, "Research pair");
     browser.set_item_icon(b, Some("🌗"));
@@ -219,19 +339,28 @@ fn duplicating_a_folder_preserves_nested_order_and_split_metadata_with_independe
     browser.navigate(a, "https://a/visited");
     browser.set_tab_muted(a, true);
     browser.activate_tab(c, NOW);
-    let originals: Vec<_> = browser.folder_tabs(source).into_iter().map(|id| browser.all_tabs().find(|tab| tab.id == id).unwrap().clone()).collect();
+    let originals: Vec<_> = browser
+        .folder_tabs(source)
+        .into_iter()
+        .map(|id| browser.all_tabs().find(|tab| tab.id == id).unwrap().clone())
+        .collect();
     let source_items = browser.folder(source).unwrap().items.clone();
     let source_split = browser.split_for(b).unwrap().clone();
     let later = NOW + std::time::Duration::from_secs(100);
     let copy = browser.duplicate_folder(source, later).unwrap();
-    assert_eq!(browser.folder(parent).unwrap().items, vec![PinnedItem::Folder(source), PinnedItem::Folder(copy)]);
+    assert_eq!(
+        browser.folder(parent).unwrap().items,
+        vec![PinnedItem::Folder(source), PinnedItem::Folder(copy)]
+    );
     assert_eq!(browser.space().active_tab, Some(c));
     assert_eq!(browser.folder(source).unwrap().items, source_items);
     let copy_folder = browser.folder(copy).unwrap();
     assert_eq!(copy_folder.name, "Reading");
     assert_eq!(copy_folder.custom_icon.as_deref(), Some("📚"));
     assert!(copy_folder.collapsed);
-    let PinnedItem::Folder(copy_nested) = copy_folder.items[0] else { panic!("nested folder order was changed"); };
+    let PinnedItem::Folder(copy_nested) = copy_folder.items[0] else {
+        panic!("nested folder order was changed");
+    };
     assert_ne!(copy_nested, nested);
     assert_eq!(browser.folder(copy_nested).unwrap().name, "Reference");
     assert!(browser.folder(copy_nested).unwrap().collapsed);
@@ -243,7 +372,10 @@ fn duplicating_a_folder_preserves_nested_order_and_split_metadata_with_independe
         let mut expected = original.clone();
         expected.id = *id;
         expected.last_active = later;
-        assert_eq!(serde_json::to_value(copied).unwrap(), serde_json::to_value(expected).unwrap());
+        assert_eq!(
+            serde_json::to_value(copied).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
     let split = browser.split_for(copies[0]).unwrap();
     assert_ne!(split.id, source_split.id);
@@ -260,7 +392,10 @@ fn duplicating_a_folder_preserves_nested_order_and_split_metadata_with_independe
     loaded.navigate(copies[2], "https://copy-only");
     loaded.toggle_pin(copies[0]);
     assert_eq!(loaded.folder(source).unwrap().name, "Reading");
-    assert_eq!(loaded.all_tabs().find(|tab| tab.id == a).unwrap().url, "https://a/visited");
+    assert_eq!(
+        loaded.all_tabs().find(|tab| tab.id == a).unwrap().url,
+        "https://a/visited"
+    );
     assert_eq!(loaded.split_for(b).unwrap().panes, source_split.panes);
     assert_consistent(&loaded);
 }
@@ -271,17 +406,28 @@ fn duplicating_empty_and_maximum_depth_folders_keeps_other_spaces_and_focus_unch
     let space = browser.space().id;
     let root = browser.create_folder(space, None, "Root").unwrap();
     let mut deepest = root;
-    for _ in 1..MAX_FOLDER_DEPTH { deepest = browser.create_folder(space, Some(deepest), "Nested").unwrap(); }
+    for _ in 1..MAX_FOLDER_DEPTH {
+        deepest = browser
+            .create_folder(space, Some(deepest), "Nested")
+            .unwrap();
+    }
     let tab = pin(&mut browser, "deep");
     browser.move_item_to_folder(tab, deepest);
     let other = browser.add_space("Work", 100.);
-    let index = browser.spaces.iter().position(|space| space.id == other).unwrap();
+    let index = browser
+        .spaces
+        .iter()
+        .position(|space| space.id == other)
+        .unwrap();
     browser.switch_space(index);
     let active = browser.new_tab("https://work", NOW);
     let copy = browser.duplicate_folder(root, NOW).unwrap();
     assert_eq!(browser.space().id, other);
     assert_eq!(browser.space().active_tab, Some(active));
-    assert_eq!(browser.folder_ancestors(browser.folder_tabs(copy)[0]).len(), MAX_FOLDER_DEPTH);
+    assert_eq!(
+        browser.folder_ancestors(browser.folder_tabs(copy)[0]).len(),
+        MAX_FOLDER_DEPTH
+    );
     let empty = browser.create_folder(other, None, "Empty").unwrap();
     let empty_copy = browser.duplicate_folder(empty, NOW).unwrap();
     assert!(browser.folder(empty_copy).unwrap().items.is_empty());

@@ -36,7 +36,11 @@ impl Toggle {
     pub fn default_value(self) -> bool {
         !matches!(
             self,
-            Self::AllowJavaScriptFromAppleEvents | Self::ShowToolbar | Self::FullToolbarUrl | Self::DragWebpages | Self::LittleWindowLinks
+            Self::AllowJavaScriptFromAppleEvents
+                | Self::ShowToolbar
+                | Self::FullToolbarUrl
+                | Self::DragWebpages
+                | Self::LittleWindowLinks
         )
     }
 }
@@ -54,7 +58,14 @@ pub enum AppIcon {
     Colorful,
 }
 impl AppIcon {
-    pub const ALL: [Self; 6] = [Self::Original, Self::Candy, Self::Neon, Self::Glass, Self::Schoolbook, Self::Colorful];
+    pub const ALL: [Self; 6] = [
+        Self::Original,
+        Self::Candy,
+        Self::Neon,
+        Self::Glass,
+        Self::Schoolbook,
+        Self::Colorful,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Original => "The Original SOCode",
@@ -87,14 +98,22 @@ impl Settings {
     pub fn routing(&self) -> crate::routing::AirTrafficControl {
         self.air_traffic_control.clone().unwrap_or_else(|| {
             let mut routes = crate::routing::AirTrafficControl::default();
-            if self.enabled(Toggle::LittleWindowLinks) { routes.default_destination = crate::routing::LinkDestination::LittleWindow; }
+            if self.enabled(Toggle::LittleWindowLinks) {
+                routes.default_destination = crate::routing::LinkDestination::LittleWindow;
+            }
             routes
         })
     }
-    pub fn edit_routing<R>(&mut self, edit: impl FnOnce(&mut crate::routing::AirTrafficControl) -> R) -> R {
+    pub fn edit_routing<R>(
+        &mut self,
+        edit: impl FnOnce(&mut crate::routing::AirTrafficControl) -> R,
+    ) -> R {
         let mut routes = self.routing();
         let result = edit(&mut routes);
-        self.toggles.insert(Toggle::LittleWindowLinks, routes.default_destination == crate::routing::LinkDestination::LittleWindow);
+        self.toggles.insert(
+            Toggle::LittleWindowLinks,
+            routes.default_destination == crate::routing::LinkDestination::LittleWindow,
+        );
         self.air_traffic_control = Some(routes);
         result
     }
@@ -109,7 +128,11 @@ impl Settings {
         self.toggles.insert(toggle, enabled);
         if toggle == Toggle::LittleWindowLinks {
             if let Some(routes) = &mut self.air_traffic_control {
-                routes.default_destination = if enabled { crate::routing::LinkDestination::LittleWindow } else { crate::routing::LinkDestination::MostRecentSpace };
+                routes.default_destination = if enabled {
+                    crate::routing::LinkDestination::LittleWindow
+                } else {
+                    crate::routing::LinkDestination::MostRecentSpace
+                };
             }
         }
     }
@@ -125,7 +148,11 @@ pub enum LittleWindowArchive {
 
 impl LittleWindowArchive {
     pub fn duration(self) -> std::time::Duration {
-        std::time::Duration::from_secs(match self {Self::OneHour=>3600,Self::SixHours=>21600,Self::TwelveHours=>43200})
+        std::time::Duration::from_secs(match self {
+            Self::OneHour => 3600,
+            Self::SixHours => 21600,
+            Self::TwelveHours => 43200,
+        })
     }
 }
 
@@ -164,15 +191,40 @@ mod tests {
     fn saved_page_format_is_profile_local_persistent_and_defaults_for_older_sessions() {
         let mut browser = Browser::new();
         let first = browser.active_user_profile_id();
-        browser.active_user_profile_mut().settings.save_page_format = crate::save_page::Format::SingleFile;
+        browser.active_user_profile_mut().settings.save_page_format =
+            crate::save_page::Format::SingleFile;
         let second = browser.create_user_profile("Other").unwrap();
         let restored = session::from_json(&session::to_json(&browser)).unwrap();
-        assert_eq!(restored.user_profile(first).unwrap().settings.save_page_format, crate::save_page::Format::SingleFile);
-        assert_eq!(restored.user_profile(second).unwrap().settings.save_page_format, crate::save_page::Format::Complete);
+        assert_eq!(
+            restored
+                .user_profile(first)
+                .unwrap()
+                .settings
+                .save_page_format,
+            crate::save_page::Format::SingleFile
+        );
+        assert_eq!(
+            restored
+                .user_profile(second)
+                .unwrap()
+                .settings
+                .save_page_format,
+            crate::save_page::Format::Complete
+        );
         let mut old: serde_json::Value = serde_json::from_str(&session::to_json(&browser)).unwrap();
-        old["profiles"][first.0.to_string()]["settings"].as_object_mut().unwrap().remove("save_page_format");
+        old["profiles"][first.0.to_string()]["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("save_page_format");
         let restored = session::from_json(&old.to_string()).unwrap();
-        assert_eq!(restored.user_profile(first).unwrap().settings.save_page_format, crate::save_page::Format::Complete);
+        assert_eq!(
+            restored
+                .user_profile(first)
+                .unwrap()
+                .settings
+                .save_page_format,
+            crate::save_page::Format::Complete
+        );
     }
 
     #[test]
@@ -255,27 +307,36 @@ mod tests {
         let loaded = session::from_json(&session::to_json(&browser)).unwrap();
         assert_eq!(loaded.settings.theme_appearance, ThemeAppearance::Light);
         assert!(loaded.spaces.iter().all(|space| space.theme.is_none()));
-        let blank = loaded.new_blank_for_user_profile(loaded.active_user_profile_id()).unwrap();
+        let blank = loaded
+            .new_blank_for_user_profile(loaded.active_user_profile_id())
+            .unwrap();
         assert_eq!(blank.settings.theme_appearance, ThemeAppearance::Light);
-        assert_eq!(serde_json::from_str::<super::Settings>("{}").unwrap().theme_appearance, ThemeAppearance::Automatic);
+        assert_eq!(
+            serde_json::from_str::<super::Settings>("{}")
+                .unwrap()
+                .theme_appearance,
+            ThemeAppearance::Automatic
+        );
     }
-
 }
 
 #[cfg(test)]
 mod max_tests {
     #[test]
     fn max_settings_migrate_disabled_and_round_trip_without_credentials() {
-        use crate::{Browser,session};
+        use crate::{session, Browser};
         use socode_ai::MaxFeature;
-        let mut legacy:serde_json::Value=serde_json::from_str(&session::to_json(&Browser::new())).unwrap();legacy["settings"].as_object_mut().unwrap().remove("max");
-        let mut browser=session::from_json(&legacy.to_string()).unwrap();
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&session::to_json(&Browser::new())).unwrap();
+        legacy["settings"].as_object_mut().unwrap().remove("max");
+        let mut browser = session::from_json(&legacy.to_string()).unwrap();
         assert!(browser.settings.max.enabled.is_empty());
-        browser.settings.max.set_enabled(MaxFeature::TidyTabs,true);
-        browser.settings.max.provider.api_key_id="opaque-os-credential-reference".into();
-        let saved=session::to_json(&browser);let loaded=session::from_json(&saved).unwrap();
-        assert_eq!(loaded.settings.max,browser.settings.max);
-        assert!(!saved.contains("access_token")&&!saved.contains("refresh_token"));
+        browser.settings.max.set_enabled(MaxFeature::TidyTabs, true);
+        browser.settings.max.provider.api_key_id = "opaque-os-credential-reference".into();
+        let saved = session::to_json(&browser);
+        let loaded = session::from_json(&saved).unwrap();
+        assert_eq!(loaded.settings.max, browser.settings.max);
+        assert!(!saved.contains("access_token") && !saved.contains("refresh_token"));
     }
 }
 #[cfg(test)]
@@ -283,10 +344,13 @@ mod scripting_permission_tests {
     use super::*;
     #[test]
     fn legacy_sessions_deny_javascript_until_the_explicit_persisted_opt_in() {
-        let mut browser=crate::Browser::new();let toggle=Toggle::AllowJavaScriptFromAppleEvents;
+        let mut browser = crate::Browser::new();
+        let toggle = Toggle::AllowJavaScriptFromAppleEvents;
         assert!(!browser.settings.enabled(toggle));
-        let restored=crate::session::from_json(&crate::session::to_json(&browser)).unwrap();assert!(!restored.settings.enabled(toggle));
-        browser.settings.set_enabled(toggle,true);
-        let restored=crate::session::from_json(&crate::session::to_json(&browser)).unwrap();assert!(restored.settings.enabled(toggle));
+        let restored = crate::session::from_json(&crate::session::to_json(&browser)).unwrap();
+        assert!(!restored.settings.enabled(toggle));
+        browser.settings.set_enabled(toggle, true);
+        let restored = crate::session::from_json(&crate::session::to_json(&browser)).unwrap();
+        assert!(restored.settings.enabled(toggle));
     }
 }

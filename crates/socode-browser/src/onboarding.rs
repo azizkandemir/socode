@@ -42,7 +42,9 @@ impl crate::Browser {
         if self.is_private() || self.is_blank() || self.onboarding != Some(expected) {
             return false;
         }
-        let Some(previous) = expected.previous() else { return false };
+        let Some(previous) = expected.previous() else {
+            return false;
+        };
         self.onboarding = Some(previous);
         true
     }
@@ -85,11 +87,9 @@ mod tests {
         let mut value: serde_json::Value =
             serde_json::from_str(&crate::session::to_json(&b)).unwrap();
         value.as_object_mut().unwrap().remove("onboarding");
-        assert!(
-            crate::session::from_json(&value.to_string())
-                .unwrap()
-                .onboarding
-                .is_none()
-        );
+        assert!(crate::session::from_json(&value.to_string())
+            .unwrap()
+            .onboarding
+            .is_none());
     }
 }

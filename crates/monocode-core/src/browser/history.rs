@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// How long a visit is kept.
 pub const RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -439,7 +439,11 @@ pub enum Order {
 }
 
 fn limit(limit: usize) -> usize {
-    if limit == 0 { 100 } else { limit.min(5_000) }
+    if limit == 0 {
+        100
+    } else {
+        limit.min(5_000)
+    }
 }
 
 /// `AND (url LIKE %w% OR title LIKE %w%)` for each word of `text`.

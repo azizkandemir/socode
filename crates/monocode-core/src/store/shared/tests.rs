@@ -1270,10 +1270,13 @@ fn settings_changed_by_another_process_are_seen_after_a_refresh() {
     let path = dir.path().join("monocode.db");
     let app = Store::open_monocode(&path).unwrap();
     let cli = Store::open_monocode(&path).unwrap();
-    app.save_setting("plugins.consent.local.a", "spf1-old").unwrap();
+    app.save_setting("plugins.consent.local.a", "spf1-old")
+        .unwrap();
     app.save_setting("other", "kept").unwrap();
-    cli.save_setting("plugins.consent.local.a", "spf1-new").unwrap();
-    cli.save_setting("plugins.consent.local.b", "spf1-b").unwrap();
+    cli.save_setting("plugins.consent.local.a", "spf1-new")
+        .unwrap();
+    cli.save_setting("plugins.consent.local.b", "spf1-b")
+        .unwrap();
     assert_eq!(
         app.setting("plugins.consent.local.a").unwrap().as_deref(),
         Some("spf1-old")

@@ -3,11 +3,11 @@
 
 use std::pin::pin;
 
-use futures_util::future::{Either, select};
-use serde_json::{Value, json};
+use futures_util::future::{select, Either};
+use serde_json::{json, Value};
 
-use super::{Ctx, MAX_WAIT_MS, Reply, invalid, quote};
-use crate::browser::{CdpError, ToolOutput, sites::CertBlock};
+use super::{invalid, quote, Ctx, Reply, MAX_WAIT_MS};
+use crate::browser::{sites::CertBlock, CdpError, ToolOutput};
 
 /// Polling step of every wait.
 const STEP_MS: u64 = 100;

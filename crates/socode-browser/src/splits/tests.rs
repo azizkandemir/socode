@@ -10,7 +10,9 @@ fn page(browser: &mut Browser, name: &str) -> TabId {
     tab
 }
 
-fn ids(tabs: &[Tab]) -> Vec<TabId> { tabs.iter().map(|tab| tab.id).collect() }
+fn ids(tabs: &[Tab]) -> Vec<TabId> {
+    tabs.iter().map(|tab| tab.id).collect()
+}
 
 #[test]
 fn adding_reordering_and_separating_preserve_page_identities_and_enforce_four_panes() {
@@ -27,7 +29,10 @@ fn adding_reordering_and_separating_preserve_page_identities_and_enforce_four_pa
     browser.add_split(b, d, Placement::Above, NOW).unwrap();
     assert_eq!(browser.active_split().unwrap().axis, Axis::Vertical);
     assert_eq!(browser.active_split().unwrap().panes, vec![a, d, b, c]);
-    assert_eq!(browser.add_split(a, e, Placement::Right, NOW), Err(SplitError::LimitReached));
+    assert_eq!(
+        browser.add_split(a, e, Placement::Right, NOW),
+        Err(SplitError::LimitReached)
+    );
     assert_eq!(browser.all_tabs().count(), 5);
     assert!(browser.split_for(e).is_none());
     assert!(browser.set_split_axis(d, Axis::Horizontal));
@@ -39,7 +44,10 @@ fn adding_reordering_and_separating_preserve_page_identities_and_enforce_four_pa
     assert_eq!(browser.active_split().unwrap().id, split);
     browser.rename_tab(d, "Comparison");
     assert_eq!(browser.item_title(a), "Comparison");
-    assert_eq!(browser.all_tabs().find(|tab| tab.id == d).unwrap().title, "D");
+    assert_eq!(
+        browser.all_tabs().find(|tab| tab.id == d).unwrap().title,
+        "D"
+    );
     browser.activate_sidebar_item(a, NOW);
     assert_eq!(browser.active_tab().unwrap().id, d);
     browser.focus_split_pane(0, NOW);
@@ -57,9 +65,12 @@ fn adding_reordering_and_separating_preserve_page_identities_and_enforce_four_pa
 #[test]
 fn a_pinned_split_keeps_its_sidebar_position_and_resets_all_original_pages_on_close() {
     let mut browser = Browser::new();
-    let first = page(&mut browser, "first"); browser.toggle_pin(first);
-    let a = page(&mut browser, "a"); browser.toggle_pin(a);
-    let last = page(&mut browser, "last"); browser.toggle_pin(last);
+    let first = page(&mut browser, "first");
+    browser.toggle_pin(first);
+    let a = page(&mut browser, "a");
+    browser.toggle_pin(a);
+    let last = page(&mut browser, "last");
+    browser.toggle_pin(last);
     let b = page(&mut browser, "b");
     browser.add_split(a, b, Placement::Right, NOW).unwrap();
     assert_eq!(ids(&browser.space().pinned), vec![first, a, b, last]);
@@ -70,14 +81,24 @@ fn a_pinned_split_keeps_its_sidebar_position_and_resets_all_original_pages_on_cl
     assert_eq!(browser.close_tab(b, NOW), Some(Closed::Unloaded));
     assert_eq!(browser.space().active_tab, Some(last));
     assert!(browser.archive.is_empty());
-    assert_eq!(browser.all_tabs().find(|tab| tab.id == a).unwrap().url, "https://a.example");
-    assert_eq!(browser.all_tabs().find(|tab| tab.id == b).unwrap().url, "https://b.example");
+    assert_eq!(
+        browser.all_tabs().find(|tab| tab.id == a).unwrap().url,
+        "https://a.example"
+    );
+    assert_eq!(
+        browser.all_tabs().find(|tab| tab.id == b).unwrap().url,
+        "https://b.example"
+    );
     assert_eq!(browser.item_title(a), "Reference");
     browser.activate_sidebar_item(a, NOW);
     assert_eq!(browser.active_tab().unwrap().id, b);
     browser.toggle_pin(b);
     assert_eq!(ids(&browser.space().today), vec![a, b]);
-    assert!(browser.space().today.iter().all(|tab| tab.pinned_url.is_none()));
+    assert!(browser
+        .space()
+        .today
+        .iter()
+        .all(|tab| tab.pinned_url.is_none()));
     assert_eq!(browser.space().active_tab, Some(b));
 }
 
@@ -103,7 +124,11 @@ fn split_favorites_are_one_shared_item_and_move_between_spaces_as_a_unit() {
     assert_eq!(browser.active_user_profile().favorites.len(), 0);
     assert_eq!(browser.space().today.len(), 2);
     assert!(browser.move_tab(b, personal, Section::Pinned));
-    assert_eq!(browser.space().id, work, "moving does not switch Spaces on its own");
+    assert_eq!(
+        browser.space().id,
+        work,
+        "moving does not switch Spaces on its own"
+    );
     assert!(browser.space().splits.is_empty());
     assert!(browser.space().active_tab.is_none());
     browser.switch_space(0);
@@ -148,16 +173,25 @@ fn clear_today_archives_one_entry_per_split_and_preserves_pins_favorites_and_oth
     let a = page(&mut browser, "a");
     let b = page(&mut browser, "b");
     browser.add_split(a, b, Placement::Right, NOW).unwrap();
-    let pinned = page(&mut browser, "pinned"); browser.toggle_pin(pinned);
+    let pinned = page(&mut browser, "pinned");
+    browser.toggle_pin(pinned);
     page(&mut browser, "today");
-    let favorite = page(&mut browser, "favorite"); browser.favorite_tab(favorite);
+    let favorite = page(&mut browser, "favorite");
+    browser.favorite_tab(favorite);
     browser.add_space("Work", 20.);
     browser.switch_space(1);
     page(&mut browser, "work");
     browser.switch_space(0);
     assert_eq!(browser.clear_today(NOW), 2);
     assert_eq!(browser.archive.len(), 2);
-    assert_eq!(browser.archive.iter().filter(|entry| entry.split.is_some()).count(), 1);
+    assert_eq!(
+        browser
+            .archive
+            .iter()
+            .filter(|entry| entry.split.is_some())
+            .count(),
+        1
+    );
     assert_eq!(browser.space().pinned[0].id, pinned);
     assert_eq!(browser.space().active_tab, Some(favorite));
     assert_eq!(browser.active_user_profile().favorites.len(), 1);
@@ -181,7 +215,10 @@ fn auto_archive_keeps_active_splits_and_archives_idle_groups_atomically_in_each_
     let later = NOW + Duration::from_secs(13 * 3600);
     assert_eq!(browser.archive_idle(later), 1);
     assert_eq!(browser.active_space, 0);
-    assert!(browser.active_split().is_some(), "all panes of the active split are protected");
+    assert!(
+        browser.active_split().is_some(),
+        "all panes of the active split are protected"
+    );
     assert_eq!(browser.spaces[1].active_tab, Some(foreground));
     assert_eq!(browser.archive[0].reason, ArchiveReason::Automatic);
     assert!(browser.archive[0].split.is_some());
@@ -219,7 +256,10 @@ fn favorite_limit_counts_groups_and_blocks_separation_without_discarding_tabs() 
     let b = page(&mut browser, "b");
     browser.add_split(a, b, Placement::Right, NOW).unwrap();
     browser.favorite_tab(a);
-    for index in 1..crate::favorites::MAX_FAVORITES { let tab = page(&mut browser, &format!("app{index}")); assert!(browser.favorite_tab(tab)); }
+    for index in 1..crate::favorites::MAX_FAVORITES {
+        let tab = page(&mut browser, &format!("app{index}"));
+        assert!(browser.favorite_tab(tab));
+    }
     assert_eq!(browser.favorite_count(), 12);
     assert_eq!(browser.active_user_profile().favorites.len(), 13);
     assert!(!browser.separate_split(a));
@@ -230,7 +270,10 @@ fn favorite_limit_counts_groups_and_blocks_separation_without_discarding_tabs() 
     browser.switch_space(1);
     browser.activate_tab(b, NOW);
     assert!(browser.close_split_pane(b, NOW));
-    assert!(browser.spaces.iter().all(|space| space.active_tab == Some(a)));
+    assert!(browser
+        .spaces
+        .iter()
+        .all(|space| space.active_tab == Some(a)));
     assert_eq!(browser.favorite_count(), 12);
     assert_eq!(browser.active_user_profile().favorites.len(), 12);
     assert!(browser.active_user_profile().favorite_splits.is_empty());
@@ -276,7 +319,8 @@ fn session_repair_keeps_pages_when_groups_are_invalid_and_repairs_focus_and_weig
 #[test]
 fn resetting_and_replacing_pinned_urls_apply_to_the_entire_split() {
     let mut browser = Browser::new();
-    let a = page(&mut browser, "a"); browser.toggle_pin(a);
+    let a = page(&mut browser, "a");
+    browser.toggle_pin(a);
     let b = page(&mut browser, "b");
     browser.add_split(a, b, Placement::Right, NOW).unwrap();
     browser.navigate(a, "https://a.example/new");
@@ -285,8 +329,14 @@ fn resetting_and_replacing_pinned_urls_apply_to_the_entire_split() {
     browser.navigate(a, "https://a.example/away");
     browser.navigate(b, "https://b.example/away");
     assert!(browser.reset_pinned_tab(a));
-    assert_eq!(browser.all_tabs().find(|tab| tab.id == a).unwrap().url, "https://a.example/new");
-    assert_eq!(browser.all_tabs().find(|tab| tab.id == b).unwrap().url, "https://b.example/new");
+    assert_eq!(
+        browser.all_tabs().find(|tab| tab.id == a).unwrap().url,
+        "https://a.example/new"
+    );
+    assert_eq!(
+        browser.all_tabs().find(|tab| tab.id == b).unwrap().url,
+        "https://b.example/new"
+    );
     assert_eq!(browser.space().active_tab, Some(b));
     browser.rename_tab(b, "Group name");
     assert!(browser.reset_tab_name(a));
@@ -295,26 +345,54 @@ fn resetting_and_replacing_pinned_urls_apply_to_the_entire_split() {
 
 fn check_invariants(browser: &Browser, expected: &HashSet<TabId>) {
     let mut open = HashMap::new();
-    for tab in &browser.active_user_profile().favorites { assert!(open.insert(tab.id, (0, 0)).is_none()); }
+    for tab in &browser.active_user_profile().favorites {
+        assert!(open.insert(tab.id, (0, 0)).is_none());
+    }
     for (index, space) in browser.spaces.iter().enumerate() {
-        for tab in &space.pinned { assert!(open.insert(tab.id, (index + 1, 1)).is_none()); }
-        for tab in &space.today { assert!(open.insert(tab.id, (index + 1, 2)).is_none()); }
+        for tab in &space.pinned {
+            assert!(open.insert(tab.id, (index + 1, 1)).is_none());
+        }
+        for tab in &space.today {
+            assert!(open.insert(tab.id, (index + 1, 2)).is_none());
+        }
         if let Some(active) = space.active_tab {
-            assert!(browser.active_user_profile().favorites.iter().any(|tab| tab.id == active) || space.tabs().any(|tab| tab.id == active), "dangling active tab: {active:?}");
+            assert!(
+                browser
+                    .active_user_profile()
+                    .favorites
+                    .iter()
+                    .any(|tab| tab.id == active)
+                    || space.tabs().any(|tab| tab.id == active),
+                "dangling active tab: {active:?}"
+            );
         }
     }
     let mut grouped = HashSet::new();
     let mut group_ids = HashSet::new();
-    for (scope, views) in std::iter::once((0, &browser.active_user_profile().favorite_splits)).chain(browser.spaces.iter().enumerate().map(|(index, space)| (index + 1, &space.splits))) {
+    for (scope, views) in std::iter::once((0, &browser.active_user_profile().favorite_splits))
+        .chain(
+            browser
+                .spaces
+                .iter()
+                .enumerate()
+                .map(|(index, space)| (index + 1, &space.splits)),
+        )
+    {
         for view in views {
             assert!(group_ids.insert(view.id));
             assert!((2..=4).contains(&view.panes.len()));
             assert!(view.panes.contains(&view.anchor) && view.panes.contains(&view.active));
             let lane = open[&view.anchor];
             assert_eq!(lane.0, scope);
-            for id in &view.panes { assert!(grouped.insert(*id)); assert_eq!(open[id], lane); }
+            for id in &view.panes {
+                assert!(grouped.insert(*id));
+                assert_eq!(open[id], lane);
+            }
             assert_eq!(view.weights.len(), view.panes.len());
-            assert!(view.weights.iter().all(|weight| weight.is_finite() && *weight > 0.));
+            assert!(view
+                .weights
+                .iter()
+                .all(|weight| weight.is_finite() && *weight > 0.));
             assert!((view.weights.iter().sum::<f32>() - 1.).abs() < 0.0001);
         }
     }
@@ -323,9 +401,15 @@ fn check_invariants(browser: &Browser, expected: &HashSet<TabId>) {
         assert!(all.insert(entry.tab.id));
         if let Some(saved) = &entry.split {
             let mut archived = HashSet::from([entry.tab.id]);
-            for tab in &saved.panes { assert!(all.insert(tab.id)); assert!(archived.insert(tab.id)); }
+            for tab in &saved.panes {
+                assert!(all.insert(tab.id));
+                assert!(archived.insert(tab.id));
+            }
             assert_eq!(saved.view.anchor, entry.tab.id);
-            assert_eq!(saved.view.panes.iter().copied().collect::<HashSet<_>>(), archived);
+            assert_eq!(
+                saved.view.panes.iter().copied().collect::<HashSet<_>>(),
+                archived
+            );
         }
     }
     assert_eq!(&all, expected, "a page disappeared or its identity changed");
@@ -336,40 +420,76 @@ fn check_invariants(browser: &Browser, expected: &HashSet<TabId>) {
 fn combinations_of_group_operations_preserve_every_page_and_valid_scope_and_focus() {
     let mut initial = Browser::new();
     let personal = initial.space().id;
-    let a = page(&mut initial, "a"); let b = page(&mut initial, "b");
+    let a = page(&mut initial, "a");
+    let b = page(&mut initial, "b");
     initial.add_split(a, b, Placement::Right, NOW).unwrap();
-    let work = initial.add_space("Work", 20.); initial.switch_space(1);
-    let c = page(&mut initial, "c"); let d = page(&mut initial, "d");
+    let work = initial.add_space("Work", 20.);
+    initial.switch_space(1);
+    let c = page(&mut initial, "c");
+    let d = page(&mut initial, "d");
     initial.add_split(c, d, Placement::Below, NOW).unwrap();
-    let favorite = page(&mut initial, "favorite"); initial.favorite_tab(favorite);
+    let favorite = page(&mut initial, "favorite");
+    initial.favorite_tab(favorite);
     initial.switch_space(0);
     let expected = HashSet::from([a, b, c, d, favorite]);
     let snapshot = session::to_json(&initial);
-    let apply = |browser: &mut Browser, operation: usize| {
-        match operation {
-            0 => browser.toggle_pin(a),
-            1 => browser.toggle_pin(c),
-            2 => { browser.favorite_tab(a); }
-            3 => { browser.favorite_tab(c); }
-            4 => { browser.unfavorite_tab(a); }
-            5 => { browser.unfavorite_tab(favorite); }
-            6 => { browser.move_tab(a, work, Section::Today); }
-            7 => { browser.move_tab(c, personal, Section::Pinned); }
-            8 => { browser.close_tab(a, NOW); }
-            9 => { browser.close_tab(c, NOW); }
-            10 => { browser.close_tab(favorite, NOW); }
-            11 => { browser.close_split_pane(a, NOW); }
-            12 => { browser.close_split_pane(d, NOW); }
-            13 => { browser.separate_split(a); }
-            14 => { browser.separate_split_pane(b); }
-            15 => { browser.restore_last_archived(NOW); }
-            16 => { browser.clear_today(NOW); }
-            17 => { browser.archive_idle(NOW + Duration::from_secs(13 * 3600)); }
-            18 => browser.switch_space(1),
-            19 => browser.switch_space(0),
-            20 => { browser.add_split(a, c, Placement::Right, NOW).ok(); }
-            _ => unreachable!(),
+    let apply = |browser: &mut Browser, operation: usize| match operation {
+        0 => browser.toggle_pin(a),
+        1 => browser.toggle_pin(c),
+        2 => {
+            browser.favorite_tab(a);
         }
+        3 => {
+            browser.favorite_tab(c);
+        }
+        4 => {
+            browser.unfavorite_tab(a);
+        }
+        5 => {
+            browser.unfavorite_tab(favorite);
+        }
+        6 => {
+            browser.move_tab(a, work, Section::Today);
+        }
+        7 => {
+            browser.move_tab(c, personal, Section::Pinned);
+        }
+        8 => {
+            browser.close_tab(a, NOW);
+        }
+        9 => {
+            browser.close_tab(c, NOW);
+        }
+        10 => {
+            browser.close_tab(favorite, NOW);
+        }
+        11 => {
+            browser.close_split_pane(a, NOW);
+        }
+        12 => {
+            browser.close_split_pane(d, NOW);
+        }
+        13 => {
+            browser.separate_split(a);
+        }
+        14 => {
+            browser.separate_split_pane(b);
+        }
+        15 => {
+            browser.restore_last_archived(NOW);
+        }
+        16 => {
+            browser.clear_today(NOW);
+        }
+        17 => {
+            browser.archive_idle(NOW + Duration::from_secs(13 * 3600));
+        }
+        18 => browser.switch_space(1),
+        19 => browser.switch_space(0),
+        20 => {
+            browser.add_split(a, c, Placement::Right, NOW).ok();
+        }
+        _ => unreachable!(),
     };
     for first in 0..21 {
         for second in 0..21 {
@@ -387,9 +507,11 @@ fn combinations_of_group_operations_preserve_every_page_and_valid_scope_and_focu
 #[test]
 fn duplicate_group_ids_in_a_session_are_repaired_without_losing_either_group() {
     let mut browser = Browser::new();
-    let a = page(&mut browser, "a"); let b = page(&mut browser, "b");
+    let a = page(&mut browser, "a");
+    let b = page(&mut browser, "b");
     browser.add_split(a, b, Placement::Right, NOW).unwrap();
-    let c = page(&mut browser, "c"); let d = page(&mut browser, "d");
+    let c = page(&mut browser, "c");
+    let d = page(&mut browser, "d");
     browser.add_split(c, d, Placement::Right, NOW).unwrap();
     browser.spaces[0].splits[1].id = browser.spaces[0].splits[0].id;
     let restored = session::from_json(&session::to_json(&browser)).unwrap();
@@ -407,15 +529,24 @@ fn duplicating_today_and_pinned_items_preserves_labels_original_urls_and_indepen
     let later = NOW + Duration::from_secs(60);
     let copy = browser.duplicate_item(a, later).unwrap();
     assert_eq!(ids(&browser.space().today), vec![a, copy]);
-    assert_eq!(browser.active_tab().unwrap().custom_title.as_deref(), Some("Named page"));
+    assert_eq!(
+        browser.active_tab().unwrap().custom_title.as_deref(),
+        Some("Named page")
+    );
     assert_eq!(browser.active_tab().unwrap().last_active, later);
     assert!(browser.active_tab().unwrap().muted);
     browser.toggle_pin(a);
     browser.navigate(a, "https://a.example/current");
     let pinned_copy = browser.duplicate_item(a, later).unwrap();
     assert_eq!(ids(&browser.space().pinned), vec![a, pinned_copy]);
-    assert_eq!(browser.active_tab().unwrap().url, "https://a.example/current");
-    assert_eq!(browser.active_tab().unwrap().pinned_url.as_deref(), Some("https://a.example"));
+    assert_eq!(
+        browser.active_tab().unwrap().url,
+        "https://a.example/current"
+    );
+    assert_eq!(
+        browser.active_tab().unwrap().pinned_url.as_deref(),
+        Some("https://a.example")
+    );
     browser.close_tab(pinned_copy, later);
     assert_eq!(browser.space().pinned[1].url, "https://a.example");
     assert_eq!(browser.space().pinned[0].url, "https://a.example/current");
@@ -442,7 +573,10 @@ fn duplicating_a_split_copies_all_panes_order_focus_axis_weights_and_group_name(
     assert_eq!(duplicate.active, copy);
     assert_eq!(duplicate.active, duplicate.panes[1]);
     assert_eq!(duplicate.anchor, duplicate.panes[0]);
-    assert!(duplicate.panes.iter().all(|id| !original.panes.contains(id)));
+    assert!(duplicate
+        .panes
+        .iter()
+        .all(|id| !original.panes.contains(id)));
     for (source, copy) in original.panes.iter().zip(&duplicate.panes) {
         let tab = |id: &TabId| browser.all_tabs().find(|tab| tab.id == *id).unwrap();
         assert_eq!(tab(source).url, tab(copy).url);
@@ -452,7 +586,10 @@ fn duplicating_a_split_copies_all_panes_order_focus_axis_weights_and_group_name(
     assert_eq!(browser.space().splits.len(), 1);
     assert_eq!(browser.space().splits[0].id, original.id);
     let restored = session::from_json(&session::to_json(&browser)).unwrap();
-    assert_eq!(restored.archive[0].split.as_ref().unwrap().view.id, duplicate.id);
+    assert_eq!(
+        restored.archive[0].split.as_ref().unwrap().view.id,
+        duplicate.id
+    );
     assert_eq!(restored.all_tabs().count(), 3);
 }
 
@@ -495,7 +632,11 @@ fn copying_a_pinned_split_into_today_preserves_the_original_tree_and_pane_state(
     assert_eq!(browser.space().pinned.len(), 2);
     assert_eq!(browser.space().today.len(), 2);
     assert!(browser.active_tab().unwrap().muted);
-    assert!(browser.space().today.iter().all(|tab| tab.pinned_url.is_none()));
+    assert!(browser
+        .space()
+        .today
+        .iter()
+        .all(|tab| tab.pinned_url.is_none()));
     assert_eq!(browser.split_for(a).unwrap().id, original.id);
     let restored = session::from_json(&session::to_json(&browser)).unwrap();
     assert_eq!(restored.space().splits.len(), 2);
@@ -515,7 +656,9 @@ fn discarding_a_draft_removes_the_entire_protected_copy_without_changing_archive
     browser.undo_sidebar(NOW);
     let copy = browser.copy_item_to_today(a, NOW).unwrap();
     let draft = browser.new_tab("socode://newtab", NOW);
-    browser.add_split(copy, draft, Placement::Right, NOW).unwrap();
+    browser
+        .add_split(copy, draft, Placement::Right, NOW)
+        .unwrap();
     browser.add_space("Other", 20.);
     browser.switch_space(1);
     assert!(browser.discard_split_draft(draft, Some(copy), NOW));

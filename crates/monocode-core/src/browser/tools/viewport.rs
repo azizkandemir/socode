@@ -8,9 +8,9 @@
 //! next command. The app is told ([`crate::browser::Page::viewport_changed`])
 //! so the user sees why the page looks like a phone, and can reset it.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use super::{Ctx, Reply, act, effects, invalid, nav, state};
+use super::{act, effects, invalid, nav, state, Ctx, Reply};
 use crate::browser::ToolOutput;
 
 /// The screen a page is given.

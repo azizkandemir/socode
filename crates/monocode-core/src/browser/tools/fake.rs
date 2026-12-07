@@ -9,19 +9,19 @@ use std::{
     pin::Pin,
     rc::{Rc, Weak},
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
     task::{Context, Poll, Wake, Waker},
     time::Duration,
 };
 
 use futures_util::future::LocalBoxFuture;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::browser::{
-    Call, CdpClient, DialogInfo, Host, LayerChange, LayerDraft, LayerInfo, Page, PageId, PageInfo,
-    Scope, TabsAction, ToolOutput, UserControl, log::PageLog,
+    log::PageLog, Call, CdpClient, DialogInfo, Host, LayerChange, LayerDraft, LayerInfo, Page,
+    PageId, PageInfo, Scope, TabsAction, ToolOutput, UserControl,
 };
 use crate::browser::{WatchInfo, WatchSpec};
 

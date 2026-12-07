@@ -4,14 +4,15 @@
 use std::{collections::HashSet, io::Cursor};
 
 use base64::Engine as _;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::{
-    Ctx, Reply, cap, invalid, quote,
+    cap, invalid, quote,
     snapshot::{self, AxTree, Frame, Mode, Options},
     state::Shot,
+    Ctx, Reply,
 };
-use crate::browser::{CdpError, Content, Page, ToolOutput, log::Level};
+use crate::browser::{log::Level, CdpError, Content, Page, ToolOutput};
 
 /// Child frames a snapshot walks at most.
 const MAX_FRAMES: usize = 20;

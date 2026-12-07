@@ -2,7 +2,7 @@
 //! work, tools that never answer, drop their reply or panic, a caller that
 //! gives up, oversized and trickled requests, a hub that has to listen
 //! again, and tokens that end.
-use super::tests::{FAKE_TOOLS, PROJECT, Pump, SESSION, Stage, quick, said, slow};
+use super::tests::{quick, said, slow, Pump, Stage, FAKE_TOOLS, PROJECT, SESSION};
 use super::*;
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -107,12 +107,10 @@ fn the_oldest_sessions_make_room_for_new_ones() {
     }
     assert_eq!(stage.hub.sessions.lock().unwrap().len(), MAX_SESSIONS);
     // The one the test started with was the oldest.
-    assert!(
-        stage
-            .hub
-            .admit(SESSION, &stage.environment[ENV_TOKEN])
-            .is_err()
-    );
+    assert!(stage
+        .hub
+        .admit(SESSION, &stage.environment[ENV_TOKEN])
+        .is_err());
 }
 
 #[test]
@@ -129,11 +127,9 @@ fn a_hub_whose_thread_ended_is_replaced_with_its_sessions() {
     assert!(!Arc::ptr_eq(&renewed, &stage.hub));
     assert!(renewed.listening.load(Ordering::SeqCst));
     // The token the session was handed still opens its scope.
-    assert!(
-        renewed
-            .admit(SESSION, &stage.environment[ENV_TOKEN])
-            .is_ok()
-    );
+    assert!(renewed
+        .admit(SESSION, &stage.environment[ENV_TOKEN])
+        .is_ok());
     let mut environment = stage.environment.clone();
     environment.insert(ENV_ENDPOINT.into(), renewed.endpoint.clone());
     assert!(!said(&forward(&environment, "browser_echo", json!({})).unwrap()).1);

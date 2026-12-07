@@ -70,13 +70,19 @@ fn blank_rejects_pinning_favorites_folders_and_split_group_moves_without_side_ef
     assert!(!blank.redo_sidebar(NOW));
     assert_eq!(session::to_json(&blank), before);
     assert_eq!(blank.related_tabs(a), vec![a, b]);
-    assert!(blank.space().today.iter().all(|tab| tab.pinned_url.is_none()));
+    assert!(blank
+        .space()
+        .today
+        .iter()
+        .all(|tab| tab.pinned_url.is_none()));
 }
 
 #[test]
 fn blank_folder_routes_reject_existing_folder_ids_without_mutation() {
     let mut normal = Browser::new();
-    let folder = normal.create_folder(normal.space().id, None, "Normal folder").unwrap();
+    let folder = normal
+        .create_folder(normal.space().id, None, "Normal folder")
+        .unwrap();
     let normal_before = session::to_json(&normal);
     let mut blank = Browser::new_blank();
     let tab = blank.new_tab("https://blank.example", NOW);
@@ -110,10 +116,26 @@ fn blank_today_reordering_split_and_local_archive_restore_preserve_other_models(
     let b = blank.new_tab("https://b.example", NOW);
     let c = blank.new_tab("https://c.example", NOW);
     assert!(blank.move_tab_relative(a, c, false));
-    assert_eq!(blank.space().today.iter().map(|tab| tab.id).collect::<Vec<_>>(), vec![a, c, b]);
+    assert_eq!(
+        blank
+            .space()
+            .today
+            .iter()
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>(),
+        vec![a, c, b]
+    );
     let split = blank.add_split(a, b, Placement::Right, NOW).unwrap();
     assert!(blank.move_tab_relative(b, c, true));
-    assert_eq!(blank.space().today.iter().map(|tab| tab.id).collect::<Vec<_>>(), vec![c, a, b]);
+    assert_eq!(
+        blank
+            .space()
+            .today
+            .iter()
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>(),
+        vec![c, a, b]
+    );
     assert!(blank.close_split_pane(b, NOW));
     assert!(blank.undo_sidebar(NOW));
     assert_eq!(blank.split_for(a).unwrap().id, split);
@@ -129,8 +151,15 @@ fn blank_today_reordering_split_and_local_archive_restore_preserve_other_models(
 #[test]
 fn blank_keeps_normal_history_and_configurable_auto_archive_until_browser_policy_decides() {
     let mut blank = Browser::new_blank();
-    assert_eq!(blank.active_user_profile().archive_after, Some(DEFAULT_ARCHIVE_AFTER));
-    blank.record_visit(blank.active_user_profile_id(), "https://visited.example", NOW);
+    assert_eq!(
+        blank.active_user_profile().archive_after,
+        Some(DEFAULT_ARCHIVE_AFTER)
+    );
+    blank.record_visit(
+        blank.active_user_profile_id(),
+        "https://visited.example",
+        NOW,
+    );
     assert_eq!(blank.active_user_profile().history.len(), 1);
     let idle = blank.new_tab("https://idle.example", NOW);
     blank.new_tab("https://selected.example", NOW);
@@ -159,7 +188,9 @@ fn normal_and_private_persistent_sidebar_mutations_remain_available() {
         assert_eq!(browser.space().pinned[0].id, a);
         assert!(browser.favorite_tab(a));
         assert!(browser.unfavorite_tab(a));
-        let folder = browser.create_folder(browser.space().id, None, "Folder").unwrap();
+        let folder = browser
+            .create_folder(browser.space().id, None, "Folder")
+            .unwrap();
         assert!(browser.move_item_to_folder(a, folder));
         let b = browser.new_tab("https://b.example", NOW);
         browser.add_split(a, b, Placement::Right, NOW).unwrap();
@@ -174,7 +205,10 @@ fn detaching_a_today_tab_removes_it_without_archiving() {
     let first = browser.new_tab("https://a.example", now);
     let second = browser.new_tab("https://b.example", now);
     let archived = browser.archive.len();
-    assert_eq!(browser.detach_today_tab(second).map(|tab| tab.url), Some("https://b.example".to_string()));
+    assert_eq!(
+        browser.detach_today_tab(second).map(|tab| tab.url),
+        Some("https://b.example".to_string())
+    );
     assert_eq!(browser.archive.len(), archived);
     assert!(browser.all_tabs().all(|tab| tab.id != second));
     assert_eq!(browser.space().active_tab, Some(first));
@@ -188,14 +222,23 @@ fn a_split_view_moves_between_models_as_one_item() {
     let kept = source.new_tab("https://kept.example", now);
     let left = source.new_tab("https://left.example", now);
     let right = source.new_tab("https://right.example", now);
-    source.add_split(left, right, Placement::Right, now).unwrap();
+    source
+        .add_split(left, right, Placement::Right, now)
+        .unwrap();
     let (tabs, split) = source.detach_today_item(right).expect("whole group");
     assert_eq!(tabs.len(), 2);
-    assert!(source.split_for(left).is_none() && source.all_tabs().all(|tab| tab.id != left && tab.id != right));
+    assert!(
+        source.split_for(left).is_none()
+            && source
+                .all_tabs()
+                .all(|tab| tab.id != left && tab.id != right)
+    );
     assert_eq!(source.space().active_tab, Some(kept));
     let mut target = Browser::new_blank();
     let mut moved = Vec::new();
-    let active = target.adopt_today_item(tabs, split, now, |_, old, new| moved.push((old, new))).unwrap();
+    let active = target
+        .adopt_today_item(tabs, split, now, |_, old, new| moved.push((old, new)))
+        .unwrap();
     assert_eq!(moved.len(), 2);
     let view = target.split_for(active).expect("regrouped");
     assert_eq!(view.panes.len(), 2);
