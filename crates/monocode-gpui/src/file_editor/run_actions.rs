@@ -492,6 +492,27 @@ def helper():
         }
     }
 
+    impl Drop for Fixture {
+        /// Lets the project's runs end and their last output arrive before
+        /// the test does: a run's reader threads wake this test's tasks, and
+        /// a wake after the test has finished fails the whole test binary.
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                return;
+            }
+            let root = self.root.clone();
+            self.wait("the runs to end", |_| {
+                (services().runs().list().iter())
+                    .filter(|info| info.checkout == root)
+                    .all(|info| !info.state.is_running())
+            });
+            for _ in 0..20 {
+                self.visual.run_until_parked();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
     fn row(id: &str, label: &str, key: Option<&str>) -> (String, String, Option<String>) {
         (id.into(), label.into(), key.map(str::to_owned))
     }
