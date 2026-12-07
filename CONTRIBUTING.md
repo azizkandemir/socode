@@ -67,7 +67,7 @@ SOCode was forked from on purpose; please do not rename them.
 - Keep a pull request to one thing and say what changed and why; the
   [template](.github/pull_request_template.md) covers the rest. If it changes
   the UI, add a before and after screenshot.
-- Changes reach `main` only through pull requests that pass CI and have one
+- Changes reach `master` only through pull requests that pass CI and have one
   maintainer's approval. Pull requests are squash-merged, so the title becomes
   the commit message: write it as one plain sentence about the change
   ("Browser: keep shown pages awake").
