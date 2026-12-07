@@ -24,35 +24,14 @@ them. Tabs are sessions; the composer is the input. SOCode does not sell tokens.
 
 ## Install
 
-SOCode runs on macOS 14 Sonoma or later, on Apple Silicon. Linux, Windows and
-Intel Macs come later.
+[Download the latest release](https://socode.dev/download) (Apple Silicon,
+macOS 14 or later), open the `.dmg` and drag SOCode into Applications. It is
+not notarized yet, so allow the first launch in System Settings → Privacy &
+Security → Open Anyway. SOCode updates itself after that.
 
-1. Download the disk image from [socode.dev](https://socode.dev/download) or
-   [GitHub Releases](https://github.com/socodehq/socode/releases), open it and
-   drag **SOCode** into **Applications**.
-2. Open SOCode. Releases are signed with SOCode's own certificate but are not
-   notarized by Apple yet, so macOS stops the first launch: click **Done**.
-3. Open **System Settings → Privacy & Security**, scroll to *Security*, click
-   **Open Anyway** next to "SOCode was blocked", and confirm.
-
-Or, instead of steps 2 and 3:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/SOCode.app
-```
-
-You do this once. SOCode updates itself, asking before it installs a new
-version, and updates open without the prompt. Each release lists the SHA-256
-checksum of its disk image.
-
-### What SOCode sends
-
-To count its users, SOCode sends a random install ID, its version, your macOS
-version and the processor type with each update check, and a small heartbeat
-every 10 minutes while it runs. No IP addresses are stored, and nothing about
-your projects, files, prompts or the pages you open ever leaves your Mac. You
-can turn the counter off in Settings. The server code is in
-[socodehq/socode.dev](https://github.com/socodehq/socode.dev).
+SOCode counts its users with a random install ID, the app and macOS versions
+and the processor type; nothing about your projects, files or prompts. You can
+turn it off in Settings ([server code](https://github.com/socodehq/socode.dev)).
 
 ## Build
 
