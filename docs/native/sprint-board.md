@@ -7,7 +7,7 @@ worktree. It is a full-page **Sprint** mode when that mode is on the mode
 bar, and a Dev tab otherwise; a compact **My sprint** panel lists the
 user's own cards beside the code.
 
-It is built on the existing integration (`crates/monocode-core/src/integrations/`):
+It is built on the existing integration (`crates/socode-core/src/integrations/`):
 one client, one cache, one project binding. The Inbox uses the same data;
 nothing is fetched twice.
 
@@ -94,7 +94,7 @@ on the next start, unselected.
 
 ## The board
 
-`crates/monocode-gpui/src/sprint_board/` draws it in Sprint mode and in its
+`crates/socode-gpui/src/sprint_board/` draws it in Sprint mode and in its
 Dev tab (docs/native/modes.md).
 
 - **Source.** The project's binding (`.socode/integrations.json`, found

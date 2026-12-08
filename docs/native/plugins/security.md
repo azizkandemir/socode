@@ -249,7 +249,7 @@ A `native` process gets a built environment, not the app's:
   tokens), whatever the manifest asks for, provider
   API keys, anything not listed.
 
-The process is started with `posix_spawn` through `monocode_core::process`,
+The process is started with `posix_spawn` through `socode_core::process`,
 in its own process group, owned by the app (it is killed when the app
 quits), with stdin/stdout for the protocol and stderr into the plugin log.
 

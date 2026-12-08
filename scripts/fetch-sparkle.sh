@@ -9,7 +9,7 @@
 # The archive comes from Sparkle's own GitHub release and is checked against
 # the SHA-256 pinned below (GitHub's digest of the release asset). To move to
 # another 2.x release, change both lines and read Sparkle's release notes for
-# changes to the SPUUserDriver protocol (crates/monocode-gpui/src/app_update).
+# changes to the SPUUserDriver protocol (crates/socode-gpui/src/app_update).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

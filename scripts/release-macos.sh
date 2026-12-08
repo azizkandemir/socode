@@ -12,9 +12,9 @@
 # to try the packaging locally: an ad-hoc release would make every user's
 # macOS forget the app's permissions with each update. No hardened runtime,
 # no notarization. The version is the workspace version in
-# crates/monocode-gpui/Cargo.toml. The disk image is made with dmgbuild
+# crates/socode-gpui/Cargo.toml. The disk image is made with dmgbuild
 # (installed into target/dmgbuild-venv on first use; needs python3) from
-# crates/monocode-gpui/macos/dmg/settings.py. The image is also the update
+# crates/socode-gpui/macos/dmg/settings.py. The image is also the update
 # Sparkle installs: the script prints its EdDSA signature and length for the
 # appcast and writes them to the .dmg.sparkle file. See docs/native/release.md.
 set -euo pipefail
@@ -37,9 +37,9 @@ done
 
 app_name=SOCode
 arch=arm64
-version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' crates/monocode-gpui/Cargo.toml)"
+version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' crates/socode-gpui/Cargo.toml)"
 if [ -z "$version" ]; then
-  echo 'Cannot read [workspace.package] version from crates/monocode-gpui/Cargo.toml.' >&2
+  echo 'Cannot read [workspace.package] version from crates/socode-gpui/Cargo.toml.' >&2
   exit 1
 fi
 dist=dist
@@ -69,7 +69,7 @@ else
 fi
 
 # --- Build and bundle (arm64 only) -------------------------------------------
-target_root="${CARGO_TARGET_DIR:-crates/monocode-gpui/target}"
+target_root="${CARGO_TARGET_DIR:-crates/socode-gpui/target}"
 if [ "$(uname -m)" = arm64 ]; then
   unset CARGO_BUILD_TARGET
   target="$target_root"
@@ -87,7 +87,7 @@ if [ ! -d "$app" ]; then
   echo "The build did not produce $app." >&2
   exit 1
 fi
-binary_archs="$(lipo -archs "$app/Contents/MacOS/monocode-gpui")"
+binary_archs="$(lipo -archs "$app/Contents/MacOS/socode-gpui")"
 if [ "$binary_archs" != "$arch" ]; then
   echo "Expected an $arch executable, found: $binary_archs" >&2
   exit 1
@@ -97,10 +97,10 @@ codesign -dvv "$app" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
 
 # --- Disk image ---------------------------------------------------------------
 # A styled drag-to-install window: the app and an Applications link on the
-# picture in crates/monocode-gpui/macos/dmg (rendered by
+# picture in crates/socode-gpui/macos/dmg (rendered by
 # scripts/dmg-background.sh), laid out by settings.py there. dmgbuild writes
 # the window's .DS_Store itself, with no Finder scripting, so it works in CI.
-dmg_dir=crates/monocode-gpui/macos/dmg
+dmg_dir=crates/socode-gpui/macos/dmg
 dmgbuild_version=2.0.0
 dmgbuild_venv=target/dmgbuild-venv
 

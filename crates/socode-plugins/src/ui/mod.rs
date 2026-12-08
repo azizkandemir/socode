@@ -3,7 +3,7 @@
 //! and the `$edit` rule, and the host-owned data behind `Table`, `Tree` and
 //! `LogView`. Pure logic: the app draws what this module holds.
 //!
-//! Contract for the app (`monocode-gpui` `plugin_views`):
+//! Contract for the app (`socode-gpui` `plugin_views`):
 //! - one [`view::ViewModel`] per open view; feed it `ui.render` /
 //!   `ui.patch` payloads and send back the [`view::Ack`] it returns;
 //! - draw from [`view::ViewModel::root`], node by node ([`tree::Node`]),

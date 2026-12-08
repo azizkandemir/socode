@@ -150,12 +150,12 @@ through one loader.
 ## 4. Check and load it
 
 ```sh
-monocode-gpui plugin validate ~/Dev/socode-dracula
+socode-gpui plugin validate ~/Dev/socode-dracula
 # ok  local.dracula-theme 1.0.0  data
 #     themes: dracula (dark, light)
 #     content hash: 3f9c…e1
 
-monocode-gpui plugin dev load ~/Dev/socode-dracula
+socode-gpui plugin dev load ~/Dev/socode-dracula
 ```
 
 `dev load` adds the folder to Settings → Plugins → Development folders (the
@@ -163,7 +163,7 @@ same can be done from that page with "Add folder…"). A `data` plugin needs no
 review: it is enabled at once. Saving `dracula.json` while the folder is
 loaded reloads the theme in place; an invalid save keeps the last good theme
 and puts the error, with its line and column, on the plugin's card and in
-`monocode-gpui plugin logs local.dracula-theme`.
+`socode-gpui plugin logs local.dracula-theme`.
 
 An agent does the same through MCP: `plugin_validate`, then `plugin_dev_load`.
 For a `data` plugin no approval is needed, so the agent can finish the loop
@@ -189,7 +189,7 @@ Commit the folder to a Git repository and tag the version (`v1.0.0`). Anyone
 can then install it with:
 
 ```sh
-monocode-gpui plugin install <owner>/socode-dracula@v1.0.0
+socode-gpui plugin install <owner>/socode-dracula@v1.0.0
 ```
 
 The install pins the tag's commit and records the content hash in

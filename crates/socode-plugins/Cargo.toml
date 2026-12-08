@@ -1,5 +1,5 @@
 [package]
-workspace = "../monocode-gpui"
+workspace = "../socode-gpui"
 name = "socode-plugins"
 version.workspace = true
 edition = "2024"
@@ -10,7 +10,7 @@ publish = false
 name = "socode_plugins"
 
 # UI-free: manifest, validation, contribution table, hashing, consent,
-# lockfile, installs and theme files. Kept free of GPUI and monocode-core so
+# lockfile, installs and theme files. Kept free of GPUI and socode-core so
 # it builds and tests on its own in seconds.
 [dependencies]
 serde.workspace = true

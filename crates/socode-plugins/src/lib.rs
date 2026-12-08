@@ -3,8 +3,8 @@
 //! The design contract is `docs/native/plugins/design.md`. This crate owns
 //! the package model (manifest, validation, the contribution table, content
 //! hashes, consent fingerprints, the lockfile and installs) and the theme file
-//! format. Running plugins and drawing their views live in `monocode-core`
-//! and `monocode-gpui`.
+//! format. Running plugins and drawing their views live in `socode-core`
+//! and `socode-gpui`.
 
 pub mod capabilities;
 pub mod consent;

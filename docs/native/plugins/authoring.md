@@ -6,7 +6,7 @@ How to write, run, test and ship a SOCode plugin, for people and for agents.
 the references this guide points into.
 
 All commands are subcommands of the app binary. In a terminal opened by
-SOCode, `monocode-gpui` is on `PATH`; elsewhere, use the binary inside
+SOCode, `socode-gpui` is on `PATH`; elsewhere, use the binary inside
 `SOCode.app/Contents/MacOS/`. Every command takes `--json`; branch on
 `error.code`, not on the message. Exit codes: `0` ok, `1` error, `2`
 `plugin_invalid`, `3` `approval_required` or `approval_stale`, `4`
@@ -41,7 +41,7 @@ Rules of thumb:
 ## 2. Scaffold
 
 ```
-monocode-gpui plugin create <dir> --template theme|editor|script|native-go [--id <id>] [--name <name>]
+socode-gpui plugin create <dir> --template theme|editor|script|native-go [--id <id>] [--name <name>]
 ```
 
 - Writes only into an empty folder (a `.git` folder is allowed) and never
@@ -53,9 +53,9 @@ monocode-gpui plugin create <dir> --template theme|editor|script|native-go [--id
   README and a passing test. Built output (`dist/`, `bin/`) is not ignored:
   the bundle or binaries are what the host runs, so they are committed.
 - After writing, it validates the folder and prints the access the plugin
-  would get, then `Next: monocode-gpui plugin dev load <dir>`.
+  would get, then `Next: socode-gpui plugin dev load <dir>`.
 
-`monocode-gpui plugin types <dir>` writes `.socode/types/` (host, UI, testing
+`socode-gpui plugin types <dir>` writes `.socode/types/` (host, UI, testing
 `.d.ts` files and a `tsconfig.json` to extend), matching the installed app.
 Run it again after updating SOCode.
 
@@ -186,10 +186,10 @@ func main() {
 ## 4. Develop
 
 ```
-monocode-gpui plugin dev load <dir> [--approve spf1-…]
-monocode-gpui plugin dev watch <dir> [--check] [--shot <out-dir> [--view <id>]] [--approve spf1-…]
-monocode-gpui plugin dev reload [<dir>]
-monocode-gpui plugin dev unload <dir>
+socode-gpui plugin dev load <dir> [--approve spf1-…]
+socode-gpui plugin dev watch <dir> [--check] [--shot <out-dir> [--view <id>]] [--approve spf1-…]
+socode-gpui plugin dev reload [<dir>]
+socode-gpui plugin dev unload <dir>
 ```
 
 Today `dev watch <dir>` runs without `--check`, `--shot` and `--approve`
@@ -237,20 +237,20 @@ once.
 Other development commands:
 
 ```
-monocode-gpui plugin logs <key|dir> [--lines N] [--follow]                # works today
-monocode-gpui plugin restart <key|dir>                                    # works today
-monocode-gpui plugin open <key|dir> [--mode <id> | --panel <id> | --editor <file>]
-monocode-gpui plugin dev emit <key|dir> <event> --data '<json>'        # fake an event (works today; the plugin must subscribe and hold its capability)
-monocode-gpui plugin dev request <key|dir> <name> --data '<json>'      # call a handler as a view would
-monocode-gpui plugin dev hook <key|dir> <hook> --data '<json>'         # run the hook chain, print the decision
-monocode-gpui plugin dev tool <key|dir> <tool> --data '<json>'         # call an agent tool as an agent would
+socode-gpui plugin logs <key|dir> [--lines N] [--follow]                # works today
+socode-gpui plugin restart <key|dir>                                    # works today
+socode-gpui plugin open <key|dir> [--mode <id> | --panel <id> | --editor <file>]
+socode-gpui plugin dev emit <key|dir> <event> --data '<json>'        # fake an event (works today; the plugin must subscribe and hold its capability)
+socode-gpui plugin dev request <key|dir> <name> --data '<json>'      # call a handler as a view would
+socode-gpui plugin dev hook <key|dir> <hook> --data '<json>'         # run the hook chain, print the decision
+socode-gpui plugin dev tool <key|dir> <tool> --data '<json>'         # call an agent tool as an agent would
 ```
 
 ## 5. See what you drew
 
 ```
-monocode-gpui plugin check [<dir>] [--view <id>] [--scenario <name>]
-monocode-gpui plugin shot <key|dir> [--mode <id> | --panel <id> | --editor <file>] [--theme dark|light] [--width W] [--height H] [--out <file>]
+socode-gpui plugin check [<dir>] [--view <id>] [--scenario <name>]
+socode-gpui plugin shot <key|dir> [--mode <id> | --panel <id> | --editor <file>] [--theme dark|light] [--width W] [--height H] [--out <file>]
 ```
 
 - `check` validates the folder, starts the plugin against a mock host,
@@ -269,7 +269,7 @@ monocode-gpui plugin shot <key|dir> [--mode <id> | --panel <id> | --editor <file
 ## 6. Test
 
 ```
-monocode-gpui plugin test [<dir>]
+socode-gpui plugin test [<dir>]
 ```
 
 - TypeScript: runs `*.test.ts` with the plugin's own test runner if
@@ -295,8 +295,8 @@ monocode-gpui plugin test [<dir>]
 ## 7. Validate and inspect
 
 ```
-monocode-gpui plugin validate <dir | socode-plugin.json>
-monocode-gpui plugin inspect <dir>
+socode-gpui plugin validate <dir | socode-plugin.json>
+socode-gpui plugin inspect <dir>
 ```
 
 - `validate` never runs code. It checks unknown keys, size and file limits,
@@ -311,12 +311,12 @@ monocode-gpui plugin inspect <dir>
 ## 8. Install and publish
 
 ```
-monocode-gpui plugin install <dir | git-url | owner/repo[@ref]> [--ref <ref>] [--approve spf1-…]
-monocode-gpui plugin update <key | --all>
-monocode-gpui plugin uninstall <key>
-monocode-gpui plugin enable <key> [--approve spf1-…]
-monocode-gpui plugin disable <key>
-monocode-gpui plugin list
+socode-gpui plugin install <dir | git-url | owner/repo[@ref]> [--ref <ref>] [--approve spf1-…]
+socode-gpui plugin update <key | --all>
+socode-gpui plugin uninstall <key>
+socode-gpui plugin enable <key> [--approve spf1-…]
+socode-gpui plugin disable <key>
+socode-gpui plugin list
 ```
 
 - Git installs accept `https` and `ssh` URLs only, pin the resolved commit,
@@ -324,7 +324,7 @@ monocode-gpui plugin list
 - To publish today: validate, commit the built bundle or binaries, bump
   `version`, tag `v<version>`, push. Anyone can install with
   `owner/repo@v<version>`.
-- With the marketplace (later): `monocode-gpui plugin release-entry <dir>`
+- With the marketplace (later): `socode-gpui plugin release-entry <dir>`
   prints the catalog entry for `HEAD` (version, commit, content hash, tier,
   minimum SOCode, capabilities, contribution summary, native assets with
   SHA-256) to add to the catalog by pull request.
@@ -348,7 +348,7 @@ command on the user's behalf.
 
 ## 10. MCP tools (`socode_plugins`)
 
-Served today by `monocode-gpui plugins-mcp`: `plugin_list`,
+Served today by `socode-gpui plugins-mcp`: `plugin_list`,
 `plugin_create`, `plugin_validate`, `plugin_inspect`, `plugin_dev_load`,
 `plugin_dev_reload`, `plugin_dev_unload`, `plugin_logs`, `plugin_status`,
 `plugin_emit`, `plugin_install`, `plugin_enable`, `plugin_disable`. The
@@ -389,12 +389,12 @@ folder. There is no tool that approves.
   on "make, change, fix or ship a SOCode plugin" and on folders containing
   `socode-plugin.json`.
 - The stub only says how to find the binary and to fetch the guide:
-  `monocode-gpui plugin guide` (or the MCP resource
+  `socode-gpui plugin guide` (or the MCP resource
   `socode://plugins/guide`). The guide is served by the running app, so it
   always matches its version.
 - The guide is short: the tier table (§1), the agent loop (§12), approval
   rules (§9), gotchas, and a "read when…" list of references
-  (`monocode-gpui plugin guide --reference manifest|host-api|ui|protocol|testing|cli`).
+  (`socode-gpui plugin guide --reference manifest|host-api|ui|protocol|testing|cli`).
 - The references for manifest, host API, UI components, protocol, CLI and
   testing are generated from the source (the manifest schema, the host API
   spec, the component catalog, the CLI definitions), and CI fails when a
@@ -405,7 +405,7 @@ folder. There is no tool that approves.
 
 1. Read the guide; pick the tier and template from §1.
 2. `plugin_create`, then implement.
-3. Start `monocode-gpui plugin dev watch <dir> --check` in a background
+3. Start `socode-gpui plugin dev watch <dir> --check` in a background
    terminal and keep reading it.
 4. On `approval`: stop and show the user the access; continue after they
    approve.

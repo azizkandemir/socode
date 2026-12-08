@@ -14,7 +14,7 @@ most often send its user to an IDE, and no more:
 3. **Debug**: breakpoints, stepping, the stack, variables and a console, over the Debug
    Adapter Protocol.
 
-Each is one headless service in `monocode-core` with two faces: the panes, and MCP tools so
+Each is one headless service in `socode-core` with two faces: the panes, and MCP tools so
 an agent can run, inspect and debug the same way the user does.
 
 ### Decided, do not reopen
@@ -38,14 +38,14 @@ an agent can run, inspect and debug the same way the user does.
 ## 2. Layout
 
 ```
-crates/monocode-core/src/code/
+crates/socode-core/src/code/
   wire.rs        Content-Length framing shared by LSP and DAP
   toolchain.rs   a checkout's venv, interpreter and tool lookup
   spawn.rs       one resolved process to start
   run/           run configurations, variables, built-in Python tasks
   lsp/           language server client, registry and manager
   dap/           debug adapter client, session model, breakpoints
-crates/monocode-gpui/src/
+crates/socode-gpui/src/
   code_insight/  diagnostics, navigation, hover, completion in the file editor
   run_ui/        header and gutter run buttons, dock run tabs, footer chip, settings
   debug_ui/      breakpoints in the gutter, the debug dock tab
@@ -59,7 +59,7 @@ basedpyright, ruff, debugpy and pytest installed) and pass trivially when it is 
 
 ## 3. Run
 
-Everything is in `monocode_core::code::run` (re-exported from its `mod.rs`); no UI, no
+Everything is in `socode_core::code::run` (re-exported from its `mod.rs`); no UI, no
 terminal. The dock executes the resolved `Spawn`; MCP tools use the same calls.
 
 **Configuration and storage.** `RunConfig { id, name, command, args, cwd, env }`, all
@@ -422,7 +422,7 @@ the rail status shows in the project rail's tree only.
 
 ### Editor extension points
 
-The three parts draw in the file editor through `crates/monocode-gpui/src/code_editor/`
+The three parts draw in the file editor through `crates/socode-gpui/src/code_editor/`
 and never edit `input/code.rs` or `file_editor.rs`. Everything is UI-thread GPUI code;
 a provider returns at once and hands back a `Task` for anything that waits. An editor
 nothing is installed on allocates none of this and looks as before (review, consoles,
@@ -480,7 +480,7 @@ unittest rules plus the `__main__` guard. `FileEditor::outline()` is the open fi
 
 ### Run in the interface
 
-`crates/monocode-gpui/src/run_ui/`, attached only through the extension points above.
+`crates/socode-gpui/src/run_ui/`, attached only through the extension points above.
 
 **Starting** (`start.rs`). `run_ui::start(config, context, checkout, cx)`, `debug(…)`,
 `start_for_agent(session, …)` and `rerun_last(cx)` all go through `begin(Request, cx)`,
@@ -686,7 +686,7 @@ is not drawn differently; the usages list is not updated when files change.
 
 ### Debug in the interface
 
-`crates/monocode-gpui/src/debug_ui/` draws the debugger of §5 and owns no debugger state
+`crates/socode-gpui/src/debug_ui/` draws the debugger of §5 and owns no debugger state
 of its own: it reads `services().dap()` and `services().breakpoints()`, the instances the
 agents' tools use, so either side sees what the other does.
 
@@ -774,7 +774,7 @@ must not wait. Without one, or for a path it does not know, `locate(path)` decid
 disk: the checkout is the nearest folder with `.git`, the project that checkout or, for a
 linked git worktree, the repository it was added to; the setup and runs are the defaults.
 
-`monocode-gpui/src/code_agent.rs` is the app's resolver. `install(&shell, cx)` (one line in
+`socode-gpui/src/code_agent.rs` is the app's resolver. `install(&shell, cx)` (one line in
 `main.rs`) keeps a copy of the workspace's project list, terminal setups and run
 configurations behind a lock, refreshed whenever the shell notifies and something in them
 changed, and answers from the copy: the innermost project folder holding the path, else
@@ -875,7 +875,7 @@ opened a second time by a tool rather than joined.
 
 ## 8. Verification
 
-**Run in the interface.** `cargo test … -p monocode-gpui run_ui -- --test-threads=1`: ten
+**Run in the interface.** `cargo test … -p socode-gpui run_ui -- --test-threads=1`: ten
 GPUI tests in `run_ui/tests.rs` on a real shell and a temporary project whose `.venv` holds
 a stand-in interpreter: a file task run with unsaved edits (saved first; tab, registry
 entry, output, exit code, last run, reuse of the tab on rerun); an unresolvable
@@ -900,7 +900,7 @@ mouse and key events; clicks go to where `debug_selector` says the element was d
 It never touches the user's data or the installed app, and ends every process it
 started (it lists them by the sample project's path, so it leaves other work alone).
 
-- The code exists only with the cargo feature `selftest` of `monocode-gpui` (off by
+- The code exists only with the cargo feature `selftest` of `socode-gpui` (off by
   default: the ordinary and release builds compile none of it and gain no dependency).
   The feature turns on GPUI's `test-support` for `Window::debug_bounds` (a SOCode
   addition to the vendored GPUI, listed in `NOTICE`) and `Window::render_to_image`.
@@ -920,14 +920,14 @@ started (it lists them by the sample project's path, so it leaves other work alo
   9 a breakpoint set by a gutter click, Debug from the header's menu, stop with the arrow,
   stack, locals, console evaluation, step over, continue to exit 0, the debuggee's output
   in its tab, decorations cleared; 10 a single test debugged from the marker's menu; 11
-  the agents' tools through `monocode-gpui code-mcp` with a session's environment
+  the agents' tools through `socode-gpui code-mcp` with a session's environment
   (diagnostics, definition, run with wait, debug to a breakpoint, variables, step,
   continue), the app showing the agent's stopped session and rail status, Take over by a
   click and the tool refusing; 12 shutdown: the app quitting by itself, ended by SIGTERM
   in the middle of a debug session, and by SIGKILL (nothing survived either way); 13 idle
   time one minute, closing the file panes stops both servers (about a minute); 14 a
   project whose environment has no debugpy shows the install command.
-- Run it: `cargo build --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui
+- Run it: `cargo build --manifest-path crates/socode-gpui/Cargo.toml -p socode-gpui
   --profile native-dev --features selftest`, then `python3 scripts/code-selftest/run.py`
   (all steps, about six minutes) or `--only insight,run,debug,idle,nodebugpy,agent,sigkill`.
   It needs `~/Dev/socode-ide-fixture/.venv` (basedpyright, ruff, debugpy, pytest) and `uv`.

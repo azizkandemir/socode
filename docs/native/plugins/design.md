@@ -93,8 +93,8 @@ existing rule in `CLAUDE.md`.
 | Plugin key | `<publisher>.<id>`, e.g. `local.dracula-theme`, `acme.launchpad` |
 | Install root | `<data>/Plugins/` |
 | Plugin data | `<data>/Plugin Data/<key>/` |
-| Host process | `monocode-gpui plugin-host` (subcommand, like `code-mcp`) |
-| CLI | `monocode-gpui plugin <command>` |
+| Host process | `socode-gpui plugin-host` (subcommand, like `code-mcp`) |
+| CLI | `socode-gpui plugin <command>` |
 | MCP server for agents | `socode_plugins` |
 | Environment variables | `SOCODE_PLUGIN_*` |
 | Keychain service for plugin secrets | `dev.socode.desktop.plugins` (`dev.usemono.gpui.plugins` before 2026-12-06; moved at startup) |
@@ -117,7 +117,7 @@ is `native`. Dracula is `data`. Excalidraw is `web`.
 
 ```
 SOCode app process (Rust only)
- ├─ PluginService (monocode-core): discovery, consent, registries, routing
+ ├─ PluginService (socode-core): discovery, consent, registries, routing
  ├─ GPUI: draws plugin trees, owns streams, tables, terminals, diffs
  ├─ CEF renderer per open web editor  (only while the tab is open)
  ├─ plugin-host process (one, lazy)   ← script plugins
@@ -223,7 +223,7 @@ table; a point missing from it does not compile.
 | `themes` | data | app palette (`settings/palettes.rs`), editor syntax (`editor-palettes.json`), terminal colors | P0 |
 | `keybindings` | data | `settings/keymap.rs`, scoped to a context | P0 |
 | `commands` with `action` (alias of a built-in) | data | command palette | P0 |
-| `skills` | data | `monocode_core::skills` discovery | P0 |
+| `skills` | data | `socode_core::skills` discovery | P0 |
 | `mcpServers` | native | provider launch (`mcp_server()` / `configure_codex()`) | P0 |
 | `newFiles` | data | the + menu and palette | P1 |
 | `customEditors` | web | file pane, view toggle beside Source | P1 |
@@ -361,7 +361,7 @@ See [packaging.md](packaging.md).
 
 ## 12. Authoring
 
-- CLI: `monocode-gpui plugin create | validate | inspect | dev load | dev
+- CLI: `socode-gpui plugin create | validate | inspect | dev load | dev
   watch | dev reload | logs | test | check | shot | install | enable |
   disable | uninstall`.
 - MCP (`socode_plugins`): the same authoring actions for agents, plus the
@@ -477,9 +477,9 @@ P0, done:
       scopes, contribution policy table, content hash, consent fingerprint
       and access growth, lockfile, local install with rollback, discovery,
       theme files and the VS Code / Orca theme importer.
-- [x] `monocode_core::plugins`: stored state (`plugins.*` settings),
+- [x] `socode_core::plugins`: stored state (`plugins.*` settings),
       discovery joined with consent, theme loading, install and uninstall.
-- [x] `monocode-gpui plugin …` CLI: `validate`, `list`, `install`,
+- [x] `socode-gpui plugin …` CLI: `validate`, `list`, `install`,
       `enable`, `disable`, `uninstall`, `dev add|remove`, `import-theme`.
 - [x] Plugin themes in Appearance and the project theme picker: app palette,
       editor syntax and terminal ANSI colors, dark and light.
@@ -504,7 +504,7 @@ P0, done:
 P1, done:
 
 - [x] `socode-plugin://` scheme in every CEF process with its own handler
-      slot (`monocode_cef::extensions::set_plugin_handler`).
+      slot (`socode_cef::extensions::set_plugin_handler`).
 - [x] Sealed pages (`BrowserView::seal_to`): every request outside the
       plugin's origin, `data:` and `blob:` is cancelled; downloads refused.
 - [x] `crate::plugin_editors`: serves active plugins' files, puts the
@@ -542,11 +542,11 @@ P2, done:
 
 - [x] `socode_plugins::protocol` (envelope, closed error set) and
       `host_api` (method table, gate: method, tier, capability).
-- [x] `monocode_core::plugin_worker`: native workers (program per target, or
+- [x] `socode_core::plugin_worker`: native workers (program per target, or
       a single file with `runtime`), env allowlist plus what the manifest
       asks, `init`/`ready` with handlers checked against the manifest,
       requests both ways with timeouts and cancel, a 200-line log.
-- [x] `monocode_core::plugin_host`: the gate for every call, then storage
+- [x] `socode_core::plugin_host`: the gate for every call, then storage
       (per plugin JSON in its data folder), settings, and what the app shows
       (notifications as notices, clipboard, workspace context, status
       items).
@@ -559,7 +559,7 @@ P2, done:
       program runs, why it did not start, and its last log line.
 - [x] `examples/plugins/hello-native` (Python, no SDK), run end to end in a
       core test.
-- [x] `script` tier: `monocode-gpui plugin-host` (`monocode_core::
+- [x] `script` tier: `socode-gpui plugin-host` (`socode_core::
       plugin_script`), started with the first script plugin and closed after
       the last; one thread and QuickJS runtime per plugin with its heap
       limit, a 1 MiB stack and a 250 ms CPU slice (three overruns in a minute,
@@ -588,18 +588,18 @@ P2, done:
       `agent.statusChanged` (session marks).
 - [x] Host API: `fs.*` (except `fs.watch`), `net.fetch`, `process.run`
       and `secrets.*`, with scopes checked in
-      `monocode_core::plugin_host::scope` (paths after resolving symlinks,
+      `socode_core::plugin_host::scope` (paths after resolving symlinks,
       hosts with ports, listed programs only). Uninstalling a plugin deletes
       its secrets.
 - [x] The rest of host API 1, served on the main thread
-      (`plugin_host::App::call` → `monocode-gpui` `plugin_api/`):
+      (`plugin_host::App::call` → `socode-gpui` `plugin_api/`):
       `project.list`, `workspace.openFile`/`reveal`/`openUrl`,
       `terminal.*` (own terminals unless `terminal:read`/`send`), `run.*`
       (streams are P3), `code.*` (joins running language servers),
       `editor.*` (edits with version checks, decorations), `agents.*`
       (no conversation contents). `storage.*` honor `scope: "project"`
       and `prefix`.
-- [x] Authoring against the running app (`monocode_core::plugin_dev`, a
+- [x] Authoring against the running app (`socode_core::plugin_dev`, a
       loopback door announced in `plugin-dev.json`): `plugin dev watch`
       (NDJSON `loaded`, `reloaded`, `invalid`, `approval`, `status`, `log`,
       `unloaded`), `plugin logs [--follow]`, `plugin restart`,
@@ -607,7 +607,7 @@ P2, done:
       app re-reads plugin settings from disk on each reload (its shared
       store kept them in memory, so CLI approvals never reached it).
       A save in a development folder restarts the worker (content hash).
-- [x] `socode_plugins` MCP server (`monocode-gpui plugins-mcp`, given to
+- [x] `socode_plugins` MCP server (`socode-gpui plugins-mcp`, given to
       Claude and Codex sessions): list, create, validate, inspect, dev
       load/reload/unload, logs, status, emit, install, enable (never
       approves), disable. CLI `plugin create --template
@@ -662,7 +662,7 @@ P3, done:
       parser with every limit and degrade rule of ui.md §11, patches, the
       view model (revisions, acks, resync, `$edit`), table and tree sources
       and log rings.
-- [x] `monocode-gpui` `plugin_views`: views opened, shown, hidden and closed
+- [x] `socode-gpui` `plugin_views`: views opened, shown, hidden and closed
       with `view.*`, renders acked, views reopened when a worker restarts;
       every catalog component drawn with SOCode's controls (layout,
       content, forms, `List`/`Table`/`Tree` on `uniform_list`, `LogView`,

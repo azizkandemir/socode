@@ -1,7 +1,7 @@
 // The runtime part of `@socode/plugin`: each catalog component's name as a
 // constant (so `<Button />` in JSX is the "Button" component) and the element
 // factory. Elements are made by the plugin host's runtime
-// (crates/monocode-core/src/plugin_script/prelude.js), which puts its JSX
+// (crates/socode-core/src/plugin_script/prelude.js), which puts its JSX
 // functions on `globalThis.__socode_jsx` before the plugin's bundle runs.
 
 const runtime = () => {

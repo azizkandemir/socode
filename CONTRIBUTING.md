@@ -39,13 +39,13 @@ Run `scripts/signing-cert.sh` once so macOS keeps what you allowed the app
 
 ## Where things live
 
-- `crates/monocode-gpui/`: the app (windows, views, everything drawn)
-- `crates/monocode-core/`: services without UI (providers, storage, Git)
-- `crates/monocode-cef/`: Chromium; `crates/socode-browser/` and
+- `crates/socode-gpui/`: the app (windows, views, everything drawn)
+- `crates/socode-core/`: services without UI (providers, storage, Git)
+- `crates/socode-cef/`: Chromium; `crates/socode-browser/` and
   `crates/socode-ai/`: the browser's logic
 - `scripts/native-editor/` and `scripts/native-settings/`: TypeScript the app
   embeds; after changing it run `npm run build` in `scripts/native-editor` and
-  commit the bundles under `crates/monocode-gpui/assets/`
+  commit the bundles under `crates/socode-gpui/assets/`
 
 The [native guide](docs/native/README.md) explains the rest. Some internal
 names (crates, binaries, `MONOCODE_*` variables) keep the name of the project
@@ -57,7 +57,7 @@ SOCode was forked from on purpose; please do not rename them.
   identifiers, comments, user-facing strings, docs, commit messages and test
   data.
 - **Format your code** with
-  `cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all`; CI
+  `cargo fmt --manifest-path crates/socode-gpui/Cargo.toml --all`; CI
   checks that the whole workspace is formatted.
 - **Icon-only buttons have a tooltip** naming their action.
 - **Run the checks** in [building](docs/building.md#checks) before you push.

@@ -2,7 +2,7 @@
 
 Run, code insight and debug checked in the real window of the development
 build. The app drives itself through its own event path (real mouse and key
-events), the agents' tools are used through `monocode-gpui code-mcp`, and the
+events), the agents' tools are used through `socode-gpui code-mcp`, and the
 window is saved as PNGs (drawn again off screen: no screen recording
 permission needed).
 
@@ -12,7 +12,7 @@ the pictures in `shots/` and the reports. It never touches your data or the
 installed SOCode, and it ends every process it started (matched by the sample
 project's path; other processes are left alone).
 
-    cargo build --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui \
+    cargo build --manifest-path crates/socode-gpui/Cargo.toml -p socode-gpui \
         --profile native-dev --features selftest
     python3 scripts/code-selftest/run.py                 # everything, ~6 minutes
     python3 scripts/code-selftest/run.py --only run,debug

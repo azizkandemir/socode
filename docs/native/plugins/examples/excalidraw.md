@@ -15,7 +15,7 @@ ways to run it in SOCode.
 ## 1. As an Orca plugin (compatibility)
 
 ```sh
-monocode-gpui plugin install https://github.com/stablyai/orca-plugins/tree/main/plugins/excalidraw
+socode-gpui plugin install https://github.com/stablyai/orca-plugins/tree/main/plugins/excalidraw
 ```
 
 The installer resolves the tree URL to the repository, the ref and the path

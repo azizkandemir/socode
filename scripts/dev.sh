@@ -6,10 +6,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-manifest=crates/monocode-gpui/Cargo.toml
+manifest=crates/socode-gpui/Cargo.toml
 profile=native-dev
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
-target="${CARGO_TARGET_DIR:-crates/monocode-gpui/target}"
+target="${CARGO_TARGET_DIR:-crates/socode-gpui/target}"
 mac=0
 if [ "$(uname -s)" = Darwin ]; then
   mac=1
@@ -33,13 +33,13 @@ build() {
   say 'Building… (the current app stays open)'
   if [ "$mac" = 1 ]; then
     cargo build --manifest-path "$manifest" --locked --profile "$profile" \
-      -p monocode-gpui -p monocode-cef -p monocode-core \
-      --bin monocode-gpui --bin monocode-cef-helper --bin monocode-pty-exec || return 1
+      -p socode-gpui -p socode-cef -p socode-core \
+      --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec || return 1
     bash scripts/bundle-macos.sh "$profile" "$target" "" "$data_mode" || return 1
-    executable="$target/$profile/$SOCODE_APP_NAME.app/Contents/MacOS/monocode-gpui"
+    executable="$target/$profile/$SOCODE_APP_NAME.app/Contents/MacOS/socode-gpui"
   else
-    cargo build --manifest-path "$manifest" --locked --profile "$profile" -p monocode-gpui || return 1
-    executable="$target/$profile/monocode-gpui"
+    cargo build --manifest-path "$manifest" --locked --profile "$profile" -p socode-gpui || return 1
+    executable="$target/$profile/socode-gpui"
   fi
 }
 

@@ -30,7 +30,7 @@ jobs:
     environment: release
     env:
       TAG: ${{ github.ref_name }}
-      MANIFEST: crates/monocode-gpui/Cargo.toml
+      MANIFEST: crates/socode-gpui/Cargo.toml
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +67,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           notes="whats-new/$VERSION.md"
-          tool=(cargo run --quiet --manifest-path "$MANIFEST" --locked --release -p monocode-core --bin socode-whats-new --)
+          tool=(cargo run --quiet --manifest-path "$MANIFEST" --locked --release -p socode-core --bin socode-whats-new --)
           check="$("${tool[@]}" check "$notes")"
           echo "$check"
           mkdir -p "$RUNNER_TEMP/notes"
@@ -143,7 +143,7 @@ jobs:
           codesign -dvv "$app" 2>&1 | grep -F 'Authority=SOCode Release Signing'
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx "$VERSION"
           /usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist" \
-            | grep -Fx "$(cat crates/monocode-gpui/macos/sparkle-public-key)"
+            | grep -Fx "$(cat crates/socode-gpui/macos/sparkle-public-key)"
           hdiutil detach "$mount" > /dev/null
 
       - name: Write the release notes

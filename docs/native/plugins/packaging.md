@@ -161,7 +161,7 @@ toward plugins with "Plugins were changed by a newer SOCode".
 ## 5. Settings keys
 
 Per-user state lives in the app database settings (`Database::setting` /
-`save_setting` in `crates/monocode-core/src/store.rs`), not on disk next to
+`save_setting` in `crates/socode-core/src/store.rs`), not on disk next to
 the plugins:
 
 | Key | Value |
@@ -184,13 +184,13 @@ A plugin's state is `disabled` if its key is in `plugins.disabled`, else
 
 ### Local folder (install)
 
-`monocode-gpui plugin install <dir>` or Settings → Plugins → Add → From a
+`socode-gpui plugin install <dir>` or Settings → Plugins → Add → From a
 folder. The folder is copied through the pipeline; later edits to the folder
 do nothing until it is installed again. Publisher `local`.
 
 ### Development folder
 
-`monocode-gpui plugin dev load <dir>` or Settings → Plugins → Development
+`socode-gpui plugin dev load <dir>` or Settings → Plugins → Development
 folders. Nothing is copied; the plugin runs from the folder, a file watcher
 (`fs_watch`) reloads it on save, and a development plugin overrides an
 installed one with the same key while loaded. Consent is asked once per
@@ -200,7 +200,7 @@ tier does. Development folders are shown with a "Development" badge.
 
 ### Git
 
-`monocode-gpui plugin install <url|owner/repo>[@ref]` or Add → From a Git URL.
+`socode-gpui plugin install <url|owner/repo>[@ref]` or Add → From a Git URL.
 
 - Accepted: `https://…` and `ssh://…` / `git@host:owner/repo`. Refused:
   `file:`, `git:`, `http:`, `ext::`, URLs with credentials, hosts starting
@@ -331,7 +331,7 @@ root, read at a pinned commit:
   differ from the release entry.
 - One bad entry is skipped, not the whole catalog. A newer `catalogVersion` is
   refused with "Update SOCode to read this catalog".
-- `monocode-gpui plugin release-entry <dir>` prints the entry for the current
+- `socode-gpui plugin release-entry <dir>` prints the entry for the current
   commit.
 
 **Kill list.** A signed JSON list of keys and content hashes, fetched every

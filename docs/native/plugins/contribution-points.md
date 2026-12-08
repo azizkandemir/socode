@@ -126,7 +126,7 @@ without being rewritten, so re-enabling restores it.
 |---|---|
 | `themeVersion` | `1` |
 | `variants` | `dark`, `light` or both. A theme with one variant is offered only in that appearance; the app follows the system setting with the other variant from `default`. |
-| `app` | all five required: `surface`, `panel`, `solid`, `content`, `accent`, the fields of `settings::palettes::Palette` (`crates/monocode-gpui/src/settings/palettes.rs`) |
+| `app` | all five required: `surface`, `panel`, `solid`, `content`, `accent`, the fields of `settings::palettes::Palette` (`crates/socode-gpui/src/settings/palettes.rs`) |
 | `syntax` | optional; when present, all eleven keys of `SYNTAX_KEYS` in `theme.rs` (`keyword`, `callable`, `string`, `type`, `tag`, `number`, `comment`, `property`, `meta`, `invalid`, `heading`). Missing → the `default` palette's syntax for that variant. |
 | `terminal` | optional; `foreground`, `background`, `cursor`, `selection` and `ansi` (exactly 16: black, red, green, yellow, blue, magenta, cyan, white, then the bright eight). Missing → derived from `app`. |
 | colors | `#rrggbb` or `#rrggbbaa` |
@@ -140,7 +140,7 @@ synchronous; a registry change re-renders the window once.
 
 ### Importer: VS Code and Orca themes
 
-`monocode-gpui plugin import-theme <file>` writes a SOCode theme file from a
+`socode-gpui plugin import-theme <file>` writes a SOCode theme file from a
 VS Code color theme or an Orca theme (`tokens` + `tokenColors`). The importer
 is a tool, not a runtime path: the host only ever loads SOCode theme files.
 
@@ -238,7 +238,7 @@ is shown as a toast.
 1 MiB per skill folder.
 
 Agents find skills themselves, so SOCode hands them over at launch:
-whenever plugins change, `monocode_core::plugins::publish_agent_contributions`
+whenever plugins change, `socode_core::plugins::publish_agent_contributions`
 writes one generated Claude Code plugin per SOCode plugin under
 `<data>/Plugin Data/.agents/claude/socode-<key>/` (a `.claude-plugin/plugin.json`
 and a `skills/` folder linking to the plugin's skill folders), and Claude
@@ -271,7 +271,7 @@ needs `execution: "native"`. A plugin that only ships MCP servers has no
 `main` and no `pluginApi`.
 
 The server is added to agent sessions by `run_operation` in
-`crates/monocode-core/src/provider.rs`, beside the built-in bridges: into
+`crates/socode-core/src/provider.rs`, beside the built-in bridges: into
 `--mcp-config` for Claude (the shape `mcp_server()` produces), through
 `-c mcp_servers.<name>.…` for Codex (`plugins::configure_codex()`). ACP
 providers do not get them yet. The server name agents see is
@@ -338,7 +338,7 @@ event is delivered only with the capability of its domain
 ```
 
 A row in the footer's one "Plugins" chip, shared by every plugin
-(`code_shell::chips`, `crates/monocode-gpui/src/code_shell/chips.rs`): the
+(`code_shell::chips`, `crates/socode-gpui/src/code_shell/chips.rs`): the
 chip shows "Plugins" (with a count when several items are shown) in the
 most urgent item's tone, and its list shows each item's text with its
 plugin's name. The manifest gives the initial state; the worker updates
@@ -438,7 +438,7 @@ the layout refers to them by id. A missing plugin shows a placeholder tab
 Description and schema come from the manifest, so they are part of what the
 user approved. Agents see the tools through one MCP bridge,
 `socode_plugins`, built like the other bridges
-(`crates/monocode-core/src/*_bridge.rs`), with names `<plugin id>__<name>`.
+(`crates/socode-core/src/*_bridge.rs`), with names `<plugin id>__<name>`.
 Calls arrive at the plugin's worker as `tool.call`. Tools are enabled per
 plugin (`plugins.tools.<key>`). Needs `agent:tools`.
 
@@ -475,7 +475,7 @@ Deadlines are in [design.md](design.md) §4. `onError` is `pass` (default) or
 ```
 
 Adds a `ServerSpec` to the registry in
-`crates/monocode-core/src/code/lsp/registry.rs`. The command is looked up as
+`crates/socode-core/src/code/lsp/registry.rs`. The command is looked up as
 other servers are (setting, venv, `PATH`); nothing is downloaded. A language
 server is a program with the user's access, so this point needs
 `execution: "native"`; a plugin with only language servers has no `main`.

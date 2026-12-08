@@ -5,7 +5,7 @@ written by the maintainer for each release. The same file
 feeds three places:
 
 - **The app.** The build embeds every version's file (all `*.md` here
-  except this README; `crates/monocode-core/build.rs`). On the first launch
+  except this README; `crates/socode-core/build.rs`). On the first launch
   after an update it opens its "What's New" tab once: "What's new in X" with
   the date, the highlights and the body on top, then the older versions'
   notes, newest first. Help > What's New opens it again. A fresh install
@@ -45,6 +45,6 @@ The longer text: anything Markdown can say, read offline in the app.
 Check a file before tagging:
 
 ```sh
-cargo run --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core \
+cargo run --manifest-path crates/socode-gpui/Cargo.toml -p socode-core \
   --bin socode-whats-new -- check whats-new/0.2.0.md
 ```

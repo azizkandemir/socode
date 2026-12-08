@@ -46,7 +46,7 @@ You need a stable Rust toolchain, and Xcode on macOS. Nothing else.
 
 ```sh
 scripts/dev.sh     # run from this checkout with a separate development database
-scripts/build.sh   # build the optimized app (crates/monocode-gpui/target/release/SOCode.app)
+scripts/build.sh   # build the optimized app (crates/socode-gpui/target/release/SOCode.app)
 ```
 
 In the development terminal, type `r` then Enter to rebuild and restart.

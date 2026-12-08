@@ -12,7 +12,7 @@ generated from them.
 
 Messages travel over the worker's stdin (host → worker) and stdout
 (worker → host), framed like LSP and DAP, with the same code as
-`monocode_core::code::wire`:
+`socode_core::code::wire`:
 
 ```
 Content-Length: 73\r\n

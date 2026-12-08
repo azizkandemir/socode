@@ -56,7 +56,7 @@ pub const METHODS: &[Method] = &[
     method("secrets.get", Some(Kind::Secrets), false),
     method("secrets.set", Some(Kind::Secrets), true),
     method("secrets.delete", Some(Kind::Secrets), true),
-    // Served by the app's UI side (`monocode-gpui` `plugin_api`).
+    // Served by the app's UI side (`socode-gpui` `plugin_api`).
     method("project.list", Some(Kind::WorkspaceRead), false),
     method("workspace.openFile", Some(Kind::WorkspaceWrite), true),
     method("workspace.reveal", Some(Kind::WorkspaceWrite), true),

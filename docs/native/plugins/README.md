@@ -56,8 +56,8 @@ every place a plugin can sit in a hot path has a hard deadline.
 ### Trying P0
 
 ```sh
-monocode-gpui plugin validate examples/plugins/dracula-theme
-monocode-gpui plugin install examples/plugins/dracula-theme
+socode-gpui plugin validate examples/plugins/dracula-theme
+socode-gpui plugin install examples/plugins/dracula-theme
 ```
 
 Then Settings → Plugins lists it (press Reload if the app was running), and

@@ -29,7 +29,7 @@ def setting(name, default):
 
 APP = setting(
     "SELFTEST_APP",
-    os.path.join(REPO, "crates/monocode-gpui/target/native-dev/monocode-gpui"),
+    os.path.join(REPO, "crates/socode-gpui/target/native-dev/socode-gpui"),
 )
 VENV = setting("SELFTEST_VENV", os.path.expanduser("~/Dev/socode-ide-fixture/.venv"))
 ROOT = "/private/tmp/code-selftest"

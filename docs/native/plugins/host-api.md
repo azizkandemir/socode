@@ -137,7 +137,7 @@ comes with streams (P3).
 | Method | Capability | Mut | Params → Result |
 |---|---|---|---|
 | `net.fetch` | `net` (host) | ✓ | `{ url, method?, headers?, body?, timeoutMs? }` → `{ status, headers, body }` (body up to 8 MiB; `https` only, redirects re-checked against the scope) |
-| `process.run` | `process:run` (program) | ✓ | `{ program, args, cwd?, env?, stdin?, timeoutMs? }` → `{ code, stdout, stderr }` (output capped at 8 MiB; started with `monocode_core::process`, `posix_spawn`, own process group) |
+| `process.run` | `process:run` (program) | ✓ | `{ program, args, cwd?, env?, stdin?, timeoutMs? }` → `{ code, stdout, stderr }` (output capped at 8 MiB; started with `socode_core::process`, `posix_spawn`, own process group) |
 | `process.spawn` | `process:run` (program) | ✓ | same params → `{ process, stream }`; output arrives as a `bytes` stream, `process.kill { process }` stops it (P3, with streams) |
 
 `net.fetch` answers `encoding: "utf8"` with the body as text, or `"base64"`
@@ -247,7 +247,7 @@ API 1.
   value, 10 MiB and 4 096 keys per plugin. Plugins that need more use their
   data folder (`native`) or `fs` on `${pluginData}` (`script`).
 - **Secrets** are keychain items in the service `dev.socode.desktop.plugins`,
-  account `<key>/<name>`, through `monocode_core::credentials`. 16 KiB per
+  account `<key>/<name>`, through `socode_core::credentials`. 16 KiB per
   value, 64 per plugin. Uninstalling a plugin deletes them.
 - **Settings** are the values of `contributes.settings`, edited by the user on
   the plugin's settings page (or the project's, for `scope: "project"`). The

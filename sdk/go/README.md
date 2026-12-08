@@ -163,7 +163,7 @@ shows the plugin as not available on that computer.
 }
 ```
 
-Load it while you work on it with `monocode-gpui plugin dev watch <dir>`
+Load it while you work on it with `socode-gpui plugin dev watch <dir>`
 ([authoring.md](../../docs/native/plugins/authoring.md) section 4).
 
 ## Test

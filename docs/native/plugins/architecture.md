@@ -10,13 +10,13 @@ agree with it.
 | Component | Where | Does |
 |---|---|---|
 | `socode-plugins` | `crates/socode-plugins` (lib `socode_plugins`) | Pure logic with no GPUI, CEF or SQLite: manifest types and strict parsing, the contribution table, tier rules, content hashing, consent fingerprint and access growth, lockfile, install staging, protocol types (envelope, error codes, framing), the host API spec table. Unit-tested on its own. |
-| `PluginService` | `monocode-core` (`plugins` module) | UI-free service and single owner of plugin state: discovery, consent state, the reconciled set of approved contributions, worker supervision, routing of protocol messages, the host API gate and handlers, audit log. |
-| GPUI side | `monocode-gpui` (`plugins` module, plus thin hooks) | Settings → Plugins, consent and review screens, the declarative tree renderer, streams drawn as `LogView`/`Terminal`, applying `data` contributions (palettes, keymap), registering into `code_shell` registries. |
-| `plugin-host` | `monocode-gpui plugin-host` subcommand, dispatched in `main.rs` like `code-mcp` | One process that runs every `script` plugin: one thread and one `rquickjs` runtime per plugin, speaking the protocol to `PluginService` over stdio. |
-| Native runner | `PluginService`, using `monocode_core::process` | Starts a `native` plugin's executable with `posix_spawn` (never `fork`, the process hosts Chromium), environment allowlist, stdio protocol. |
-| Web tier | `monocode-cef` + GPUI file pane | One CEF page per open custom editor on `socode-plugin://<key>/`, own request context per plugin, network blocked, document bridge. |
-| CLI | `monocode-gpui plugin <command>` | Authoring and management commands; talks to a running app over the same loopback pattern as the MCP bridges, or works offline for `validate`, `inspect`, `create`. |
-| `socode_plugins` MCP bridge | `monocode-core` | Authoring tools for agents and the tools plugins contribute (`agentTools`). Same loopback-plus-token pattern as `socode_code`. |
+| `PluginService` | `socode-core` (`plugins` module) | UI-free service and single owner of plugin state: discovery, consent state, the reconciled set of approved contributions, worker supervision, routing of protocol messages, the host API gate and handlers, audit log. |
+| GPUI side | `socode-gpui` (`plugins` module, plus thin hooks) | Settings → Plugins, consent and review screens, the declarative tree renderer, streams drawn as `LogView`/`Terminal`, applying `data` contributions (palettes, keymap), registering into `code_shell` registries. |
+| `plugin-host` | `socode-gpui plugin-host` subcommand, dispatched in `main.rs` like `code-mcp` | One process that runs every `script` plugin: one thread and one `rquickjs` runtime per plugin, speaking the protocol to `PluginService` over stdio. |
+| Native runner | `PluginService`, using `socode_core::process` | Starts a `native` plugin's executable with `posix_spawn` (never `fork`, the process hosts Chromium), environment allowlist, stdio protocol. |
+| Web tier | `socode-cef` + GPUI file pane | One CEF page per open custom editor on `socode-plugin://<key>/`, own request context per plugin, network blocked, document bridge. |
+| CLI | `socode-gpui plugin <command>` | Authoring and management commands; talks to a running app over the same loopback pattern as the MCP bridges, or works offline for `validate`, `inspect`, `create`. |
+| `socode_plugins` MCP bridge | `socode-core` | Authoring tools for agents and the tools plugins contribute (`agentTools`). Same loopback-plus-token pattern as `socode_code`. |
 
 The split follows the existing rule in [code.md](../code.md): new code lives in
 its own modules; `shell.rs`, `file_editor.rs` and `settings` get thin hooks.
@@ -27,7 +27,7 @@ its own modules; `shell.rs`, `file_editor.rs` and `settings` get thin hooks.
 SOCode app process ─────────────────────────────────────────────────────────
  │  Rust only. No plugin code runs here.
  │
- │  PluginService (monocode-core, background threads)
+ │  PluginService (socode-core, background threads)
  │    discovery · consent · registries · gate · routing · supervision
  │        │  async_channel
  │        ▼
@@ -194,7 +194,7 @@ the GPUI side reconciles each registry against it:
 | worker processes | `code_shell::processes::register_with_stop` |
 | `themes` | the palette table read by `settings/palettes.rs` and `theme.rs`, and the syntax palette next to `editor-palettes.json` |
 | `keybindings` | the keymap rebuilt by `settings/keymap.rs` |
-| `skills`, `mcpServers` | `monocode_core::skills` discovery and the provider launch configuration |
+| `skills`, `mcpServers` | `socode_core::skills` discovery and the provider launch configuration |
 | `modes` | the mode list; pinned slots are stored by plugin key |
 
 Each registry keys its entries by `plugin:<key>/<id>`. Reconciling removes

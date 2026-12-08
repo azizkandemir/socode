@@ -1,7 +1,7 @@
 # SOCode
 
-SOCode is a native Rust + GPUI app (`crates/monocode-gpui/`, shared services in
-`crates/monocode-core/`, Chromium in `crates/monocode-cef/`, browser logic in
+SOCode is a native Rust + GPUI app (`crates/socode-gpui/`, shared services in
+`crates/socode-core/`, Chromium in `crates/socode-cef/`, browser logic in
 `crates/socode-browser/` and `crates/socode-ai/`). It began as a fork of
 MonoCode and goes its own way now: there is no web frontend. Releases are
 built with `scripts/release-macos.sh` and the app updates itself with Sparkle
@@ -16,7 +16,7 @@ What people see is "SOCode". The bundle identifier is `dev.socode.desktop`
 Development". They replaced `dev.usemono.gpui`, `dev.usemono.gpui.*`,
 `com.monocode.db`, "com.monocode.desktop" and "Monocode Development" on
 2026-12-06; the app moves the old directories and keychain items once at
-startup (`crates/monocode-core/src/app_dirs.rs`). Release builds keep all
+startup (`crates/socode-core/src/app_dirs.rs`). Release builds keep all
 their files in "SOCode" and development builds in "SOCode Development"; the
 first release run copies the files older release builds kept in the
 development directory.
@@ -32,15 +32,18 @@ bundle's data mode became `SOCodeDataMode` = `installed-data` (was
 into it). In projects, settings go to `.socode/`
 and worktree setup to `socode.yaml`; the old `.monocode/` and
 `monocode.yaml` are still read and never moved
-(`crates/monocode-core/src/project_files.rs`).
+(`crates/socode-core/src/project_files.rs`).
 
 Environment variables are `SOCODE_*` (were `MONOCODE_*`; `main` turns an
 old name into the new one before anything reads it, `app_env.rs`). Read only
 `SOCODE_*` names in code; set the old name as well only for what other
 programs read (setup scripts, plugins).
 
-Crate and binary names (`monocode-gpui`) keep the earlier name on purpose. Do
-not rename those, or any of the names above, without a migration.
+The crates, binaries and their folders became `socode-gpui`, `socode-core`,
+`socode-cef`, `socode-cef-helper` and `socode-pty-exec` (were `monocode-*`)
+on 2026-12-08; the app's commands in older conversations still read as app
+calls under the old executable name. Do not rename any of the names above
+without a migration.
 
 ## Language
 
@@ -59,22 +62,22 @@ always reply in chat in the language the user writes in.
 `scripts/build.sh` builds the app and, on macOS, `SOCode.app`;
 `scripts/dev.sh` runs it with a separate development database. Both need only
 Rust. The workspace is formatted and CI checks it: run `cargo fmt
---manifest-path crates/monocode-gpui/Cargo.toml --all` before committing.
+--manifest-path crates/socode-gpui/Cargo.toml --all` before committing.
 
 ## Database
 
 Every change to the database schema raises `SCHEMA_REVISION`
-(`crates/monocode-core/src/store/backup.rs`), so the next release backs the
+(`crates/socode-core/src/store/backup.rs`), so the next release backs the
 database up before migrating it.
 
 ## Embedded TypeScript
 
 The editor runs TypeScript from `scripts/native-editor/src/` as an embedded
 bundle for languages without a Tree-sitter grammar in
-`crates/monocode-gpui/src/editor_syntax.rs`, and the settings arcade comes from
+`crates/socode-gpui/src/editor_syntax.rs`, and the settings arcade comes from
 `scripts/native-settings/src/`. After changing either, run `npm run build` in
 `scripts/native-editor` and commit the bundles under
-`crates/monocode-gpui/assets/`, or the app will not see the change.
+`crates/socode-gpui/assets/`, or the app will not see the change.
 
 ## UI rules
 

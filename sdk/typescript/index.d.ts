@@ -3,7 +3,7 @@
 // A script plugin is one ES module that SOCode runs in QuickJS inside its
 // plugin host. Its `activate` export receives the `socode` object described
 // here; the runtime that builds it is
-// crates/monocode-core/src/plugin_script/prelude.js. Methods and their
+// crates/socode-core/src/plugin_script/prelude.js. Methods and their
 // params come from `socode_plugins::host_api::METHODS` and
 // docs/native/plugins/host-api.md; events from host-api.md §4; error codes
 // from protocol.md §3.

@@ -33,7 +33,7 @@ protected by a password you choose (at least 12 characters; or set
 ## Each release
 
 1. Set the version in `[workspace.package]` of
-   `crates/monocode-gpui/Cargo.toml` (it becomes `CFBundleShortVersionString`
+   `crates/socode-gpui/Cargo.toml` (it becomes `CFBundleShortVersionString`
    and `CFBundleVersion`).
 2. Run:
 
@@ -108,7 +108,7 @@ SOCode into Applications to install". The volume is named
   installed on first use into `target/dmgbuild-venv` (needs `python3`).
   dmgbuild writes the window's `.DS_Store` directly, without scripting
   Finder, so it also works in CI.
-- `crates/monocode-gpui/macos/dmg/settings.py` holds the layout: window
+- `crates/socode-gpui/macos/dmg/settings.py` holds the layout: window
   size, icon centres (SOCode at 165,176, Applications at 495,176), icon and
   text size, format and volume icon.
 - The picture is `background.html` with `aurora.webp` in the same folder.
@@ -176,7 +176,7 @@ Nothing is deleted from your disk.
    ```
 
 3. Build with `scripts/build.sh` and replace the old `/Applications/SOCode.app`
-   with `crates/monocode-gpui/target/release/SOCode.app`.
+   with `crates/socode-gpui/target/release/SOCode.app`.
 4. Open it. macOS asks once again for Keychain access to each old item
    (choose "Always Allow"), and for Bluetooth, camera and microphone when they
    are first used.
@@ -196,7 +196,7 @@ Each release has `whats-new/<version>.md` (format in
 [whats-new/README.md](../../whats-new/README.md)): front matter with a title,
 a date, up to three highlights and an optional `critical: true`, then the
 long text. The build embeds every file in `whats-new/` named after a
-version (README.md is skipped; `crates/monocode-core/build.rs`), and the app
+version (README.md is skipped; `crates/socode-core/build.rs`), and the app
 shows them in its "What's New" tab: a read-only page rendered with the
 editor's Markdown preview, with "What's new in X" for the running version
 on top (its date, highlights and body), then each older version under its
@@ -214,8 +214,8 @@ socode-whats-new appcast whats-new/0.2.0.md     # <ul><li>…</li></ul>
 socode-whats-new body whats-new/0.2.0.md        # the Markdown body
 ```
 
-(`cargo run -p monocode-core --bin socode-whats-new -- …` from
-`crates/monocode-gpui`.)
+(`cargo run -p socode-core --bin socode-whats-new -- …` from
+`crates/socode-gpui`.)
 
 In the appcast, each item's `<description>` holds the highlights as an HTML
 list in CDATA, which the update card shows; the release notes link is the
@@ -242,7 +242,7 @@ settings sidecar) with `VACUUM INTO` into `<data>/backups/`, named
 `socode-<version that last opened it>-<YYYYmmdd-HHMMSS>.db` (`monocode-…`
 before 2026-12-08), and keeps the
 newest three. It knows a migration is pending from the schema
-revision the database records (`crates/monocode-core/src/store/backup.rs`):
+revision the database records (`crates/socode-core/src/store/backup.rs`):
 **a change that adds a migration must raise `SCHEMA_REVISION`**. A failed
 backup is logged and the app opens the database anyway. To restore, quit
 SOCode and copy both files of one backup over `socode.db` and
@@ -253,7 +253,7 @@ files first).
 
 The app updates itself with [Sparkle 2](https://sparkle-project.org). Sparkle checks the feed, downloads, verifies and
 installs; what the user sees is SOCode's own card in the notification stack
-on the right (`crates/monocode-gpui/src/app_update/`):
+on the right (`crates/socode-gpui/src/app_update/`):
 
 1. "SOCode X is out", up to three highlights, a "Release notes" link and
    Download / Later. A critical update has no Later.
@@ -285,7 +285,7 @@ a read-only volume) show a short card with a Dismiss button.
   and `SUAllowsAutomaticUpdates` false, `SUEnableSystemProfiling` false and
   `SUVerifyUpdateBeforeExtraction` true.
 - The public key comes from `SOCODE_SPARKLE_PUBLIC_KEY` or the committed
-  file `crates/monocode-gpui/macos/sparkle-public-key`. Without a key the
+  file `crates/socode-gpui/macos/sparkle-public-key`. Without a key the
   bundle has no Sparkle and no feed, and the build warns that it cannot
   update itself. Development bundles (`scripts/dev.sh`) never carry Sparkle;
   `SOCODE_UPDATER=0` leaves it out of a release bundle.
@@ -294,7 +294,7 @@ a read-only volume) show a short card with a Dismiss button.
   key, run without an updater and show no menu item.
 - The feed request carries `?id=<install id>&v=<version>&os=<macOS
   version>&arch=arm64`, or no query when the user turned usage counts off
-  (`monocode_core::telemetry::feed_parameters`).
+  (`socode_core::telemetry::feed_parameters`).
 
 ### The update archive
 
@@ -353,7 +353,7 @@ new key cannot update the apps that carry the old one.
 3. Commit the public key (it is public) so every release build carries it:
 
    ```sh
-   "$(scripts/fetch-sparkle.sh)/bin/generate_keys" -p > crates/monocode-gpui/macos/sparkle-public-key
+   "$(scripts/fetch-sparkle.sh)/bin/generate_keys" -p > crates/socode-gpui/macos/sparkle-public-key
    ```
 
 4. For release CI, store the exported private key file's content as a
@@ -377,8 +377,8 @@ openssl pkey -in $T/test.pem -pubout -outform DER | tail -c 32 | base64 > $T/pub
 export SOCODE_APP_NAME=SOCodeUpdateTest SOCODE_BUNDLE_ID=dev.socode.updatetest
 export SOCODE_SPARKLE_PUBLIC_KEY=$(cat $T/public.b64)
 for v in 0.16.0 0.16.1; do
-  bash scripts/bundle-macos.sh release crates/monocode-gpui/target $v dev-data
-  ditto crates/monocode-gpui/target/release/SOCodeUpdateTest.app $T/$v/SOCodeUpdateTest.app
+  bash scripts/bundle-macos.sh release crates/socode-gpui/target $v dev-data
+  ditto crates/socode-gpui/target/release/SOCodeUpdateTest.app $T/$v/SOCodeUpdateTest.app
 done
 ```
 
@@ -389,7 +389,7 @@ Info.plist with `SOCODE_NATIVE_DATA_DIR` (a temporary folder) and
 Launch Services, which does not pass the shell's environment, and without
 them it would open the development data folder. Make the 0.16.1 disk image
 with `target/dmgbuild-venv/bin/dmgbuild -s
-crates/monocode-gpui/macos/dmg/settings.py -D app=… -D version=0.16.1`,
+crates/socode-gpui/macos/dmg/settings.py -D app=… -D version=0.16.1`,
 sign it with `"$(scripts/fetch-sparkle.sh)/bin/sign_update" --ed-key-file
 $T/private.b64 <dmg>`, write an appcast as above whose enclosure points at
 `http://127.0.0.1:<port>/…`, serve the folder with `python3 -m http.server

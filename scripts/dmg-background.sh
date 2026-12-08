@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render the disk image's window background from
-# crates/monocode-gpui/macos/dmg/background.html with headless Google Chrome:
+# crates/socode-gpui/macos/dmg/background.html with headless Google Chrome:
 #   background.png      660x400 (1x)
 #   background@2x.png   1320x800 (Retina)
 #   background.tiff     both in one HiDPI TIFF, which the DMG uses
@@ -20,7 +20,7 @@ if [ ! -x "$chrome" ]; then
   echo "No Chrome at $chrome; set CHROME to a Chrome or Chromium binary." >&2
   exit 1
 fi
-dir="$(pwd)/crates/monocode-gpui/macos/dmg"
+dir="$(pwd)/crates/socode-gpui/macos/dmg"
 width=660
 height=400
 

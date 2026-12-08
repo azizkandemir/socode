@@ -4,7 +4,7 @@ an app killed in the middle of a debug session leaves behind.
 
 Used by run.py. A held development build (SOCODE_CODE_SELFTEST_HOLD names a
 folder) writes the environment its session's agent process would get; this
-starts `monocode-gpui code-mcp` with it and speaks MCP over stdio. What the
+starts `socode-gpui code-mcp` with it and speaks MCP over stdio. What the
 app shows meanwhile is asked of the app through files in that folder.
 """
 import json
@@ -72,7 +72,7 @@ class Held:
 
 
 class Tools:
-    """`monocode-gpui code-mcp`, started with the session's environment."""
+    """`socode-gpui code-mcp`, started with the session's environment."""
 
     def __init__(self, held):
         self.proc = subprocess.Popen(

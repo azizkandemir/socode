@@ -24,7 +24,7 @@ github.com/qishibo/AnotherRedisDesktopManager.
 |---|---|---|
 | Place | A new project app, **Redis** (`AppView::Redis`), beside Database and API | The pattern the API app was added with: a sidebar row, an icon on project rows, a view pane. |
 | Sources | The Redis sources in the Database view's `datasources.json`; new ones are made with the same dialog | One list of connections, one keychain, the same tunnels and project assignment. The Database view's Redis console stays. |
-| Connection | `monocode_core::db::redis::RedisConnection` (a multiplexed connection per database) | The existing core; Pub/Sub and MONITOR open connections of their own. |
+| Connection | `socode_core::db::redis::RedisConnection` (a multiplexed connection per database) | The existing core; Pub/Sub and MONITOR open connections of their own. |
 | Large keyspaces | Always `SCAN`, 5,000 keys at a time, a virtual list | The server is not blocked and the UI does not stall. |
 | Production | A **Production** flag on the source; destructive actions ask for the key or pattern to be typed | Redis Insight's pattern. The Read-only flag applies as well. |
 | Agents | Not in this round | The same decision as in [redis.md](redis.md). |
@@ -106,7 +106,7 @@ command line as a drawer at the bottom.
 - A drawer with a command line and its output (printed as redis-cli prints it), classified like
   the Database console (read-only refusals, confirmations for sweeping commands).
 
-## 4. Core additions (`monocode-core/src/db/redis/`)
+## 4. Core additions (`socode-core/src/db/redis/`)
 
 | File | Contents |
 |---|---|
@@ -119,7 +119,7 @@ command line as a drawer at the bottom.
 | `tree.rs` | Folding keys at a separator and listing the rows (shared with the Database view). |
 | `source.rs` | `DataSource::production` and `DataSource::key_groups`. |
 
-## 5. UI (`monocode-gpui/src/redis_view/`)
+## 5. UI (`socode-gpui/src/redis_view/`)
 
 `mod.rs` (the view, source and database pickers, pages, the shared list of key types),
 `browser.rs`, `value.rs` (editors for each type), `groups.rs` (key groups and bulk actions),
@@ -167,7 +167,7 @@ A **group** is one of the following; the bar over the key list acts on the first
 Folders in the tree offer the same actions from their menu (pattern `folder:*`, with glob
 characters escaped).
 
-**Actions** (`monocode_core::db::redis::bulk`): Delete (`UNLINK`), Set TTL (`EXPIRE`), Remove TTL
+**Actions** (`socode_core::db::redis::bulk`): Delete (`UNLINK`), Set TTL (`EXPIRE`), Remove TTL
 (`PERSIST`), Copy names. The flow: (for a TTL, a form for the seconds) → a count with
 `SCAN … TYPE` → a confirmation (on production, the pattern, or the count for chosen keys, has to
 be typed) → pipelines of 500 keys with progress in the bar → a notice with the result and a new
@@ -176,9 +176,9 @@ loaded. The core refuses bulk actions on a read-only source.
 
 ## 8. Testing
 
-- `monocode-core`: collection pages, analysis, `PSUBSCRIBE` and `MONITOR` streams and bulk
+- `socode-core`: collection pages, analysis, `PSUBSCRIBE` and `MONITOR` streams and bulk
   actions (a 1,200-key pattern with a type filter, chosen keys, read-only refusal) against a
   throwaway `redis-server`.
-- `monocode-gpui`: the source list (Redis only, scoped to the project), key rows and the type
+- `socode-gpui`: the source list (Redis only, scoped to the project), key rows and the type
   filter, relisting rows when a folder opens, the order of chosen keys / group / filter for the
   bar, saving and removing groups, and command line output.

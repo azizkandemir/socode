@@ -39,4 +39,4 @@ export function frame(cols,rows,dt,playing,index,mode,heading){
  const cells=[];for(let i=0;i<stamp.length;i++)if(stamp[i]>.02)cells.push([i,stamp[i]]);
  const sprites=board.sprites().map(s=>({...s,rows:PROJECT_MASCOTS.find(m=>m.name===s.mascot)?.[s.frame||'rest']}));
  return JSON.stringify({cells,sprites,pickup:board.logoPickup(),bubble:board.speechBubble(),score:board.score(),lives:board.lives(),dim:playing?1:game.idleDim,fade:board.fade()});
-}`,resolveDir:root,loader:'ts'},bundle:true,format:'iife',globalName:'NativeArcade',platform:'neutral',target:'es2020',minify:true,outfile:path.join(root,'crates/monocode-gpui/assets/settings-arcade.js')});
+}`,resolveDir:root,loader:'ts'},bundle:true,format:'iife',globalName:'NativeArcade',platform:'neutral',target:'es2020',minify:true,outfile:path.join(root,'crates/socode-gpui/assets/settings-arcade.js')});

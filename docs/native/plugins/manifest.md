@@ -43,7 +43,7 @@ not understand.
 | `categories` | string[] | no | 0.1.0 | From a closed set: `themes`, `editors`, `languages`, `agents`, `cloud`, `data`, `productivity`, `other`. |
 
 Every field and every enum value carries a `since` version in the schema
-(`x-socode-since`). `monocode-gpui plugin validate` computes the newest `since` the
+(`x-socode-since`). `socode-gpui plugin validate` computes the newest `since` the
 manifest actually uses and refuses an `engines.socode` lower than that, so an
 older SOCode can always answer "needs SOCode x.y" instead of failing to parse.
 At run time this floor is not enforced: a manifest the running host parses is
@@ -157,7 +157,7 @@ name before 2026-12-08), `DYLD_*` and `LD_*` are refused, and so is a prefix
 that would reach them (`SOCO*`, `MONO*`).
 
 Values come from the app's own environment, then from the active project's
-terminal setup (`monocode_core::terminal_setup`), the latter winning. The
+terminal setup (`socode_core::terminal_setup`), the latter winning. The
 consent screen lists every requested name. `SOCODE_*` variables are never
 passed except the ones the host sets for the plugin (`SOCODE_PLUGIN_KEY`,
 `SOCODE_PLUGIN_DATA`, `SOCODE_PLUGIN_API`, also set under their old
@@ -289,7 +289,7 @@ settings.
 
 ## 10. Validation summary
 
-`monocode-gpui plugin validate <dir>` (and the install pipeline) check, in order:
+`socode-gpui plugin validate <dir>` (and the install pipeline) check, in order:
 
 1. The file parses with the strict schema (at most 256 KiB); `manifestVersion` is known (a newer one fails with `manifest_unsupported`: "update SOCode").
 2. `id`, `version`, `engines` formats; the engine floor from `since` tags.

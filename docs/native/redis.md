@@ -89,7 +89,7 @@ Configuration and Memory.
 ## 3. Architecture
 
 ```
-crates/monocode-core/src/db/redis/
+crates/socode-core/src/db/redis/
   mod.rs        RedisConnection: connect (AUTH, SELECT), execute, cancel, version,
                 databases, scan, key_meta, key statements
   parse.rs      redis-cli tokenizer, splitting into lines, at_cursor
@@ -100,16 +100,16 @@ crates/monocode-core/src/db/redis/
   tree.rs       folding keys at a separator, and listing the folded rows
   tests.rs
 
-crates/monocode-core/src/db/conn.rs    Connection::Redis(RedisConnection)
-crates/monocode-core/src/db/source.rs  DbKind::Redis (6379, ".redis", "#"), key_separator,
+crates/socode-core/src/db/conn.rs    Connection::Redis(RedisConnection)
+crates/socode-core/src/db/source.rs  DbKind::Redis (6379, ".redis", "#"), key_separator,
                                         production, key_groups
-crates/monocode-core/src/db_bridge.rs  Redis sources are hidden from agents
+crates/socode-core/src/db_bridge.rs  Redis sources are hidden from agents
 
-crates/monocode-gpui/src/database/redis.rs  tree rows, menus, the key header and string view,
+crates/socode-gpui/src/database/redis.rs  tree rows, menus, the key header and string view,
                                              edits, console colours and completion
-crates/monocode-gpui/src/database.rs        TreeRow: RedisServer, RedisDb, RedisFolder,
+crates/socode-gpui/src/database.rs        TreeRow: RedisServer, RedisDb, RedisFolder,
                                              RedisKey, RedisMore
-crates/monocode-gpui/src/database/dialog.rs the Redis fields
+crates/socode-gpui/src/database/dialog.rs the Redis fields
 ```
 
 All Redis work runs on the tokio runtime; the GPUI thread only receives results (the same
@@ -135,12 +135,12 @@ databases that are opened.
 
 ## 5. Testing
 
-- Unit (`monocode-core`): the tokenizer (quotes, escapes, comments), replies → `QueryResult`,
+- Unit (`socode-core`): the tokenizer (quotes, escapes, comments), replies → `QueryResult`,
   classification, `INFO` parsing, folding and listing keys, pickles (including shared and
   self-referencing objects).
 - Integration: with `SOCODE_TEST_REDIS=host:port`, the tests connect to a real server and
   check commands, `SCAN`, key details, cancelling, `SELECT`, read-only refusals and bulk
   actions. Use a throwaway `redis-server` (its own port and directory): the tests write to and
   flush databases 12–15 of it.
-- `monocode-gpui`: Redis tree rows, menus, key pages, and the typed confirmation on a production
+- `socode-gpui`: Redis tree rows, menus, key pages, and the typed confirmation on a production
   source.

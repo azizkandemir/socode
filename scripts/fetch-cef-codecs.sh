@@ -35,7 +35,7 @@ if [ -z "$pin" ]; then
 fi
 full="${pin% *}" sha="${pin#* }"
 
-root="${CEF_PATH:-crates/monocode-gpui/target/cef-sdk}/$version/cef_macos_${arch}_codecs"
+root="${CEF_PATH:-crates/socode-gpui/target/cef-sdk}/$version/cef_macos_${arch}_codecs"
 framework="$root/Chromium Embedded Framework.framework"
 stamp="$root/.sha256"
 if [ -f "$framework/Chromium Embedded Framework" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$sha" ]; then

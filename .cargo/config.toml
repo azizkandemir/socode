@@ -3,4 +3,4 @@
 # profile would download and unpack its own copy. An inherited CEF_PATH wins
 # (the native scripts point it at one cache shared by all checkouts).
 [env]
-CEF_PATH = { value = "crates/monocode-gpui/target/cef-sdk", relative = true, force = false }
+CEF_PATH = { value = "crates/socode-gpui/target/cef-sdk", relative = true, force = false }

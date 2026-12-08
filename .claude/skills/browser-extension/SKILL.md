@@ -10,28 +10,28 @@ extensions on its own layer (Proton Pass was the first). An extension works when
 Chrome answers it. Most of the work is finding the calls the layer does not
 answer yet and adding them generically, so the next extension gets them free.
 
-The module comments in `crates/monocode-core/src/browser/extensions/mod.rs`
-and `crates/monocode-gpui/src/browser/extensions/mod.rs` hold the current
+The module comments in `crates/socode-core/src/browser/extensions/mod.rs`
+and `crates/socode-gpui/src/browser/extensions/mod.rs` hold the current
 limits; read them before starting.
 
 ## Where things are
 
 | Piece | File |
 |---|---|
-| `chrome.*` for every context (pages, background worker, content scripts, externally connectable pages) | `crates/monocode-core/src/browser/extensions/shim.js` |
-| Main world of externally connectable sites | `crates/monocode-core/src/browser/extensions/external.js` |
-| Permission each namespace needs, unsupported permissions, Chrome's error texts | `crates/monocode-core/src/browser/extensions/api.rs` |
-| Callback test over every method (QuickJS) | `crates/monocode-core/src/browser/extensions/shim_tests.rs` |
+| `chrome.*` for every context (pages, background worker, content scripts, externally connectable pages) | `crates/socode-core/src/browser/extensions/shim.js` |
+| Main world of externally connectable sites | `crates/socode-core/src/browser/extensions/external.js` |
+| Permission each namespace needs, unsupported permissions, Chrome's error texts | `crates/socode-core/src/browser/extensions/api.rs` |
+| Callback test over every method (QuickJS) | `crates/socode-core/src/browser/extensions/shim_tests.rs` |
 | Manifest (+ i18n), match patterns, web_accessible_resources | `manifest.rs`, `pattern.rs`, `access.rs` |
 | CRX3 verify, unpack, install/update/remove, Web Store/Omaha | `crx.rs`, `zip.rs`, `registry.rs`, `webstore.rs`, `permissions.rs` |
 | `chrome.storage` (SQLite, Chrome's quotas), `tabs.Tab`/`tabs.query` | `storage.rs`, `tabs.rs` |
-| Answers to calls (main thread, our tab model) | `crates/monocode-gpui/src/browser/extensions/dispatch.rs` |
-| Instances, contexts, events (`broadcast`), ports, alarms, background host | `crates/monocode-gpui/src/browser/extensions/instance.rs` |
-| `mcext://` serving, bridge (`__mcext/api`, `/events`, `/fetch`) | `crates/monocode-gpui/src/browser/extensions/serve.rs` |
-| Content scripts over CDP (isolated + MAIN world, OOPIFs) | `crates/monocode-gpui/src/browser/extensions/pages.rs` |
-| Toolbar button, badge, popup window | `toolbar.rs`, `crates/monocode-cef/src/mac/ext_window.rs` |
-| Scheme, fetch proxy (`CefURLRequest`) | `crates/monocode-cef/src/extensions.rs` |
-| Settings → Extensions | `crates/monocode-gpui/src/settings/pages/extensions.rs` |
+| Answers to calls (main thread, our tab model) | `crates/socode-gpui/src/browser/extensions/dispatch.rs` |
+| Instances, contexts, events (`broadcast`), ports, alarms, background host | `crates/socode-gpui/src/browser/extensions/instance.rs` |
+| `mcext://` serving, bridge (`__mcext/api`, `/events`, `/fetch`) | `crates/socode-gpui/src/browser/extensions/serve.rs` |
+| Content scripts over CDP (isolated + MAIN world, OOPIFs) | `crates/socode-gpui/src/browser/extensions/pages.rs` |
+| Toolbar button, badge, popup window | `toolbar.rs`, `crates/socode-cef/src/mac/ext_window.rs` |
+| Scheme, fetch proxy (`CefURLRequest`) | `crates/socode-cef/src/extensions.rs` |
+| Settings → Extensions | `crates/socode-gpui/src/settings/pages/extensions.rs` |
 | Dev scripts | `scripts/browser-extensions/` (`run.sh`, `cdp.mjs`, `mcp.mjs`) |
 
 ## Rules
@@ -56,10 +56,10 @@ limits; read them before starting.
 Build the debug bundle and run it on a throwaway data folder:
 
 ```sh
-export CARGO_TARGET_DIR=$PWD/crates/monocode-gpui/target CEF_PATH=$HOME/Library/Caches/Monocode/cef-sdk/156.0.31
-(cd crates/monocode-gpui && cargo build --locked -p monocode-gpui --bin monocode-gpui \
-  -p monocode-cef --bin monocode-cef-helper -p monocode-core --bin monocode-pty-exec)
-bash scripts/bundle-native-macos.sh debug crates/monocode-gpui/target 0.16.0 dev-data
+export CARGO_TARGET_DIR=$PWD/crates/socode-gpui/target CEF_PATH=$HOME/Library/Caches/Monocode/cef-sdk/156.0.31
+(cd crates/socode-gpui && cargo build --locked -p socode-gpui --bin socode-gpui \
+  -p socode-cef --bin socode-cef-helper -p socode-core --bin socode-pty-exec)
+bash scripts/bundle-native-macos.sh debug crates/socode-gpui/target 0.16.0 dev-data
 ROOT_DIR=/tmp/ext-<name> scripts/browser-extensions/run.sh https://example.com/
 echo '{"install":"<web store id or url>"}' > /tmp/ext-<name>/dev/cmd
 cat /tmp/ext-<name>/dev/out.jsonl
@@ -116,7 +116,7 @@ proxy, real service worker lifecycle. Build such a piece as its own
 generic module with tests, and document it in the module comments.
 
 If it is a password manager, add its id to `PASSWORD_MANAGERS` in
-`crates/monocode-core/src/browser/extensions/mod.rs`. Monocode's own
+`crates/socode-core/src/browser/extensions/mod.rs`. Monocode's own
 password manager then stays quiet while it is enabled.
 
 ### 3. Verify in the real app

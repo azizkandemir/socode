@@ -1,7 +1,7 @@
 # Worktrees (GPUI) — Orca-style model
 
 Status: implemented (core, every create caller, Create/Delete dialogs, Settings, rail
-tree rows). Scope: `crates/monocode-core` and `crates/monocode-gpui`. User-facing summary:
+tree rows). Scope: `crates/socode-core` and `crates/socode-gpui`. User-facing summary:
 [README › Worktrees](README.md#worktrees).
 
 ## 0. Decisions (from the user)
@@ -41,7 +41,7 @@ session setting. Git is the source of truth for structure (`git worktree list
   `~/monocode/workspaces`, or `$SOCODE_WORKTREE_ROOT` when that environment variable is set
   and non-empty), `branch_prefix` (`none` default | `git-username` | `custom:<p>`).
 
-## 2. Core API (`monocode_core::worktree`, new module dir)
+## 2. Core API (`socode_core::worktree`, new module dir)
 
 ```
 layout::default_root() -> PathBuf                     // $SOCODE_WORKTREE_ROOT or ~/monocode/workspaces
@@ -237,6 +237,6 @@ call just created, delete meta; never touch pre-existing branches.
 `layout::default_root()` honours `SOCODE_WORKTREE_ROOT` (set and non-empty) before the home
 directory. Tests never write to the real `~/monocode`: `layout::isolate_for_tests()` sets the
 variable once per process to `<temp>/monocode-test-<pid>/monocode/workspaces` unless the
-environment already sets it. monocode-core calls it from `default_root()` under `cfg(test)` and
+environment already sets it. socode-core calls it from `default_root()` under `cfg(test)` and
 from the worktree fixtures; the GPUI test `Shell` constructor calls it before anything else.
 Tests that check paths still set an explicit `worktree-prefs.root` in their temp dir.

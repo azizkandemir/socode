@@ -367,7 +367,7 @@ host's.
 ### 8.4 DiffView
 
 `DiffView` draws with SOCode's diff view (`diff_view.rs` over
-`monocode_core::diff`), so a plugin gets the same split and unified layouts,
+`socode_core::diff`), so a plugin gets the same split and unified layouts,
 word highlighting, syntax colours and hunk navigation as the app's own
 review.
 
@@ -588,7 +588,7 @@ iterative, so a hostile depth cannot overflow the host's stack.
 
 ## 12. Headless rendering for authors
 
-`monocode-gpui plugin check` and the `plugin_check` MCP tool start the
+`socode-gpui plugin check` and the `plugin_check` MCP tool start the
 plugin against the real host API spec, open each declared view (and each
 named scenario in `<entry>.check.json`, a list of `view.open` states and
 events to replay), and print what would be drawn as text:
@@ -606,6 +606,6 @@ It also reports refused renders, host calls the plugin's capabilities would
 refuse, and exceptions with their source position. Agents read this after
 every change; it needs no window.
 
-`monocode-gpui plugin shot <key> --view <contribution> [--theme light|dark]
+`socode-gpui plugin shot <key> --view <contribution> [--theme light|dark]
 [--width 1200 --height 800] --out shot.png` draws the view off screen with
 GPUI and writes a PNG, for when the layout itself is in question.

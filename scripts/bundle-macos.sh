@@ -9,11 +9,11 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 
 native_profile="${1:-release}"
-native_target="${2:-${CARGO_TARGET_DIR:-crates/monocode-gpui/target}}/$native_profile"
+native_target="${2:-${CARGO_TARGET_DIR:-crates/socode-gpui/target}}/$native_profile"
 native_version="${3:-}"
-# The workspace version ([workspace.package] in crates/monocode-gpui/Cargo.toml)
+# The workspace version ([workspace.package] in crates/socode-gpui/Cargo.toml)
 # becomes CFBundleShortVersionString and CFBundleVersion.
-[ -n "$native_version" ] || native_version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' crates/monocode-gpui/Cargo.toml)"
+[ -n "$native_version" ] || native_version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' crates/socode-gpui/Cargo.toml)"
 if [ "$native_profile" = release ]; then
   native_data_mode="${4:-installed-data}"
 else
@@ -29,40 +29,40 @@ esac
 # another name keeps the same data, keychain items and website sign-ins.
 native_name="${SOCODE_APP_NAME:-SOCode}"
 native_bundle="$native_target/$native_name.app"
-native_binary="$native_target/monocode-gpui"
-native_helper="$native_target/monocode-cef-helper"
-native_pty_exec="$native_target/monocode-pty-exec"
+native_binary="$native_target/socode-gpui"
+native_helper="$native_target/socode-cef-helper"
+native_pty_exec="$native_target/socode-pty-exec"
 for native_built in "$native_binary" "$native_helper" "$native_pty_exec"; do
   if [ ! -f "$native_built" ]; then
     echo "Missing native executable: $native_built" >&2
-    echo 'Build it with cargo first (-p monocode-gpui -p monocode-cef -p monocode-core), or use scripts/build.sh.' >&2
+    echo 'Build it with cargo first (-p socode-gpui -p socode-cef -p socode-core), or use scripts/build.sh.' >&2
     exit 1
   fi
 done
 
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
 # Replace the inode atomically so macOS does not reuse an older signature cache.
-cp "$native_binary" "$native_bundle/Contents/MacOS/monocode-gpui.next"
-mv -f "$native_bundle/Contents/MacOS/monocode-gpui.next" "$native_bundle/Contents/MacOS/monocode-gpui"
-# Starts terminal children without fork (crates/monocode-core/src/process/pty.rs),
+cp "$native_binary" "$native_bundle/Contents/MacOS/socode-gpui.next"
+mv -f "$native_bundle/Contents/MacOS/socode-gpui.next" "$native_bundle/Contents/MacOS/socode-gpui"
+# Starts terminal children without fork (crates/socode-core/src/process/pty.rs),
 # found beside the app.
-cp "$native_pty_exec" "$native_bundle/Contents/MacOS/monocode-pty-exec"
-cp crates/monocode-gpui/icons/icon.icns "$native_bundle/Contents/Resources/socode.icns"
+cp "$native_pty_exec" "$native_bundle/Contents/MacOS/socode-pty-exec"
+cp crates/socode-gpui/icons/icon.icns "$native_bundle/Contents/Resources/socode.icns"
 # macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers older releases.
-cp crates/monocode-gpui/macos/Assets.car "$native_bundle/Contents/Resources/Assets.car"
+cp crates/socode-gpui/macos/Assets.car "$native_bundle/Contents/Resources/Assets.car"
 # Ship the app's attribution and the license texts for GPUI and embedded assets.
 # Add these before signing so the signature covers the notices too.
 native_licenses="$native_bundle/Contents/Resources/licenses"
 mkdir -p "$native_licenses"
 cp LICENSE NOTICE docs/native/LICENSE-GPUI-APACHE docs/native/LICENSE-MERMAID-MIT "$native_licenses/"
-cp crates/monocode-gpui/assets/hugeicons.LICENSE \
-  crates/monocode-gpui/assets/dark-plus.LICENSE \
-  crates/monocode-gpui/assets/native-editor.LICENSE.txt "$native_licenses/"
-cp crates/monocode-gpui/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
+cp crates/socode-gpui/assets/hugeicons.LICENSE \
+  crates/socode-gpui/assets/dark-plus.LICENSE \
+  crates/socode-gpui/assets/native-editor.LICENSE.txt "$native_licenses/"
+cp crates/socode-gpui/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
 rm -f "$native_licenses/Geist-OFL.txt"
 # Launch the binary itself: an exec'ing launcher changes the pid version, and macOS
 # then refuses the menu bar item. The app reads SOCodeDataMode from Info.plist.
-native_executable="monocode-gpui"
+native_executable="socode-gpui"
 native_short_version="${native_version%%-*}"
 native_build_version="$native_short_version"
 # The bundle identifier. Data, Keychain items and macOS permissions hang on it;
@@ -75,12 +75,12 @@ native_minimum_macos="14.0"
 # Updates: release bundles carry Sparkle, the feed and the EdDSA
 # public key the updates are checked against (docs/native/release.md). The
 # key comes from SOCODE_SPARKLE_PUBLIC_KEY or the committed
-# crates/monocode-gpui/macos/sparkle-public-key; without one the bundle has
+# crates/socode-gpui/macos/sparkle-public-key; without one the bundle has
 # no updater. Development bundles never have one; SOCODE_UPDATER=0 leaves it
 # out of a release bundle too.
 native_update_key="${SOCODE_SPARKLE_PUBLIC_KEY:-}"
-if [ -z "$native_update_key" ] && [ -f crates/monocode-gpui/macos/sparkle-public-key ]; then
-  native_update_key="$(tr -d ' \n\r\t' < crates/monocode-gpui/macos/sparkle-public-key)"
+if [ -z "$native_update_key" ] && [ -f crates/socode-gpui/macos/sparkle-public-key ]; then
+  native_update_key="$(tr -d ' \n\r\t' < crates/socode-gpui/macos/sparkle-public-key)"
 fi
 native_update_feed="${SOCODE_UPDATE_FEED_URL:-https://updates.socode.dev/appcast.xml}"
 native_updater=0
@@ -100,7 +100,7 @@ if [ "$native_profile" = release ] && [ "${SOCODE_UPDATER:-1}" != 0 ]; then
 <key>SUEnableSystemProfiling</key><false/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>"
   else
-    echo 'warning: no Sparkle public key (SOCODE_SPARKLE_PUBLIC_KEY or crates/monocode-gpui/macos/sparkle-public-key); this build cannot update itself.' >&2
+    echo 'warning: no Sparkle public key (SOCODE_SPARKLE_PUBLIC_KEY or crates/socode-gpui/macos/sparkle-public-key); this build cannot update itself.' >&2
   fi
 fi
 rm -f "$native_bundle/Contents/MacOS/monocode-launcher"
@@ -171,13 +171,13 @@ mkdir -p "$native_frameworks"
 # the exact build the app was compiled against.
 native_cef="${SOCODE_CEF_FRAMEWORK:-${MONOCODE_CEF_FRAMEWORK:-}}"
 if [ -z "$native_cef" ]; then
-  native_cef_version="$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' crates/monocode-gpui/Cargo.lock)"
+  native_cef_version="$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' crates/socode-gpui/Cargo.lock)"
   case "$(lipo -archs "$native_binary" 2>/dev/null || uname -m)" in
     arm64) native_cef_arch=aarch64 ;;
     x86_64) native_cef_arch=x86_64 ;;
     *) echo "Unknown architecture of $native_binary" >&2; exit 1 ;;
   esac
-  native_cef="${CEF_PATH:-crates/monocode-gpui/target/cef-sdk}/$native_cef_version/cef_macos_$native_cef_arch/Chromium Embedded Framework.framework"
+  native_cef="${CEF_PATH:-crates/socode-gpui/target/cef-sdk}/$native_cef_version/cef_macos_$native_cef_arch/Chromium Embedded Framework.framework"
   # The same CEF version built with H.264/AAC, when one is pinned
   # (scripts/fetch-cef-codecs.sh); SOCODE_CEF_CODECS=0 keeps the CDN build
   # (MONOCODE_CEF_* before 2026-12-08).
@@ -227,7 +227,7 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   cp "$native_helper" "$native_helper_app/Contents/MacOS/$native_helper_name"
   # macOS shows a helper's own icon where it speaks for the app: the
   # notification permission prompt and System Settings → Notifications.
-  cp crates/monocode-gpui/icons/icon.icns "$native_helper_app/Contents/Resources/socode.icns"
+  cp crates/socode-gpui/icons/icon.icns "$native_helper_app/Contents/Resources/socode.icns"
   cat > "$native_helper_app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -269,6 +269,6 @@ if [ "$native_updater" = 1 ]; then
 fi
 
 # Nested code first: the app's signature seals it.
-native_sign "$native_bundle/Contents/MacOS/monocode-pty-exec"
+native_sign "$native_bundle/Contents/MacOS/socode-pty-exec"
 native_sign "$native_bundle"
 printf 'App: %s\n' "$native_bundle"

@@ -1,7 +1,7 @@
 # SOCode guide
 
 SOCode is a Rust + GPUI app, built from the Cargo workspace in
-`crates/monocode-gpui`.
+`crates/socode-gpui`.
 
 ## Requirements
 
@@ -145,7 +145,7 @@ installed SOCode database, and changes save there.** No extra flags are needed.
 On macOS, open:
 
 ```sh
-open "crates/monocode-gpui/target/release/SOCode.app"
+open "crates/socode-gpui/target/release/SOCode.app"
 ```
 
 The application ID is `dev.socode.desktop` (`dev.usemono.gpui` until
@@ -154,7 +154,7 @@ its first start). Builds are signed locally, without Apple notarization, and
 the app does not update itself. Release disk images are made with
 `scripts/release-macos.sh` ([release.md](release.md)). Linux and Windows builds
 produce a standalone executable
-under `crates/monocode-gpui/target/release/`. `CARGO_TARGET_DIR` and
+under `crates/socode-gpui/target/release/`. `CARGO_TARGET_DIR` and
 `CARGO_BUILD_TARGET` can change these output paths.
 
 The **SOCode** GitHub Actions workflow runs checks and build verification.
@@ -173,7 +173,7 @@ Development stores `socode.db` under:
 
 The app's environment variables are `SOCODE_*`; they were `MONOCODE_*` until
 2026-12-08. Every process the binary starts as turns an old name it was given
-into the new one first (`crates/monocode-core/src/app_env.rs`), so scripts and
+into the new one first (`crates/socode-core/src/app_env.rs`), so scripts and
 shell profiles that still set `MONOCODE_*` keep working. What other programs
 read (worktree setup scripts, plugins, the visual tools' executable in an
 agent's shell) is set under both names.
@@ -194,7 +194,7 @@ conversations' files (`.threads`), the database last, so a start that stops
 halfway is finished by the next one. It renames nothing while `socode.db`
 exists and never touches a database given with `--db`. Conversations store
 absolute paths to their pasted files, so `monocode.db.threads` stays behind
-as a link to `socode.db.threads` (`crates/monocode-core/src/app_dirs.rs`).
+as a link to `socode.db.threads` (`crates/socode-core/src/app_dirs.rs`).
 Backups taken before the rename keep their `monocode-…` names.
 
 Before 2026-12-06 these directories were `Monocode Development` and
@@ -233,7 +233,7 @@ To inspect the installed database without opening a window or changing it, use
 the executable from a release build:
 
 ```sh
-crates/monocode-gpui/target/release/monocode-gpui --check-data
+crates/socode-gpui/target/release/socode-gpui --check-data
 ```
 
 On Windows, the terminal prefers PowerShell 7 (`pwsh.exe`), then Windows

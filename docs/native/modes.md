@@ -111,7 +111,7 @@ In Browser mode it draws in the overlay window, over the live page
 - **The search engine's suggestions**, as SOCode's: a moment (180 ms) after
   the last key, what was typed goes to the engine's suggestion address
   (`SearchEngine::suggest_url`; Google, Bing, DuckDuckGo) on a fresh
-  agent with no cookies, referrer or cache (`monocode_core::browser::suggest`),
+  agent with no cookies, referrer or cache (`socode_core::browser::suggest`),
   only for a search (not an address or a path) and only while the
   profile's suggestions are on with such an engine. Up to three come back,
   last in the list; a row's ✕ removes one for good
@@ -256,7 +256,7 @@ pane).
 ### Peek
 
 A pinned tab's or favourite's click to another site does not leave its
-pinned site: Chromium's `OnBeforeBrowse` stops it (`monocode-cef`
+pinned site: Chromium's `OnBeforeBrowse` stops it (`socode-cef`
 `BrowserView::set_peek_host`) and the page opens in Peek, a card over the
 page area (`shell/browse_peek.rs`). Its controls, round buttons beside the
 card as SOCode's: Close (⌘W, Esc), Open as Tab (⌘O), which keeps the page
@@ -475,7 +475,7 @@ They browse with the shared default profile, keep their own history
 (`monocode://browse`), and agents' browser tools do not see them.
 
 Tab icons are fetched once per run by the address Chromium reports
-(`monocode_core::browser::favicon`, `favicons.rs`) and saved with the pane;
+(`socode_core::browser::favicon`, `favicons.rs`) and saved with the pane;
 a monogram in the site's colour stands in until one arrives.
 
 ### Media and Picture-in-Picture
@@ -506,7 +506,7 @@ its own while the page is out of sight and still playing was Back to Tab
 Picture when you leave a video tab** turns it off (`browser_auto_pip`).
 
 The page tells what it plays: a script in the top document's main world
-(`monocode_core::browser::playback`) picks its media element, wraps the
+(`socode_core::browser::playback`) picks its media element, wraps the
 Media Session's `setActionHandler` to know Previous/Next, and reports
 through a binding it takes off the global in every frame. Commands and
 PiP go back as fixed `Runtime.evaluate` expressions with a user gesture.

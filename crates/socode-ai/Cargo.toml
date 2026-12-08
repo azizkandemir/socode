@@ -1,5 +1,5 @@
 [package]
-workspace = "../monocode-gpui"
+workspace = "../socode-gpui"
 name = "socode-ai"
 version.workspace = true
 edition.workspace = true
