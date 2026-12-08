@@ -11,6 +11,10 @@
   <a href="https://github.com/socodehq/socode/discussions">Discussions</a>
 </p>
 
+<p align="center">
+  <img src="docs/media/browser-mode.gif" width="900" alt="SOCode switching to Browser mode while an agent turns on the dark theme of a settings page">
+</p>
+
 SOCode is a native Rust + GPUI desktop app for working with coding agents:
 Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx,
 Hermes Agent and Devin. If they are installed and signed in, SOCode can run
@@ -69,8 +73,5 @@ Thanks to everyone who has contributed:
 
 ## Origin and license
 
-SOCode is licensed under the [Apache License 2.0](LICENSE). It began as a fork
-of [MonoCode](https://github.com/hardbeat920/monocode), whose code is used under
-the MIT License ([LICENSE-MONOCODE](LICENSE-MONOCODE)), and has since gone its
-own way. Provider names and logos are trademarks of their owners; SOCode is not
+SOCode is licensed under the [Apache License 2.0](LICENSE). Provider names and logos are trademarks of their owners; SOCode is not
 affiliated with them. See [NOTICE](NOTICE).
