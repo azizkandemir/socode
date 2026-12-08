@@ -13,11 +13,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 app=${1:-"/Applications/SOCode.app/Contents/MacOS/monocode-gpui"}
 seconds=${2:-30}
-profiler=${MONOCODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/Monocode Performance.app/Contents/MacOS/MonocodePerformance"}
+profiler=${SOCODE_PROFILER:-${MONOCODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/Monocode Performance.app/Contents/MacOS/MonocodePerformance"}}
 replay="$here/fake-claude-stream.py"
 
 [ -x "$app" ] || { echo "No SOCode binary at $app" >&2; exit 1; }
-[ -x "$profiler" ] || { echo "No profiler at $profiler (set MONOCODE_PROFILER)" >&2; exit 1; }
+[ -x "$profiler" ] || { echo "No profiler at $profiler (set SOCODE_PROFILER)" >&2; exit 1; }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/monocode-stream-profile.XXXXXX")
 out="$work/profile"
@@ -25,7 +25,7 @@ mkdir -p "$work/data" "$work/project" "$out"
 
 # The reply streams a little longer than the capture, so it covers it whole.
 export REPLAY_SECONDS=$((seconds + 15)) REPLAY_MARK="$work/streaming"
-MONOCODE_NATIVE_DATA_DIR="$work/data" MONOCODE_CLAUDE_BINARY="$replay" \
+SOCODE_NATIVE_DATA_DIR="$work/data" SOCODE_CLAUDE_BINARY="$replay" \
     "$app" --dev-data --cwd "$work/project" >"$work/app.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT INT TERM

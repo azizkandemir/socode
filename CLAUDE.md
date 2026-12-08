@@ -34,9 +34,13 @@ and worktree setup to `socode.yaml`; the old `.monocode/` and
 `monocode.yaml` are still read and never moved
 (`crates/monocode-core/src/project_files.rs`).
 
-Other internal identifiers keep the earlier name on purpose: crate and binary
-names (`monocode-gpui`) and `MONOCODE_*` environment variables. Do not rename
-those, or any of the names above, without a migration.
+Environment variables are `SOCODE_*` (were `MONOCODE_*`; `main` turns an
+old name into the new one before anything reads it, `app_env.rs`). Read only
+`SOCODE_*` names in code; set the old name as well only for what other
+programs read (setup scripts, plugins).
+
+Crate and binary names (`monocode-gpui`) keep the earlier name on purpose. Do
+not rename those, or any of the names above, without a migration.
 
 ## Language
 

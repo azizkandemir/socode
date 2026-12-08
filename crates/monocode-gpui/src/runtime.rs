@@ -81,7 +81,7 @@ fn publish(
 /// fresh copy of the test binary. True in that copy; the parent checks its result.
 #[cfg(test)]
 pub(crate) fn runs_alone(test: &str) -> bool {
-    const ALONE: &str = "MONOCODE_QUIT_TEST_ALONE";
+    const ALONE: &str = "SOCODE_QUIT_TEST_ALONE";
     if std::env::var_os(ALONE).is_some() {
         return true;
     }
@@ -585,7 +585,7 @@ fn run_turn_using(
             .ok_or_else(|| format!("Unknown provider: {}", summary.provider))?;
         let binary = resolve_binary(kind).ok_or_else(|| {
             format!(
-                "{} Set MONOCODE_{}_BINARY to choose a different path.",
+                "{} Set SOCODE_{}_BINARY to choose a different path.",
                 kind.unavailable_hint(),
                 kind.id().to_uppercase()
             )

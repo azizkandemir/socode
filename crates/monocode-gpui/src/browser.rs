@@ -4570,7 +4570,7 @@ mod mac {
         /// Clips a page to its pane. Flipped, so the page's frame is top-left
         /// based like GPUI's.
         #[unsafe(super(NSView))]
-        #[name = "MonocodeBrowserClip"]
+        #[name = "SOCodeBrowserClip"]
         #[thread_kind = MainThreadOnly]
         pub(super) struct BrowserClip;
         unsafe impl NSObjectProtocol for BrowserClip {}

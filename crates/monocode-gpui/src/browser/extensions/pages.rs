@@ -9,7 +9,7 @@
 //!   are auto-attached sessions of the page and get the same, paused at
 //!   their start until they have it.
 //! - Nothing of the layer reaches the page's main world but those scripts:
-//!   the binding lives in the isolated world only (`__monocode…`, which the
+//!   the binding lives in the isolated world only (`__socode…`, which the
 //!   external CDP endpoint never shows).
 //! - The page's events become `webNavigation` and `webRequest` events of
 //!   the instances that listen (observation only).
@@ -332,7 +332,7 @@ fn on_event(tab: i64, event: &CdpEvent) {
     match event.method.as_str() {
         "Runtime.bindingCalled" => {
             let name = p["name"].as_str().unwrap_or("");
-            if !name.starts_with("__monocodeExt_") {
+            if !name.starts_with("__socodeExt_") {
                 return;
             }
             let (Some(context), Some(payload)) = (
@@ -797,7 +797,7 @@ fn from_binding(tab: i64, session: Option<String>, context: i64, binding: &str, 
     // Which extension: the binding names it.
     let Some(id) = with(|rt| {
         (rt.exts.keys())
-            .find(|id| binding == format!("__monocodeExt_{}", &id[..id.len().min(12)]))
+            .find(|id| binding == format!("__socodeExt_{}", &id[..id.len().min(12)]))
             .cloned()
     })
     .flatten() else {

@@ -367,9 +367,9 @@ pub(crate) fn activity_face(glyph: &'static str) -> (Face, AnyElement, Hsla) {
         "search" => (fill(0x6AAEFF, 0x2F6FE4), white("search", 12.), ink),
         "bot" => (fill(0xA98BF5, 0x7246E0), white("bot", 12.), ink),
         // The app's own logo keeps its colours.
-        "monocode" => (
+        "socode" | "monocode" => (
             Face::Neutral,
-            crate::activity::glyph("monocode", 12.).into_any_element(),
+            crate::activity::glyph("socode", 12.).into_any_element(),
             tile_ink(),
         ),
         other => (

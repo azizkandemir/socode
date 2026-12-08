@@ -7,7 +7,7 @@
 // JSON form, so types survive the trip.
 (function (global) {
   "use strict";
-  const PLAN = "__monocode_plan";
+  const PLAN = "__socode_plan";
 
   const hex = (n, width) => n.toString(16).padStart(width, "0");
   const randomHex = (bytes) => {
@@ -308,7 +308,7 @@
 
   // Called by Rust: evaluates one statement with `db` bound to `dbName` and
   // returns `{ value, printed }` as JSON; an undefined value is left out.
-  Object.defineProperty(global, "__monocodeEval", {
+  Object.defineProperty(global, "__socodeEval", {
     value: function (source, dbName) {
       printed = [];
       global.db = database(dbName);

@@ -718,14 +718,14 @@ async fn react(cdp: &CdpClient, backend: i64) -> Option<(Vec<String>, Option<Str
     Some((components, found["source"].as_str().map(str::to_owned)))
 }
 
-/// The picked element (`__monocodeGrab.picked`) described: what the
+/// The picked element (`__socodeGrab.picked`) described: what the
 /// picker sees, its accessibility role and name, React, and a crop.
 async fn describe(cdp: &CdpClient, context: i64) -> Result<Grab, String> {
     let picked = call(
         cdp,
         "Runtime.evaluate",
         json!({
-            "expression": "window.__monocodeGrab && window.__monocodeGrab.picked",
+            "expression": "window.__socodeGrab && window.__socodeGrab.picked",
             "contextId": context,
             "objectGroup": OBJECT_GROUP,
         }),
@@ -739,7 +739,7 @@ async fn describe(cdp: &CdpClient, context: i64) -> Result<Grab, String> {
         cdp,
         "Runtime.callFunctionOn",
         json!({
-            "functionDeclaration": "function () { return window.__monocodeGrab.capture(this); }",
+            "functionDeclaration": "function () { return window.__socodeGrab.capture(this); }",
             "objectId": object,
             "returnByValue": true,
         }),
@@ -795,21 +795,14 @@ impl Picker {
     /// Shows the picker over the page.
     pub async fn arm(cdp: Rc<CdpClient>) -> Result<Picker, String> {
         let context = install(&cdp).await?;
-        evaluate(&cdp, context, "window.__monocodeGrab.arm()", false).await?;
+        evaluate(&cdp, context, "window.__socodeGrab.arm()", false).await?;
         Ok(Picker { cdp, context })
     }
 
     /// Waits for the user: the grabbed element, or `None` when they left
     /// (Esc, [`Picker::cancel`], the page navigated).
     pub async fn wait(&self) -> Result<Option<Grab>, String> {
-        match evaluate(
-            &self.cdp,
-            self.context,
-            "window.__monocodeGrab.wait()",
-            true,
-        )
-        .await
-        {
+        match evaluate(&self.cdp, self.context, "window.__socodeGrab.wait()", true).await {
             Ok(Value::String(how)) if how == "picked" => {
                 describe(&self.cdp, self.context).await.map(Some)
             }
@@ -823,7 +816,7 @@ impl Picker {
         let done = self.cdp.call(
             "Runtime.evaluate",
             json!({
-                "expression": "window.__monocodeGrab && window.__monocodeGrab.cancel()",
+                "expression": "window.__socodeGrab && window.__socodeGrab.cancel()",
                 "contextId": self.context,
             }),
             None,
@@ -840,7 +833,7 @@ pub async fn grab_at(cdp: Rc<CdpClient>, x: f64, y: f64) -> Result<Grab, String>
         &cdp,
         context,
         &format!(
-            "(function () {{ var g = window.__monocodeGrab; var el = document.elementFromPoint({x}, {y}); \
+            "(function () {{ var g = window.__socodeGrab; var el = document.elementFromPoint({x}, {y}); \
              while (el && el.shadowRoot) {{ var i = el.shadowRoot.elementFromPoint({x}, {y}); if (!i || i === el) break; el = i; }} \
              g.picked = el; return !!el; }})()"
         ),
@@ -920,7 +913,7 @@ pub async fn grab_node(cdp: Rc<CdpClient>, backend: i64) -> Result<Grab, String>
         &cdp,
         "Runtime.callFunctionOn",
         json!({
-            "functionDeclaration": "function () { window.__monocodeGrab.picked = this; }",
+            "functionDeclaration": "function () { window.__socodeGrab.picked = this; }",
             "objectId": object,
         }),
     )

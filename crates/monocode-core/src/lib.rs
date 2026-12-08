@@ -4,6 +4,7 @@ pub mod agent;
 pub mod api;
 pub mod app_access;
 pub mod app_dirs;
+pub mod app_env;
 pub mod automations;
 pub mod browser;
 pub mod catalog;

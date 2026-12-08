@@ -543,7 +543,13 @@ fn check_env_name(name: &str) -> Result<()> {
             "env \"{name}\" must be an uppercase variable name, or a prefix of at least 4 characters ending in *"
         )));
     }
-    if stem.starts_with("MONOCODE_") || stem.starts_with("DYLD_") || stem.starts_with("LD_") {
+    // A wildcard reaches every name it starts: `SOCO*` would reach the
+    // app's bridge tokens as surely as `SOCODE_*`.
+    let wildcard = name.ends_with('*');
+    if ["SOCODE_", "MONOCODE_", "DYLD_", "LD_"]
+        .iter()
+        .any(|prefix| stem.starts_with(prefix) || (wildcard && prefix.starts_with(stem)))
+    {
         return Err(Error::invalid(format!(
             "env \"{name}\" is set by SOCode or the loader and cannot be requested"
         )));
@@ -703,5 +709,23 @@ mod tests {
         std::fs::create_dir(dir.path().join("themes")).unwrap();
         std::fs::write(dir.path().join("themes/dracula.json"), "{}").unwrap();
         manifest.validate_files(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn the_apps_own_variables_cannot_be_requested_even_by_a_prefix() {
+        for refused in [
+            "SOCODE_BROWSER_TOKEN",
+            "MONOCODE_X",
+            "SOCODE_*",
+            "SOCO*",
+            "SOCOD*",
+            "MONO*",
+            "DYLD_*",
+        ] {
+            assert!(check_env_name(refused).is_err(), "{refused}");
+        }
+        for allowed in ["SOCOOL", "MONOLITH_*", "CLOUDSDK_*", "KUBECONFIG"] {
+            assert!(check_env_name(allowed).is_ok(), "{allowed}");
+        }
     }
 }

@@ -175,7 +175,7 @@ impl AppUpdate {
         cx.notify();
     }
 
-    /// A test run's log of what the driver reported (`MONOCODE_TEST_UPDATE_FEED_URL`).
+    /// A test run's log of what the driver reported (`SOCODE_TEST_UPDATE_FEED_URL`).
     fn trace(&self, event: &DriverEvent) {
         match event {
             DriverEvent::Received(_) | DriverEvent::ExtractProgress(_) => {}
@@ -192,7 +192,7 @@ impl AppUpdate {
         }
     }
 
-    /// `MONOCODE_TEST_UPDATE_AUTO=1` with a test feed: press Download, then
+    /// `SOCODE_TEST_UPDATE_AUTO=1` with a test feed: press Download, then
     /// Restart, as the user would, so the whole flow runs unattended.
     fn answer_for_test(&mut self, cx: &mut Context<Self>) {
         if matches!(
@@ -345,10 +345,10 @@ mod platform {
         !cfg!(debug_assertions)
     }
     /// `Some` in a test run against a local feed; `Some(true)` when it also
-    /// answers the card by itself (`MONOCODE_TEST_UPDATE_AUTO=1`).
+    /// answers the card by itself (`SOCODE_TEST_UPDATE_AUTO=1`).
     pub(super) fn test_run() -> Option<bool> {
         super::sparkle::test_feed_url()?;
-        Some(std::env::var("MONOCODE_TEST_UPDATE_AUTO").is_ok_and(|v| v == "1"))
+        Some(std::env::var("SOCODE_TEST_UPDATE_AUTO").is_ok_and(|v| v == "1"))
     }
 }
 

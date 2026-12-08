@@ -224,7 +224,7 @@ fn is_executable(path: &Path) -> bool {
 /// New native provider processes use a separate group for cancellation.
 pub fn isolate(command: &mut Command) {
     configure_child(command);
-    command.env("MONOCODE_HARNESS_PARENT", std::process::id().to_string());
+    command.env("SOCODE_HARNESS_PARENT", std::process::id().to_string());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -588,7 +588,7 @@ mod tests {
     /// Quitting is process-wide and one-way, so a test that quits runs alone in
     /// a fresh copy of this binary. True in that copy; the parent checks it.
     fn runs_alone(test: &str) -> bool {
-        const ALONE: &str = "MONOCODE_QUIT_TEST_ALONE";
+        const ALONE: &str = "SOCODE_QUIT_TEST_ALONE";
         if std::env::var_os(ALONE).is_some() {
             return true;
         }
@@ -646,7 +646,7 @@ mod tests {
     }
     #[test]
     fn provider_child_does_not_inherit_executor_signal_mask() {
-        const CHILD: &str = "MONOCODE_SIGNAL_REGRESSION_CHILD";
+        const CHILD: &str = "SOCODE_SIGNAL_REGRESSION_CHILD";
         unsafe {
             let mut mask = std::mem::zeroed();
             libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);

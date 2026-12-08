@@ -24,17 +24,17 @@ use serde_json::json;
 use super::{CdpClient, CdpEvent, Subscription};
 
 /// The binding the script reports through, in the page's main world.
-const BINDING: &str = "__monocodeMedia";
+const BINDING: &str = "__socodeMedia";
 /// What lets a held call go on: `(id, allowed)`.
-const READY: &str = "__monocodeMediaReady";
+const READY: &str = "__socodeMediaReady";
 
 /// Runs in every document of the page, in its main world, before the
 /// page's own scripts.
 const WATCHER: &str = r#"(function () {
-  if (typeof MediaDevices === "undefined" || window.__monocodeMediaReady) return;
-  var report = globalThis.__monocodeMedia;
+  if (typeof MediaDevices === "undefined" || window.__socodeMediaReady) return;
+  var report = globalThis.__socodeMedia;
   if (typeof report !== "function") return;
-  try { delete globalThis.__monocodeMedia; } catch (e) {}
+  try { delete globalThis.__socodeMedia; } catch (e) {}
   var original = MediaDevices.prototype.getUserMedia;
   if (typeof original !== "function") return;
   var held = new Map();
@@ -63,7 +63,7 @@ const WATCHER: &str = r#"(function () {
       return original.apply(self, args);
     });
   };
-  Object.defineProperty(window, "__monocodeMediaReady", {
+  Object.defineProperty(window, "__socodeMediaReady", {
     value: function (id, allowed) {
       var go = held.get(id);
       if (go) go(allowed);
@@ -273,7 +273,7 @@ mod tests {
     fn the_watcher_holds_get_user_media_and_can_refuse() {
         for needle in [
             "MediaDevices.prototype.getUserMedia = function",
-            "delete globalThis.__monocodeMedia",
+            "delete globalThis.__socodeMedia",
             "NotAllowedError",
             "setTimeout(function () { go(true); }, 60000)",
             READY,

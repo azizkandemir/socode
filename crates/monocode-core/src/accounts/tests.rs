@@ -172,7 +172,7 @@ for line in sys.stdin:
         print(json.dumps({'method':'turn/completed','params':{'turn':{'status':'completed'}}}), flush=True)
 "#).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let key = std::ffi::OsString::from("MONOCODE_CODEX_BINARY");
+    let key = std::ffi::OsString::from("SOCODE_CODEX_BINARY");
     let _restore = Binary(key.clone(), std::env::var_os(&key));
     unsafe {
         std::env::set_var(&key, &binary);
@@ -261,7 +261,7 @@ fn claude_entrypoint_label_is_opt_in_for_every_profile() {
         env[std::ffi::OsStr::new("CLAUDE_CODE_ENTRYPOINT")].map(|v| v.to_owned())
     };
     for profile in [Profile::default(), Profile::new("work-1", root.path())] {
-        assert_eq!(label(true, &profile), Some("monocode".into()));
+        assert_eq!(label(true, &profile), Some("socode".into()));
         assert_eq!(label(false, &profile), Some("sdk-cli".into()));
     }
 }

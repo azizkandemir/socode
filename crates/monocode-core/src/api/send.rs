@@ -74,7 +74,7 @@ impl Response {
 /// The body of a multipart request and the `Content-Type` that names its
 /// boundary.
 pub fn multipart_body(parts: &[MultipartPart]) -> Result<(Vec<u8>, String), ApiError> {
-    let boundary = format!("----MonocodeBoundary{}", uuid::Uuid::new_v4().simple());
+    let boundary = format!("----SOCodeBoundary{}", uuid::Uuid::new_v4().simple());
     let mut out: Vec<u8> = Vec::new();
     for part in parts {
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());

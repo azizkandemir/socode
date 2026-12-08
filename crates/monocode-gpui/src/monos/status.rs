@@ -13,7 +13,7 @@ struct Action {
 }
 define_class!(
     #[unsafe(super(NSMenuItem))]
-    #[name="MonocodeMonoMenuItem"]
+    #[name="SOCodeMonoMenuItem"]
     #[thread_kind=MainThreadOnly]
     #[ivars=Action]
     struct Item;

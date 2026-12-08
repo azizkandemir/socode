@@ -1,7 +1,7 @@
 //! The whole path with the real debugpy: a script started through the
 //! launcher the run feature uses, its debuggee in a terminal tab, a stop on
 //! a breakpoint, a local read from the variables rows, a step, a restart
-//! and the run to the end. Runs only with `MONOCODE_TEST_PYTHON` set to an
+//! and the run to the end. Runs only with `SOCODE_TEST_PYTHON` set to an
 //! interpreter that has debugpy; passes at once without it.
 use super::{breakpoints, launch::file_spawn, model::Control, sessions};
 use crate::{
@@ -37,7 +37,7 @@ fn wait(
 
 #[gpui::test]
 fn a_script_is_debugged_through_the_launcher_with_the_real_debugpy(cx: &mut TestAppContext) {
-    let Some(python) = std::env::var_os("MONOCODE_TEST_PYTHON").map(PathBuf::from) else {
+    let Some(python) = std::env::var_os("SOCODE_TEST_PYTHON").map(PathBuf::from) else {
         return;
     };
     cx.executor().allow_parking();

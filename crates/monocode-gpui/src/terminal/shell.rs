@@ -235,13 +235,9 @@ mod tests {
             .to_string_lossy()
             .to_ascii_lowercase();
         let command_args = if matches!(powershell.as_str(), "pwsh" | "powershell") {
-            vec![
-                "-NoProfile",
-                "-Command",
-                "Write-Output monocode-terminal-ok",
-            ]
+            vec!["-NoProfile", "-Command", "Write-Output socode-terminal-ok"]
         } else {
-            vec!["/D", "/C", "echo monocode-terminal-ok"]
+            vec!["/D", "/C", "echo socode-terminal-ok"]
         };
         let output = std::process::Command::new(shell)
             .args(args)
@@ -250,6 +246,6 @@ mod tests {
             .output()
             .expect("the selected Windows shell must start");
         assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("monocode-terminal-ok"));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("socode-terminal-ok"));
     }
 }

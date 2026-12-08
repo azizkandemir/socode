@@ -213,8 +213,8 @@ fn trampoline_executable() -> Option<PathBuf> {
     std::hint::black_box(&TRAMPOLINE);
     // Absolute: the child changes directory before it execs.
     let exe = std::env::current_exe().and_then(std::fs::canonicalize);
-    // MONOCODE_PTY_EXEC names it elsewhere (the integration test's build).
-    let helper = std::env::var_os("MONOCODE_PTY_EXEC")
+    // SOCODE_PTY_EXEC names it elsewhere (the integration test's build).
+    let helper = std::env::var_os("SOCODE_PTY_EXEC")
         .map(PathBuf::from)
         .or_else(|| Some(exe.as_ref().ok()?.parent()?.join(EXEC_HELPER)))
         .filter(|helper| super::is_executable(helper));

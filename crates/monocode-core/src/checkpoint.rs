@@ -965,9 +965,9 @@ fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
             git_command(root, args)
                 .env("GIT_INDEX_FILE", &index.0)
                 .env("GIT_AUTHOR_NAME", "SOCode")
-                .env("GIT_AUTHOR_EMAIL", "checkpoint@monocode.local")
+                .env("GIT_AUTHOR_EMAIL", "checkpoint@socode.local")
                 .env("GIT_COMMITTER_NAME", "SOCode")
-                .env("GIT_COMMITTER_EMAIL", "checkpoint@monocode.local"),
+                .env("GIT_COMMITTER_EMAIL", "checkpoint@socode.local"),
         )
     };
     if run_git(root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
@@ -1058,9 +1058,9 @@ fn overlay_baseline(
             git_command(root, args)
                 .env("GIT_INDEX_FILE", &index.0)
                 .env("GIT_AUTHOR_NAME", "SOCode")
-                .env("GIT_AUTHOR_EMAIL", "checkpoint@monocode.local")
+                .env("GIT_AUTHOR_EMAIL", "checkpoint@socode.local")
                 .env("GIT_COMMITTER_NAME", "SOCode")
-                .env("GIT_COMMITTER_EMAIL", "checkpoint@monocode.local"),
+                .env("GIT_COMMITTER_EMAIL", "checkpoint@socode.local"),
         )
     };
     run(&["read-tree", fresh])?;

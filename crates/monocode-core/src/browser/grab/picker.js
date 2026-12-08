@@ -1,13 +1,13 @@
 // Element grab, run in an isolated world of the page's
 // main frame: the page's scripts cannot see or change it. Defines
-// `window.__monocodeGrab`: `capture(node)` describes an element; `arm()`
+// `window.__socodeGrab`: `capture(node)` describes an element; `arm()`
 // shows the picker overlay; `wait()` resolves with "picked" or "cancelled";
 // `cancel()` and `teardown()` end it. Secrets are left out here and redacted
 // again in Rust (monocode_core::browser::grab).
 (function () {
   'use strict';
-  if (window.__monocodeGrab) {
-    try { window.__monocodeGrab.teardown(); } catch (e) {}
+  if (window.__socodeGrab) {
+    try { window.__socodeGrab.teardown(); } catch (e) {}
   }
 
   var TEXT_MAX = 200;
@@ -347,7 +347,7 @@
     host = box = label = top = current = null;
   }
 
-  var api = window.__monocodeGrab = {
+  var api = window.__socodeGrab = {
     picked: null,
     capture: capture,
     arm: arm,

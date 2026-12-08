@@ -289,11 +289,11 @@ mod tests {
         cx.simulate_keystrokes("cmd-alt-g");
         cx.run_until_parked();
         assert!(page.read_with(cx, |page, _| page.grabbing()));
-        assert!(peer.asked("window.__monocodeGrab.arm()"));
+        assert!(peer.asked("window.__socodeGrab.arm()"));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!page.read_with(cx, |page, _| page.grabbing()));
-        assert!(peer.asked("window.__monocodeGrab && window.__monocodeGrab.cancel()"));
+        assert!(peer.asked("window.__socodeGrab && window.__socodeGrab.cancel()"));
 
         // The toolbar's button: on, off, on again; a pick ends it.
         let button = cx.debug_bounds("browser-grab").expect("the grab button");

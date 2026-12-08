@@ -2,7 +2,7 @@
 //! a definition in another file and back, the Outline tab following the
 //! pane in front, the language servers chip, the project's settings and a
 //! project going away. The servers are scripted, except in the last test,
-//! which drives the real basedpyright when `MONOCODE_TEST_PYTHON` names an
+//! which drives the real basedpyright when `SOCODE_TEST_PYTHON` names an
 //! interpreter whose environment has it.
 use super::{tests::window, *};
 use crate::{
@@ -586,7 +586,7 @@ fn another_language_has_no_server_until_its_project_switches_it_on(cx: &mut Test
 fn real_basedpyright_reports_a_type_error_and_finds_a_definition_in_another_file(
     cx: &mut TestAppContext,
 ) {
-    let Some(python) = std::env::var_os("MONOCODE_TEST_PYTHON") else {
+    let Some(python) = std::env::var_os("SOCODE_TEST_PYTHON") else {
         return;
     };
     cx.executor().allow_parking();

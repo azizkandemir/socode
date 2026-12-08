@@ -1,4 +1,4 @@
-//! `MONOCODE_TEST_MONGO=host:port` runs these against a server (a throwaway
+//! `SOCODE_TEST_MONGO=host:port` runs these against a server (a throwaway
 //! `mongod` is enough); without it the server tests skip.
 
 use super::*;
@@ -7,7 +7,7 @@ use crate::db::runtime::runtime;
 use crate::db::source::DbKind;
 
 pub(crate) fn test_source(database: &str) -> Option<DataSource> {
-    let spec = std::env::var("MONOCODE_TEST_MONGO").ok()?;
+    let spec = std::env::var("SOCODE_TEST_MONGO").ok()?;
     let (host, port) = spec.rsplit_once(':')?;
     let mut source = DataSource::new_of(DbKind::MongoDb, "test");
     source.host = host.to_owned();

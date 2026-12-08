@@ -61,13 +61,18 @@ pub struct Plan {
     pub tasks: Vec<Task>,
 }
 pub const INSTRUCTIONS: &str = r#"Prepare an orchestration plan for the user's request. Inspect the project with read-only tools. Do not edit or launch workers yet. The user will review and start the plan in SOCode.
-Return a short explanation followed by exactly one JSON block between <monocode_orchestration> and </monocode_orchestration>.
+Return a short explanation followed by exactly one JSON block between <socode_orchestration> and </socode_orchestration>.
 Schema: {"title":"short title","summary":"approach","tasks":[{"id":"task-1","title":"assignment title","prompt":"complete self-contained instructions, validation and expected report","files":["src/path"],"depends_on":[]}]}
 Use 1 to 12 assignments, unique ASCII IDs, exact project-relative file or directory scopes ('.' for the whole project), and dependency IDs. Independent assignments may run concurrently (up to four); overlapping scopes run serially. Each worker uses this session's provider, model and access policy. Include verification in the assignments. Never claim that workers have already started."#;
 pub fn parse(text: &str) -> Result<Plan, String> {
-    let body = text
-        .split_once("<monocode_orchestration>")
-        .and_then(|(_, s)| s.split_once("</monocode_orchestration>").map(|(s, _)| s))
+    // `monocode_orchestration`: the tag before 2026-12-08, which a session
+    // prepared then may still answer with.
+    let body = ["socode_orchestration", "monocode_orchestration"]
+        .into_iter()
+        .find_map(|tag| {
+            text.split_once(&format!("<{tag}>"))
+                .and_then(|(_, s)| s.split_once(&format!("</{tag}>")).map(|(s, _)| s))
+        })
         .ok_or("The response did not include a task plan. Retry Orchestrator to prepare one.")?;
     if body.len() > 256 * 1024 {
         return Err("Task plan is too large.".into());
@@ -186,5 +191,18 @@ mod tests {
         assert!(validate(&plan).is_err());
         assert!(overlaps(&["src".into()], &["src/main.rs".into()]));
         assert!(!overlaps(&["src".into()], &["src2/main.rs".into()]));
+    }
+    #[test]
+    fn a_plan_is_read_under_the_current_tag_and_the_one_before() {
+        let json = r#"{"title":"Work","summary":"","tasks":[]}"#;
+        for tag in ["socode_orchestration", "monocode_orchestration"] {
+            let reply = format!("Here it is.\n<{tag}>{json}</{tag}>");
+            let parsed = parse(&reply).map(|plan| plan.title);
+            assert!(
+                !matches!(&parsed, Err(e) if e.contains("did not include")),
+                "{tag}: {parsed:?}"
+            );
+        }
+        assert!(parse("no plan").is_err());
     }
 }

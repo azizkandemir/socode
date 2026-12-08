@@ -9,13 +9,13 @@
 //   {t:"gone"}                            the sent form's password went away
 //   {t:"forms", password}                 whether the document shows one
 //
-// and fills saved logins on request: `__monocodePasswords.fill(user, pw,
+// and fills saved logins on request: `__socodePasswords.fill(user, pw,
 // field)`. Fields are named by random tokens kept here, never written onto
 // the page's nodes.
 (function () {
-  if (globalThis.__monocodePasswords) return;
+  if (globalThis.__socodePasswords) return;
   // Without the binding (a world made later to fill) nothing is reported.
-  var report = globalThis.__monocodePasswordsReport;
+  var report = globalThis.__socodePasswordsReport;
   function send(message) {
     if (typeof report !== "function") return;
     try { report(JSON.stringify(message)); } catch (e) {}
@@ -262,5 +262,5 @@
   }
 
   var SAME_DOCUMENT_MS = 6000;
-  globalThis.__monocodePasswords = { fill: fill };
+  globalThis.__socodePasswords = { fill: fill };
 })();

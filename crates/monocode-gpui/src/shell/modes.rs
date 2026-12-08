@@ -1682,7 +1682,7 @@ pub(super) fn markdown_link(title: &str, url: &str) -> String {
 // ---- Development hook ----
 
 impl Shell {
-    /// Development hook, not a user feature: with `MONOCODE_MODES_DEV=<file>`
+    /// Development hook, not a user feature: with `SOCODE_MODES_DEV=<file>`
     /// set, the app reads a command a script writes to the file, then
     /// removes it, and appends what it did to `<file>.log`:
     /// `mode dev|browser`, `tab <url>`, `favorite`, `tint <name>`,
@@ -1690,7 +1690,7 @@ impl Shell {
     /// `release`, `compact on|off` and `shot <png>`, a picture of the window
     /// drawn off screen (Chromium's pages are not in it).
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(file) = std::env::var_os("MONOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
+        let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
             return;
         };
         let file = std::path::PathBuf::from(file);

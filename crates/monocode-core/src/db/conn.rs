@@ -595,9 +595,9 @@ impl Connection {
 pub(crate) mod tests {
     use super::*;
 
-    /// `MONOCODE_TEST_PG=host:port:user:database`; tests needing a server skip without it.
+    /// `SOCODE_TEST_PG=host:port:user:database`; tests needing a server skip without it.
     pub(crate) fn test_source() -> Option<DataSource> {
-        let spec = std::env::var("MONOCODE_TEST_PG").ok()?;
+        let spec = std::env::var("SOCODE_TEST_PG").ok()?;
         let mut parts = spec.splitn(4, ':');
         let mut source = DataSource::new("test");
         source.host = parts.next()?.to_owned();

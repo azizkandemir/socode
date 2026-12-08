@@ -16,7 +16,7 @@ use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 define_class!(
     /// Borderless windows refuse the keyboard unless they say otherwise.
     #[unsafe(super(NSWindow))]
-    #[name = "MonocodeExtensionPopupWindow"]
+    #[name = "SOCodeExtensionPopupWindow"]
     #[thread_kind = MainThreadOnly]
     #[ivars = ()]
     struct PopupWindow;

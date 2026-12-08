@@ -59,7 +59,7 @@ Create worktree**, or the composer's "New worktree".
 
 - **Where they live.** New worktrees go under one root,
   `~/monocode/workspaces/<repository>/<name>`. Change it in **Settings →
-  Worktrees → Location**; the `MONOCODE_WORKTREE_ROOT` environment variable,
+  Worktrees → Location**; the `SOCODE_WORKTREE_ROOT` environment variable,
   when set, replaces the default. The same page sets a branch prefix, each
   project's default base and whether other worktrees are shown.
 - **Names and bases.** A worktree is named from the name you type (or the
@@ -169,7 +169,14 @@ Development stores `socode.db` under:
 | Linux | `$XDG_DATA_HOME/SOCode Development/`, or `~/.local/share/SOCode Development/` |
 | Windows | `%LOCALAPPDATA%\SOCode Development\` |
 
-`MONOCODE_NATIVE_DATA_DIR` overrides this development directory.
+`SOCODE_NATIVE_DATA_DIR` overrides this development directory.
+
+The app's environment variables are `SOCODE_*`; they were `MONOCODE_*` until
+2026-12-08. Every process the binary starts as turns an old name it was given
+into the new one first (`crates/monocode-core/src/app_env.rs`), so scripts and
+shell profiles that still set `MONOCODE_*` keep working. What other programs
+read (worktree setup scripts, plugins, the visual tools' executable in an
+agent's shell) is set under both names.
 
 Release builds open `SOCode/socode.db` under macOS Application
 Support, Linux's XDG data directory, or Windows' `%APPDATA%`. Every other file
@@ -245,7 +252,7 @@ A synthetic long-history fixture uses development data and makes no provider
 request:
 
 ```sh
-MONOCODE_NATIVE_DATA_DIR=/tmp/monocode-native-lab scripts/dev.sh -- --fixture
+SOCODE_NATIVE_DATA_DIR=/tmp/monocode-native-lab scripts/dev.sh -- --fixture
 ```
 
 Fixtures are refused with production data. Use a fresh temporary directory when

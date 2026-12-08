@@ -41,9 +41,9 @@ const LIST_ITEMS: usize = 5;
 /// Counts DOM changes and input events from now on, once per document;
 /// returns the count.
 const INSTALL: &str = r#"(() => {
-  let s = globalThis.__monocodeChanges;
+  let s = globalThis.__socodeChanges;
   if (!s) {
-    s = globalThis.__monocodeChanges = {n: 0, at: 0};
+    s = globalThis.__socodeChanges = {n: 0, at: 0};
     const bump = () => { s.n++; s.at = performance.now(); };
     new MutationObserver(bump).observe(document,
       {subtree: true, childList: true, attributes: true, characterData: true});
@@ -58,7 +58,7 @@ const INSTALL: &str = r#"(() => {
 fn quiet_probe() -> String {
     format!(
         r#"new Promise(resolve => {{
-  const s = globalThis.__monocodeChanges;
+  const s = globalThis.__socodeChanges;
   if (!s) {{ resolve(-1); return; }}
   const start = performance.now();
   const check = () => {{
@@ -147,7 +147,7 @@ async fn world(
         .cdp
         .call(
             "Page.createIsolatedWorld",
-            json!({"frameId": frame, "worldName": "monocode", "grantUniveralAccess": false}),
+            json!({"frameId": frame, "worldName": "socode", "grantUniveralAccess": false}),
             None,
         )
         .await;

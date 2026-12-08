@@ -224,7 +224,7 @@ define_class!(
             Retained::autorelease_return(NSArray::from_retained_slice(&rows))
         }
 
-        /// A local feed for testing (`MONOCODE_TEST_UPDATE_FEED_URL`), else
+        /// A local feed for testing (`SOCODE_TEST_UPDATE_FEED_URL`), else
         /// Info.plist's `SUFeedURL`.
         #[unsafe(method(feedURLStringForUpdater:))]
         fn feed_url(&self, _updater: &AnyObject) -> *mut NSString {
@@ -242,10 +242,10 @@ define_class!(
 );
 
 pub(crate) fn test_feed_url() -> Option<String> {
-    let value = std::env::var("MONOCODE_TEST_UPDATE_FEED_URL").ok()?;
+    let value = std::env::var("SOCODE_TEST_UPDATE_FEED_URL").ok()?;
     let url = appcast::test_feed_url(&value);
     if url.is_none() {
-        log::warn!("MONOCODE_TEST_UPDATE_FEED_URL must be a loopback http URL; ignored");
+        log::warn!("SOCODE_TEST_UPDATE_FEED_URL must be a loopback http URL; ignored");
     }
     url
 }

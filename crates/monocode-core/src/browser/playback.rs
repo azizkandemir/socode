@@ -30,16 +30,16 @@ use serde_json::json;
 use super::{CdpClient, CdpEvent, Subscription};
 
 /// The binding the script reports through, in the main world.
-const BINDING: &str = "__monocodePlaybackReport";
+const BINDING: &str = "__socodePlaybackReport";
 /// The command the script leaves on the top document's window.
-const COMMAND: &str = "__monocodePlayback";
+const COMMAND: &str = "__socodePlayback";
 
 /// Runs in every document of the page, in its main world, before the
 /// page's own scripts.
 const WATCHER: &str = r#"(function () {
-  var report = globalThis.__monocodePlaybackReport;
-  try { delete globalThis.__monocodePlaybackReport; } catch (e) {}
-  if (typeof report !== "function" || window.top !== window || window.__monocodePlayback) return;
+  var report = globalThis.__socodePlaybackReport;
+  try { delete globalThis.__socodePlaybackReport; } catch (e) {}
+  if (typeof report !== "function" || window.top !== window || window.__socodePlayback) return;
   var handlers = new Map();
   var session = navigator.mediaSession;
   if (session && typeof session.setActionHandler === "function") {
@@ -89,7 +89,7 @@ const WATCHER: &str = r#"(function () {
   // Waiting a moment tells the two apart.
   document.addEventListener("leavepictureinpicture", function () { later(300); }, true);
   setInterval(update, 1000);
-  Object.defineProperty(window, "__monocodePlayback", {
+  Object.defineProperty(window, "__socodePlayback", {
     value: function (action) {
       current = choose();
       var name = action;
@@ -341,7 +341,7 @@ mod tests {
         assert!(sent["expression"]
             .as_str()
             .unwrap()
-            .ends_with("__monocodePlayback('nexttrack')"));
+            .ends_with("__socodePlayback('nexttrack')"));
         assert!(watch.picture_in_picture(&cdp, true));
         let sent = &script.calls("Runtime.evaluate")[1];
         assert!(sent["expression"]

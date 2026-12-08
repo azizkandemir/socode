@@ -86,7 +86,7 @@ pub fn worker_script(manifest: &Manifest) -> String {
 }
 
 /// Names a page's programs use, fixed for the app's run: the binding the
-/// isolated world calls (`__monocode…`: the external CDP endpoint never
+/// isolated world calls (`__socode…`: the external CDP endpoint never
 /// shows the app's bindings), the function the app answers through,
 /// and the DOM event channel of the externally connectable relay.
 pub struct Names {
@@ -102,8 +102,8 @@ impl Names {
     pub fn new(id: &str, secret: &str) -> Self {
         Names {
             // One per extension: a session keeps one world per binding name.
-            binding: format!("__monocodeExt_{}", &id[..id.len().min(12)]),
-            recv: format!("__monocodeExtRecv_{secret}"),
+            binding: format!("__socodeExt_{}", &id[..id.len().min(12)]),
+            recv: format!("__socodeExtRecv_{secret}"),
             channel: format!("mcext-{id}-{secret}"),
             registry: format!("__mcextExternal_{secret}"),
             world: format!("SOCode extension {id}"),

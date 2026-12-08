@@ -20,8 +20,8 @@ const WORLD: &str = "monocode-life";
 /// Notes the user's edits until the form is submitted. A new document (a
 /// navigation) starts clean.
 const WATCH: &str = r#"(() => {
-  if (globalThis.__monocodeLife) return;
-  const life = (globalThis.__monocodeLife = { edited: false });
+  if (globalThis.__socodeLife) return;
+  const life = (globalThis.__socodeLife = { edited: false });
   const edit = (event) => {
     if (event.isTrusted) life.edited = true;
   };
@@ -32,7 +32,7 @@ const WATCH: &str = r#"(() => {
 
 /// What the probe asks the document.
 const PROBE: &str = r#"(() => {
-  const life = globalThis.__monocodeLife;
+  const life = globalThis.__socodeLife;
   const audible = [...document.querySelectorAll("video, audio")].some(
     (m) => !m.paused && !m.ended && !m.muted && m.volume > 0,
   );

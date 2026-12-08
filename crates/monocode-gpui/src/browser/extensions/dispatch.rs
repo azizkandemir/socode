@@ -1168,7 +1168,7 @@ async fn dev_eval(key: &InstanceKey, target: &str, expr: &str) -> Value {
     })
     .flatten();
     let Some(cdp) = cdp else {
-        return json!({"error": "no such host (is MONOCODE_BROWSER_EXT_DEV set?)"});
+        return json!({"error": "no such host (is SOCODE_BROWSER_EXT_DEV set?)"});
     };
     let session = if target == "background" {
         match cdp.call("Target.getTargets", json!({}), None).await {

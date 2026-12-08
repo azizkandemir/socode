@@ -383,8 +383,8 @@ done
 ```
 
 Then, for both copies, add an `LSEnvironment` dictionary to their
-Info.plist with `MONOCODE_NATIVE_DATA_DIR` (a temporary folder) and
-`MONOCODE_TEST_UPDATE_FEED_URL`, and sign them again (`codesign --force
+Info.plist with `SOCODE_NATIVE_DATA_DIR` (a temporary folder) and
+`SOCODE_TEST_UPDATE_FEED_URL`, and sign them again (`codesign --force
 --sign "Monocode Local Signing" …`): Sparkle opens the new version through
 Launch Services, which does not pass the shell's environment, and without
 them it would open the development data folder. Make the 0.16.1 disk image
@@ -394,8 +394,8 @@ sign it with `"$(scripts/fetch-sparkle.sh)/bin/sign_update" --ed-key-file
 $T/private.b64 <dmg>`, write an appcast as above whose enclosure points at
 `http://127.0.0.1:<port>/…`, serve the folder with `python3 -m http.server
 <port> --bind 127.0.0.1`, and start the 0.16.0 copy's executable with the
-same variables. `MONOCODE_TEST_UPDATE_FEED_URL` is honored only for a
+same variables. `SOCODE_TEST_UPDATE_FEED_URL` is honored only for a
 loopback `http` URL; with it, the app prints the driver's events to stderr,
-and `MONOCODE_TEST_UPDATE_AUTO=1` presses Download and Restart by itself.
+and `SOCODE_TEST_UPDATE_AUTO=1` presses Download and Restart by itself.
 Remove the test bundle's preferences afterwards (`defaults delete
 dev.socode.updatetest`).

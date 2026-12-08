@@ -1,10 +1,10 @@
 //! Provider trees a previous SOCode left running after a crash, force-quit
 //! or a quit that skipped `process::shutdown_all`. Ported from the earlier desktop app
-//! harness reaper. Every provider child carries `MONOCODE_HARNESS_PARENT`, so
+//! harness reaper. Every provider child carries `SOCODE_HARNESS_PARENT`, so
 //! only agent CLIs whose recorded parent is gone are killed.
 
 #[cfg(any(unix, test))]
-const PARENT: &str = "MONOCODE_HARNESS_PARENT";
+const PARENT: &str = "SOCODE_HARNESS_PARENT";
 
 #[cfg(any(unix, test))]
 #[derive(Debug, Clone)]
@@ -76,11 +76,17 @@ fn looks_like_agent(args: &str) -> bool {
 
 #[cfg(any(unix, test))]
 fn parent_from(buf: &[u8]) -> Option<u32> {
-    let needle = format!("{PARENT}=");
-    let start = buf
-        .windows(needle.len())
-        .position(|chunk| chunk == needle.as_bytes())?
-        + needle.len();
+    // `MONOCODE_HARNESS_PARENT`: agents an app from before 2026-12-08 started.
+    let (start, needle) = [PARENT.to_owned(), crate::app_env::legacy_name(PARENT)]
+        .into_iter()
+        .map(|name| format!("{name}="))
+        .find_map(|needle| {
+            let at = buf
+                .windows(needle.len())
+                .position(|chunk| chunk == needle.as_bytes())?;
+            Some((at, needle))
+        })?;
+    let start = start + needle.len();
     let digits = buf[start..]
         .iter()
         .take_while(|b| b.is_ascii_digit())
@@ -263,10 +269,12 @@ mod tests {
     #[test]
     fn reads_the_parent_from_an_environment_dump() {
         assert_eq!(
-            parent_from(b"codex app-server PATH=/usr/bin MONOCODE_HARNESS_PARENT=21504 HOME=/tmp"),
+            parent_from(b"codex app-server PATH=/usr/bin SOCODE_HARNESS_PARENT=21504 HOME=/tmp"),
             Some(21504)
         );
-        assert_eq!(parent_from(b"\0MONOCODE_HARNESS_PARENT=9\0"), Some(9));
+        assert_eq!(parent_from(b"\0SOCODE_HARNESS_PARENT=9\0"), Some(9));
+        // An agent an app from before 2026-12-08 started.
+        assert_eq!(parent_from(b"\0MONOCODE_HARNESS_PARENT=11\0"), Some(11));
         assert_eq!(parent_from(b"codex app-server"), None);
     }
 
@@ -275,7 +283,7 @@ mod tests {
     #[test]
     #[ignore]
     fn sleeping_agent() {
-        if std::env::var_os("MONOCODE_REAP_TEST").is_some() {
+        if std::env::var_os("SOCODE_REAP_TEST").is_some() {
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
     }
@@ -294,7 +302,7 @@ mod tests {
             .arg(&agent)
             .args(args)
             .env(PARENT, "2147483646")
-            .env("MONOCODE_REAP_TEST", "1")
+            .env("SOCODE_REAP_TEST", "1")
             .process_group(0)
             .output()
             .unwrap();
@@ -305,7 +313,7 @@ mod tests {
         let mut ours = std::process::Command::new(&agent)
             .args(args)
             .env(PARENT, std::process::id().to_string())
-            .env("MONOCODE_REAP_TEST", "1")
+            .env("SOCODE_REAP_TEST", "1")
             .stdout(std::process::Stdio::null())
             .process_group(0)
             .spawn()

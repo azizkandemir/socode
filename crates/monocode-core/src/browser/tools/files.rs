@@ -265,7 +265,7 @@ pub async fn upload(ctx: &Ctx, args: &Value) -> Reply {
         .call_in(
             session,
             "DOM.resolveNode",
-            json!({"backendNodeId": entry.backend, "objectGroup": "monocode"}),
+            json!({"backendNodeId": entry.backend, "objectGroup": "socode"}),
         )
         .await?;
     let object = object["object"]["objectId"].as_str().unwrap_or_default();

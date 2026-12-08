@@ -116,7 +116,7 @@ async fn connected(ctx: &Ctx, entry: &RefEntry, backend: i64) -> Result<bool, To
         ctx.cdp
             .call(
                 "DOM.resolveNode",
-                json!({"backendNodeId": backend, "objectGroup": "monocode"}),
+                json!({"backendNodeId": backend, "objectGroup": "socode"}),
                 session,
             )
             .await,
@@ -212,7 +212,7 @@ async fn covered_by(
     let object = |backend: i64| {
         ctx.cdp.call(
             "DOM.resolveNode",
-            json!({"backendNodeId": backend, "objectGroup": "monocode"}),
+            json!({"backendNodeId": backend, "objectGroup": "socode"}),
             None,
         )
     };
@@ -437,7 +437,7 @@ pub async fn fill(ctx: &Ctx, args: &Value) -> Reply {
         .call_in(
             session,
             "DOM.resolveNode",
-            json!({"backendNodeId": entry.backend, "objectGroup": "monocode"}),
+            json!({"backendNodeId": entry.backend, "objectGroup": "socode"}),
         )
         .await?;
     let object = object["object"]["objectId"].as_str().unwrap_or_default();
@@ -687,7 +687,7 @@ async fn scroller(ctx: &Ctx, entry: &RefEntry) -> Result<Option<Vec<Value>>, Too
         .cdp
         .call(
             "DOM.resolveNode",
-            json!({"backendNodeId": entry.backend, "objectGroup": "monocode"}),
+            json!({"backendNodeId": entry.backend, "objectGroup": "socode"}),
             session,
         )
         .await;

@@ -24,17 +24,17 @@ use serde_json::json;
 use super::{CdpClient, Subscription};
 
 /// The binding the wrapper reports through, in the page's main world.
-const BINDING: &str = "__monocodePasskey";
+const BINDING: &str = "__socodePasskey";
 /// What cancels the document's waiting requests; returns how many.
-const CANCEL: &str = "__monocodePasskeyCancel";
+const CANCEL: &str = "__socodePasskeyCancel";
 
 /// Runs in every document of the page, in its main world, before the
 /// page's own scripts.
 const WATCHER: &str = r#"(function () {
-  if (typeof CredentialsContainer === "undefined" || window.__monocodePasskeyCancel) return;
-  var report = globalThis.__monocodePasskey;
+  if (typeof CredentialsContainer === "undefined" || window.__socodePasskeyCancel) return;
+  var report = globalThis.__socodePasskey;
   if (typeof report !== "function") return;
-  try { delete globalThis.__monocodePasskey; } catch (e) {}
+  try { delete globalThis.__socodePasskey; } catch (e) {}
   var pending = new Map();
   var next = 0;
   var cancelled = function () {
@@ -75,7 +75,7 @@ const WATCHER: &str = r#"(function () {
   var credentials = CredentialsContainer.prototype;
   credentials.get = watch("get", credentials.get);
   credentials.create = watch("create", credentials.create);
-  Object.defineProperty(window, "__monocodePasskeyCancel", {
+  Object.defineProperty(window, "__socodePasskeyCancel", {
     value: function () {
       var n = pending.size;
       pending.forEach(function (controller) { controller.abort(cancelled()); });
@@ -398,7 +398,7 @@ mod tests {
             "credentials.create = watch(\"create\"",
             "mediation === \"conditional\"",
             "AbortSignal.any",
-            "delete globalThis.__monocodePasskey",
+            "delete globalThis.__socodePasskey",
             CANCEL,
         ] {
             assert!(WATCHER.contains(needle), "{needle}");

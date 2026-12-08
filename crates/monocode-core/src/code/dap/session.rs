@@ -240,7 +240,7 @@ impl Session {
             .request(
                 "initialize",
                 json!({
-                    "clientID": "monocode",
+                    "clientID": "socode",
                     "clientName": "SOCode",
                     "adapterID": session.adapter.id(),
                     "locale": "en",

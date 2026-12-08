@@ -181,7 +181,7 @@ async fn select_root(ctx: &Ctx, selector: &str) -> Result<i64, ToolOutput> {
     let found = ctx
         .call(
             "Runtime.evaluate",
-            json!({"expression": format!("document.querySelector({})", json!(selector)), "objectGroup": "monocode"}),
+            json!({"expression": format!("document.querySelector({})", json!(selector)), "objectGroup": "socode"}),
         )
         .await?;
     if found.get("exceptionDetails").is_some() {
@@ -521,7 +521,7 @@ async fn element_box(
                 ctx,
                 None,
                 "DOM.resolveNode",
-                json!({"backendNodeId": entry.backend, "objectGroup": "monocode"}),
+                json!({"backendNodeId": entry.backend, "objectGroup": "socode"}),
             )
             .await?;
             let Some(object) = object

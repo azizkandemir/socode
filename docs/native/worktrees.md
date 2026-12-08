@@ -38,13 +38,13 @@ session setting. Git is the source of truth for structure (`git worktree list
   (e.g. `origin/main`), `setup_approved_hash` (sha256 of trimmed setup script),
   `show_external` (bool, default false).
 - **Global prefs** (native settings key `worktree-prefs`): `root` (default
-  `~/monocode/workspaces`, or `$MONOCODE_WORKTREE_ROOT` when that environment variable is set
+  `~/monocode/workspaces`, or `$SOCODE_WORKTREE_ROOT` when that environment variable is set
   and non-empty), `branch_prefix` (`none` default | `git-username` | `custom:<p>`).
 
 ## 2. Core API (`monocode_core::worktree`, new module dir)
 
 ```
-layout::default_root() -> PathBuf                     // $MONOCODE_WORKTREE_ROOT or ~/monocode/workspaces
+layout::default_root() -> PathBuf                     // $SOCODE_WORKTREE_ROOT or ~/monocode/workspaces
 layout::repo_dir(root, main) -> PathBuf               // root/<basename(main) minus .git>
 naming::slug(name) -> Result<String>                  // see §3
 naming::branch_for(slug, prefix, cwd) -> String
@@ -134,9 +134,10 @@ call just created, delete meta; never touch pre-existing branches.
   Otherwise it is not run and the creation warns "The setup script in the new worktree differs
   from the one shown; it was not run." Runner written to
   `$(git rev-parse --git-path monocode/setup-runner.sh)` (`#!/usr/bin/env bash`, `set -e`, chmod 755),
-  run in a dock terminal titled "Setup" in the new worktree, with env `MONOCODE_ROOT_PATH`,
-  `MONOCODE_WORKTREE_PATH`, `MONOCODE_WORKSPACE_NAME` plus Orca aliases `ORCA_ROOT_PATH`,
-  `ORCA_WORKTREE_PATH`, `ORCA_WORKSPACE_NAME`.
+  run in a dock terminal titled "Setup" in the new worktree, with env `SOCODE_ROOT_PATH`,
+  `SOCODE_WORKTREE_PATH`, `SOCODE_WORKSPACE_NAME`, the same under their names before
+  2026-12-08 (`MONOCODE_*`), plus Orca aliases `ORCA_ROOT_PATH`, `ORCA_WORKTREE_PATH`,
+  `ORCA_WORKSPACE_NAME`.
 
 ## 6. Removal
 
@@ -233,7 +234,7 @@ call just created, delete meta; never touch pre-existing branches.
 
 ## 9. Test isolation
 
-`layout::default_root()` honours `MONOCODE_WORKTREE_ROOT` (set and non-empty) before the home
+`layout::default_root()` honours `SOCODE_WORKTREE_ROOT` (set and non-empty) before the home
 directory. Tests never write to the real `~/monocode`: `layout::isolate_for_tests()` sets the
 variable once per process to `<temp>/monocode-test-<pid>/monocode/workspaces` unless the
 environment already sets it. monocode-core calls it from `default_root()` under `cfg(test)` and

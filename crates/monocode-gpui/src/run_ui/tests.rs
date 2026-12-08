@@ -3,7 +3,7 @@
 //! exercised without Python: the dock tab, the registry, the last run, the
 //! header's menu, the gutter's markers, the footer's Actions menu and its
 //! dialogs, the chip and quick open. One test, gated on
-//! `MONOCODE_TEST_PYTHON`, runs real pytest.
+//! `SOCODE_TEST_PYTHON`, runs real pytest.
 mod dialog;
 mod footer;
 mod groups;
@@ -1004,7 +1004,7 @@ fn an_agents_run_gets_a_tab_that_says_who_started_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_real_pytest_test_runs_from_its_marker(cx: &mut TestAppContext) {
-    let Ok(python) = std::env::var("MONOCODE_TEST_PYTHON") else {
+    let Ok(python) = std::env::var("SOCODE_TEST_PYTHON") else {
         return;
     };
     let venv = Path::new(&python).parent().and_then(Path::parent).unwrap();

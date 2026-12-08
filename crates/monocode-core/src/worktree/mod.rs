@@ -6,7 +6,7 @@
 //! Public API (all errors are user-facing `String`s):
 //!
 //! ```text
-//! layout::default_root() -> PathBuf                                   // $MONOCODE_WORKTREE_ROOT or ~/monocode/workspaces
+//! layout::default_root() -> PathBuf                                   // $SOCODE_WORKTREE_ROOT or ~/monocode/workspaces
 //! layout::repo_dir(root: &Path, main: &Path) -> PathBuf               // root/<basename(main) minus .git>
 //! layout::main_checkout(cwd: &Path) -> Result<PathBuf, String>        // first `worktree list` entry
 //!

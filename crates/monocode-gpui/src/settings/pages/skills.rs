@@ -404,7 +404,7 @@ impl SettingsView {
                                         .child(if skill.scope == "user" {
                                             "PERSONAL"
                                         } else if skill.scope == "builtin" {
-                                            "MONOCODE"
+                                            "SOCODE"
                                         } else {
                                             "PROJECT"
                                         }),

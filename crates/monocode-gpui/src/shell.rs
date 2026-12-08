@@ -7954,8 +7954,8 @@ impl Render for Shell {
             #[cfg(feature = "selftest")]
             self.start_code_selftest(window, cx);
             // For measuring the browser: a page at this address on launch,
-            // with its docked DevTools if `MONOCODE_BROWSER_OPEN_DEVTOOLS=1`.
-            if let Some(url) = std::env::var("MONOCODE_BROWSER_OPEN")
+            // with its docked DevTools if `SOCODE_BROWSER_OPEN_DEVTOOLS=1`.
+            if let Some(url) = std::env::var("SOCODE_BROWSER_OPEN")
                 .ok()
                 .filter(|url| !url.is_empty())
             {
@@ -7963,7 +7963,7 @@ impl Render for Shell {
                 window.defer(cx, move |window, cx| {
                     this.update(cx, |this, cx| {
                         this.new_browser_pane(Some(url), window, cx);
-                        if std::env::var("MONOCODE_BROWSER_OPEN_DEVTOOLS").as_deref() == Ok("1") {
+                        if std::env::var("SOCODE_BROWSER_OPEN_DEVTOOLS").as_deref() == Ok("1") {
                             this.open_dev_tools_when_ready(cx);
                         }
                     });
@@ -9647,7 +9647,7 @@ mod tests {
                 assert_eq!(appearance.color, Some(COLORS[4]));
                 assert_eq!(appearance.mascot.as_deref(), Some("cat"));
                 appearance.background = Some(Background {
-                    path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/monocode.png").into(),
+                    path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/socode.png").into(),
                     ..Default::default()
                 });
                 assert!(
@@ -9865,7 +9865,7 @@ mod tests {
                         path.into(),
                         ProjectAppearance {
                             background: Some(Background {
-                                path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/monocode.png")
+                                path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/socode.png")
                                     .into(),
                                 effect: Effect::Dither,
                                 ..Default::default()

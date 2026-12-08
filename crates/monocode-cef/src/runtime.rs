@@ -109,16 +109,16 @@ struct AppConfig {
     fido_log: bool,
 }
 
-/// `MONOCODE_BROWSER_FIDO_LOG=1` (development hook): Chromium's own log of
+/// `SOCODE_BROWSER_FIDO_LOG=1` (development hook): Chromium's own log of
 /// passkey requests and Bluetooth (its `chrome://device-log` entries, such
 /// as "Bluetooth authorized: 3" or "Discovery session started.") goes to
 /// the log file too, for telling why a phone does not connect.
 fn fido_log() -> bool {
-    std::env::var("MONOCODE_BROWSER_FIDO_LOG").is_ok_and(|v| v == "1")
+    std::env::var("SOCODE_BROWSER_FIDO_LOG").is_ok_and(|v| v == "1")
 }
 
 wrap_app! {
-    struct MonocodeApp {
+    struct SOCodeApp {
         config: AppConfig,
     }
 
@@ -156,13 +156,13 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<cef::BrowserProcessHandler> {
-            Some(MonocodeBrowserProcessHandler::new(self.config.clone()))
+            Some(SOCodeBrowserProcessHandler::new(self.config.clone()))
         }
     }
 }
 
 wrap_browser_process_handler! {
-    struct MonocodeBrowserProcessHandler {
+    struct SOCodeBrowserProcessHandler {
         config: AppConfig,
     }
 
@@ -203,10 +203,10 @@ pub const BATTERY_SAVER_PREF: &str = "performance_tuning.battery_saver_mode.stat
 /// limits every page to 30 fps at once, the shown one and the ones agents
 /// drive included (it throttles all frame sinks). The app's Battery Saver
 /// freezes pages out of sight instead (monocode-gpui, `browser/lifecycle.rs`).
-/// `MONOCODE_BROWSER_CHROMIUM_BATTERY_SAVER=<0-3>` sets Chromium's state
+/// `SOCODE_BROWSER_CHROMIUM_BATTERY_SAVER=<0-3>` sets Chromium's state
 /// instead, for measuring (development hook).
 fn apply_battery_saver() {
-    let state = std::env::var("MONOCODE_BROWSER_CHROMIUM_BATTERY_SAVER")
+    let state = std::env::var("SOCODE_BROWSER_CHROMIUM_BATTERY_SAVER")
         .ok()
         .and_then(|v| v.trim().parse::<i32>().ok())
         .filter(|state| (0..=3).contains(state))
@@ -357,7 +357,7 @@ fn platform_start(config: &RuntimeConfig) -> Result<(), StartError> {
         ..Default::default()
     };
 
-    let mut app = MonocodeApp::new(AppConfig {
+    let mut app = SOCodeApp::new(AppConfig {
         framework_dir: framework_dir.to_string_lossy().into_owned(),
         mock_keychain: config.mock_keychain,
         fido_log: fido_log(),

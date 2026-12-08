@@ -686,11 +686,7 @@ impl Conversation {
             notification_cancelled: false,
             remote_control: Default::default(),
             draft_hint: false,
-            model: std::env::var(format!(
-                "MONOCODE_{}_MODEL",
-                summary.provider.to_uppercase()
-            ))
-            .ok(),
+            model: std::env::var(format!("SOCODE_{}_MODEL", summary.provider.to_uppercase())).ok(),
             resolved_model: None,
             settings: Settings {
                 account,
@@ -2225,7 +2221,7 @@ impl Conversation {
             }
             return;
         }
-        if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
+        if std::env::var_os("SOCODE_NATIVE_TRACE").is_some() {
             eprintln!("native settings session={} action={id}", self.summary.id);
         }
         if let Some(mode) = id.strip_prefix("access:") {
@@ -2439,7 +2435,7 @@ impl Conversation {
             return false;
         }
         let changed_model = self.summary.provider != picked.0.id() || self.model != picked.1;
-        if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
+        if std::env::var_os("SOCODE_NATIVE_TRACE").is_some() {
             eprintln!(
                 "native model session={} provider={} model={:?}",
                 self.summary.id,
@@ -3730,20 +3726,20 @@ impl Conversation {
     }
 }
 
-/// For profiling without clicking: with `MONOCODE_PERF_PROMPT=<text>`, the
+/// For profiling without clicking: with `SOCODE_PERF_PROMPT=<text>`, the
 /// first chat created switches to Claude and sends that text once, a few
 /// seconds after launch. scripts/perf/frame-run.sh sets it. It only runs
-/// while `MONOCODE_CLAUDE_BINARY` replaces `claude`, so it never reaches a
+/// while `SOCODE_CLAUDE_BINARY` replaces `claude`, so it never reaches a
 /// real provider.
 fn perf_prompt(cx: &mut Context<Conversation>) {
     static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(prompt) = std::env::var("MONOCODE_PERF_PROMPT")
+    let Some(prompt) = std::env::var("SOCODE_PERF_PROMPT")
         .ok()
         .filter(|prompt| !prompt.is_empty())
     else {
         return;
     };
-    if std::env::var_os("MONOCODE_CLAUDE_BINARY").is_none()
+    if std::env::var_os("SOCODE_CLAUDE_BINARY").is_none()
         || SENT.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
         return;

@@ -326,8 +326,8 @@ fn the_picker_arms_then_yields_the_pick_or_nothing_when_left() {
     let evaluated: Vec<String> = (script.calls("Runtime.evaluate").iter())
         .map(|p| p["expression"].as_str().unwrap_or("").to_owned())
         .collect();
-    assert!(evaluated[0].contains("__monocodeGrab"), "the picker's code");
-    assert_eq!(evaluated[1], "window.__monocodeGrab.arm()");
+    assert!(evaluated[0].contains("__socodeGrab"), "the picker's code");
+    assert_eq!(evaluated[1], "window.__socodeGrab.arm()");
     assert!(
         (script.calls("Runtime.evaluate").iter()).all(|p| p["contextId"] == 7),
         "all in the isolated world"

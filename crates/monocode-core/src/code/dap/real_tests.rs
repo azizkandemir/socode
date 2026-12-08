@@ -1,5 +1,5 @@
 //! The debugger against the real debugpy. These need an interpreter with
-//! debugpy and pytest installed, named by `MONOCODE_TEST_PYTHON`; without
+//! debugpy and pytest installed, named by `SOCODE_TEST_PYTHON`; without
 //! the variable they pass without doing anything.
 use super::adapter::{Console, LaunchOptions};
 use super::breakpoints::{Breakpoint, BreakpointStatus, BreakpointStore, ExceptionFilters};
@@ -25,7 +25,7 @@ struct Project {
 /// A scratch project with these files, or `None` when the real tools are
 /// not to be used.
 fn project(files: &[(&str, &str)]) -> Option<Project> {
-    let python = PathBuf::from(std::env::var_os("MONOCODE_TEST_PYTHON")?);
+    let python = PathBuf::from(std::env::var_os("SOCODE_TEST_PYTHON")?);
     let folder = tempfile::tempdir().unwrap();
     // The debugger reports resolved paths; breakpoints must be set on them.
     let root = folder.path().canonicalize().unwrap();
@@ -62,7 +62,7 @@ impl Project {
             command: command.into(),
             args: args.iter().map(|arg| arg.to_string()).collect(),
             cwd: self.root.clone(),
-            env: vec![("MONOCODE_DEBUG_TEST".into(), "yes".into())],
+            env: vec![("SOCODE_DEBUG_TEST".into(), "yes".into())],
         }
     }
 
@@ -111,7 +111,7 @@ def work(n):
 
 
 result = work(21)
-print('done', result, os.environ.get('MONOCODE_DEBUG_TEST'))
+print('done', result, os.environ.get('SOCODE_DEBUG_TEST'))
 sys.exit(4)
 ";
 

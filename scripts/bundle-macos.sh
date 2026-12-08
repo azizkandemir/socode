@@ -169,7 +169,7 @@ mkdir -p "$native_frameworks"
 # the bundle: Chromium's macOS sandbox lets the helpers read only inside the
 # app. It comes from the CEF SDK cef-dll-sys fetched for this build, so it is
 # the exact build the app was compiled against.
-native_cef="${MONOCODE_CEF_FRAMEWORK:-}"
+native_cef="${SOCODE_CEF_FRAMEWORK:-${MONOCODE_CEF_FRAMEWORK:-}}"
 if [ -z "$native_cef" ]; then
   native_cef_version="$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' crates/monocode-gpui/Cargo.lock)"
   case "$(lipo -archs "$native_binary" 2>/dev/null || uname -m)" in
@@ -179,8 +179,9 @@ if [ -z "$native_cef" ]; then
   esac
   native_cef="${CEF_PATH:-crates/monocode-gpui/target/cef-sdk}/$native_cef_version/cef_macos_$native_cef_arch/Chromium Embedded Framework.framework"
   # The same CEF version built with H.264/AAC, when one is pinned
-  # (scripts/fetch-cef-codecs.sh); MONOCODE_CEF_CODECS=0 keeps the CDN build.
-  if [ "${MONOCODE_CEF_CODECS:-1}" != 0 ]; then
+  # (scripts/fetch-cef-codecs.sh); SOCODE_CEF_CODECS=0 keeps the CDN build
+  # (MONOCODE_CEF_* before 2026-12-08).
+  if [ "${SOCODE_CEF_CODECS:-${MONOCODE_CEF_CODECS:-1}}" != 0 ]; then
     if native_cef_codecs="$(bash scripts/fetch-cef-codecs.sh "$native_cef_version" "$native_cef_arch")"; then
       native_cef="$native_cef_codecs"
     else

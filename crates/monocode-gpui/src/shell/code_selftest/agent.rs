@@ -12,8 +12,7 @@ use monocode_core::code::services::services;
 impl Driver {
     /// The tool environment of the session, then answers until told to quit.
     pub(super) async fn hold(&mut self, cx: &mut Cx) {
-        let Some(folder) = std::env::var_os("MONOCODE_CODE_SELFTEST_HOLD").map(PathBuf::from)
-        else {
+        let Some(folder) = std::env::var_os("SOCODE_CODE_SELFTEST_HOLD").map(PathBuf::from) else {
             return;
         };
         self.open(cx, SCRIPT).await;

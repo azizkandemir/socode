@@ -22,7 +22,7 @@ pub const KEYCHAIN_SERVICE: &str = "dev.socode.desktop.browser-passwords";
 
 /// Development hook: keep the key in this file instead of the Keychain
 /// (insecure; for test runs of the app with a throwaway data folder).
-pub const KEY_FILE_ENV: &str = "MONOCODE_BROWSER_PASSWORDS_KEY_FILE";
+pub const KEY_FILE_ENV: &str = "SOCODE_BROWSER_PASSWORDS_KEY_FILE";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyError {

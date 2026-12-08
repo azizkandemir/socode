@@ -183,7 +183,7 @@ impl AssetSource for Assets {
    "kanban"=>include_bytes!("../assets/hugeicons/kanban.svg"),
    "arrow-left-2"=>include_bytes!("../assets/hugeicons/arrow-left-2.svg"),
    "arrow-right-2"=>include_bytes!("../assets/hugeicons/arrow-right-2.svg"),
-   "monocode.png"=>include_bytes!("../assets/monocode.png"),
+   "socode.png"=>include_bytes!("../assets/socode.png"),
    // The onboarding: the app icon and the welcome page's backdrop.
    "app-icon-dark.png"=>include_bytes!("../assets/app-icon-dark.png"),
    "onboarding-welcome.jpg"=>include_bytes!("../assets/onboarding-welcome.jpg"),

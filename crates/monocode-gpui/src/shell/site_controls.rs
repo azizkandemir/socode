@@ -127,7 +127,7 @@ impl Shell {
             // Kept with the conversation, as pasted images are.
             let dir = locked(&store)?
                 .thread_attachments_dir(id)?
-                .unwrap_or_else(|| std::env::temp_dir().join("monocode-attachments"));
+                .unwrap_or_else(|| std::env::temp_dir().join("socode-attachments"));
             write_capture(&dir, &name, &shot.png)
         });
         cx.spawn(async move |this, cx| {

@@ -206,12 +206,12 @@ struct Output {
     value: Option<serde_json::Value>,
 }
 
-const PLAN_KEY: &str = "__monocode_plan";
+const PLAN_KEY: &str = "__socode_plan";
 
 fn evaluate(context: &Context, source: &str, db: &str) -> Result<Evaluated, DbError> {
     let json = context.with(|ctx| {
         let run = || -> rquickjs::Result<String> {
-            let function: Function = ctx.globals().get("__monocodeEval")?;
+            let function: Function = ctx.globals().get("__socodeEval")?;
             function.call((source, db))
         };
         run().map_err(|error| match error {

@@ -12,10 +12,10 @@
 //! the UI (the updater, [`feed_parameters`]) reads it from the folder alone.
 //!
 //! Only the installed app counts: debug builds and runs on any other data
-//! folder (`MONOCODE_NATIVE_DATA_DIR`, `--dev-data`, a custom database) send
+//! folder (`SOCODE_NATIVE_DATA_DIR`, `--dev-data`, a custom database) send
 //! nothing, so development never shows up in the numbers.
-//! `MONOCODE_USAGE_COUNTS=1` counts such a run anyway (to test against a
-//! local server, with `MONOCODE_USAGE_URL`); `MONOCODE_USAGE_COUNTS=0` turns
+//! `SOCODE_USAGE_COUNTS=1` counts such a run anyway (to test against a
+//! local server, with `SOCODE_USAGE_URL`); `SOCODE_USAGE_COUNTS=0` turns
 //! counting off for any run.
 use std::{
     path::{Path, PathBuf},
@@ -134,9 +134,9 @@ pub fn install_id(data_dir: &Path) -> Option<String> {
 }
 
 /// Whether this run counts: the installed app's data folder in a release
-/// build, unless `MONOCODE_USAGE_COUNTS` says otherwise.
+/// build, unless `SOCODE_USAGE_COUNTS` says otherwise.
 pub fn counted(data_dir: &Path) -> bool {
-    match std::env::var("MONOCODE_USAGE_COUNTS").as_deref() {
+    match std::env::var("SOCODE_USAGE_COUNTS").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
         _ => !cfg!(debug_assertions) && data_dir == crate::app_dirs::installed_data_dir(),
@@ -202,7 +202,7 @@ pub fn start_heartbeat(data_dir: PathBuf) {
     if !counted(&data_dir) || STARTED.set(()).is_err() {
         return;
     }
-    let url = std::env::var("MONOCODE_USAGE_URL").unwrap_or_else(|_| HEARTBEAT_URL.into());
+    let url = std::env::var("SOCODE_USAGE_URL").unwrap_or_else(|_| HEARTBEAT_URL.into());
     let _ = std::thread::Builder::new()
         .name("usage-heartbeat".into())
         .spawn(move || {
@@ -293,7 +293,7 @@ mod tests {
         // Tests are debug builds on a temporary folder: never counted unless
         // the environment asks for it.
         let dir = tempfile::tempdir().unwrap();
-        if std::env::var_os("MONOCODE_USAGE_COUNTS").is_none() {
+        if std::env::var_os("SOCODE_USAGE_COUNTS").is_none() {
             assert!(!counted(dir.path()));
             assert!(feed_parameters(dir.path()).is_empty());
         }

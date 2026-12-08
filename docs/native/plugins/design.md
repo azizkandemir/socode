@@ -96,7 +96,7 @@ existing rule in `CLAUDE.md`.
 | Host process | `monocode-gpui plugin-host` (subcommand, like `code-mcp`) |
 | CLI | `monocode-gpui plugin <command>` |
 | MCP server for agents | `socode_plugins` |
-| Environment variables | `MONOCODE_PLUGIN_*` |
+| Environment variables | `SOCODE_PLUGIN_*` |
 | Keychain service for plugin secrets | `dev.socode.desktop.plugins` (`dev.usemono.gpui.plugins` before 2026-12-06; moved at startup) |
 | Web tier scheme | `socode-plugin://<key>/<path>` |
 | Agent skill | `socode-plugin-authoring` |
@@ -416,7 +416,7 @@ languages, agents, cloud, data, productivity, other), `runtime` (`node`,
 (`{url, sha256, size}` per target), `limits.memoryMiB` (16–256, script
 only), `isolate` (script only: own host process). Targets: `darwin-arm64`,
 `darwin-x64`, `linux-x64`, `linux-arm64`, `windows-x64`. `env` entries are
-uppercase names or prefixes of ≥4 characters ending in `*`; `MONOCODE_*`,
+uppercase names or prefixes of ≥4 characters ending in `*`; `SOCODE_*`,
 `DYLD_*`, `LD_*` are refused. A plugin may declare a higher tier than its
 contributions need, never a lower one.
 

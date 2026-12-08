@@ -1,5 +1,5 @@
 //! The manager against the real basedpyright and ruff. These need a Python
-//! environment with both installed: point `MONOCODE_TEST_PYTHON` at its
+//! environment with both installed: point `SOCODE_TEST_PYTHON` at its
 //! interpreter. Without it they pass without doing anything.
 use super::client::CancelToken;
 use super::manager::{DocumentContext, Manager, ManagerOptions};
@@ -41,7 +41,7 @@ struct Project {
 
 /// A two-file project and the toolchain of the test interpreter's venv.
 fn project() -> Option<Project> {
-    let python = PathBuf::from(std::env::var_os("MONOCODE_TEST_PYTHON")?);
+    let python = PathBuf::from(std::env::var_os("SOCODE_TEST_PYTHON")?);
     let bin = python.parent()?.to_path_buf();
     let folder = tempfile::tempdir().ok()?;
     let root = folder.path().canonicalize().ok()?;

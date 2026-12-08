@@ -3,8 +3,8 @@
 //! reports were dropped, so a window that stopped repainting left no trace.
 //! Warnings from every crate, plus the macOS window's info lines, go to
 //! `~/Library/Logs/SOCode/gpui.log`. A run with a data folder of
-//! its own (`MONOCODE_NATIVE_DATA_DIR`, tests and development runs) logs
-//! into `<that folder>/Logs` instead, and `MONOCODE_NATIVE_LOG_DIR` names
+//! its own (`SOCODE_NATIVE_DATA_DIR`, tests and development runs) logs
+//! into `<that folder>/Logs` instead, and `SOCODE_NATIVE_LOG_DIR` names
 //! the folder outright: such runs never write the user's log.
 use std::{
     collections::HashMap,
@@ -31,10 +31,10 @@ struct State {
 
 /// Where the log goes (see the module's documentation).
 fn directory() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("MONOCODE_NATIVE_LOG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("SOCODE_NATIVE_LOG_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    if let Some(data) = std::env::var_os("MONOCODE_NATIVE_DATA_DIR").filter(|d| !d.is_empty()) {
+    if let Some(data) = std::env::var_os("SOCODE_NATIVE_DATA_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(data).join("Logs"));
     }
     Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/SOCode"))

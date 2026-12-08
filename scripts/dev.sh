@@ -69,7 +69,7 @@ stop_app() {
 start_app() {
   control="$(mktemp -u "${TMPDIR:-/tmp}/socode-dev.XXXXXX")"
   mkfifo "$control"
-  MONOCODE_DEV_RELOAD=1 "$executable" "$@" < "$control" &
+  SOCODE_DEV_RELOAD=1 "$executable" "$@" < "$control" &
   app_pid=$!
   # Held open, so the app's input ends only when it is told to quit.
   exec 3> "$control"

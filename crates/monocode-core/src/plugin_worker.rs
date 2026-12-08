@@ -114,19 +114,29 @@ pub fn environment(spec: &Spec, app: &HashMap<String, String>) -> BTreeMap<Strin
                 Some(prefix) => name.starts_with(prefix),
                 None => wanted == name,
             });
-        if ENV_ALLOWLIST.contains(&name.as_str()) || name.starts_with("LC_") || requested {
+        // The app's own variables (bridge endpoints and tokens) never go to
+        // a plugin, whatever its manifest asks for.
+        let app_own = name.starts_with(crate::app_env::PREFIX)
+            || name.starts_with(crate::app_env::LEGACY_PREFIX);
+        if !app_own
+            && (ENV_ALLOWLIST.contains(&name.as_str()) || name.starts_with("LC_") || requested)
+        {
             env.insert(name.clone(), value.clone());
         }
     }
-    env.insert("MONOCODE_PLUGIN_KEY".into(), spec.key.clone());
-    env.insert(
-        "MONOCODE_PLUGIN_DATA".into(),
-        spec.data_dir.to_string_lossy().into_owned(),
-    );
-    env.insert(
-        "MONOCODE_PLUGIN_API".into(),
-        socode_plugins::PLUGIN_API.to_string(),
-    );
+    let own = [
+        ("SOCODE_PLUGIN_KEY", spec.key.clone()),
+        (
+            "SOCODE_PLUGIN_DATA",
+            spec.data_dir.to_string_lossy().into_owned(),
+        ),
+        ("SOCODE_PLUGIN_API", socode_plugins::PLUGIN_API.to_string()),
+    ];
+    for (name, value) in own {
+        // Plugins written before 2026-12-08 read `MONOCODE_PLUGIN_*`.
+        env.insert(crate::app_env::legacy_name(name), value.clone());
+        env.insert(name.into(), value);
+    }
     env
 }
 
@@ -1042,8 +1052,33 @@ while True:
         assert!(env.contains_key("CLOUDSDK_CONFIG") && env.contains_key("LC_ALL"));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert_eq!(
+            env.get("SOCODE_PLUGIN_KEY").map(String::as_str),
+            Some("local.py")
+        );
+        // Plugins written before 2026-12-08 read the old names.
+        assert_eq!(
             env.get("MONOCODE_PLUGIN_KEY").map(String::as_str),
             Some("local.py")
         );
+    }
+
+    #[test]
+    fn the_apps_own_variables_never_reach_a_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = spec(dir.path(), "\"go\"");
+        // A manifest from before the check below could still ask this.
+        spec.manifest.env = vec!["SOCO*".into(), "MONO*".into()];
+        let app: HashMap<String, String> = [
+            ("SOCODE_BROWSER_TOKEN", "secret"),
+            ("MONOCODE_BROWSER_TOKEN", "secret"),
+            ("SOCOOL", "fine"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let env = environment(&spec, &app);
+        assert!(!env.contains_key("SOCODE_BROWSER_TOKEN"));
+        assert!(!env.contains_key("MONOCODE_BROWSER_TOKEN"));
+        assert_eq!(env.get("SOCOOL").map(String::as_str), Some("fine"));
     }
 }

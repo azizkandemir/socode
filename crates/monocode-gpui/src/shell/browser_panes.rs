@@ -11,7 +11,7 @@ impl Shell {
         locked(&self.store)
             .ok()
             .and_then(|store| store.data_dir().map(|dir| dir.join("Browser")))
-            .unwrap_or_else(|| std::env::temp_dir().join("monocode-browser"))
+            .unwrap_or_else(|| std::env::temp_dir().join("socode-browser"))
     }
 
     pub(super) fn browser_page(
@@ -243,7 +243,7 @@ impl Shell {
         }
     }
 
-    /// Development hook (`MONOCODE_BROWSER_OPEN_DEVTOOLS`): the focused
+    /// Development hook (`SOCODE_BROWSER_OPEN_DEVTOOLS`): the focused
     /// page's DevTools open once its page can be inspected.
     pub(super) fn open_dev_tools_when_ready(&mut self, cx: &mut Context<Self>) {
         let Some(pane) = self.workspace.active else {

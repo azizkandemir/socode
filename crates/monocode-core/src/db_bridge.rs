@@ -41,10 +41,10 @@ use std::{
 };
 
 const MAX_WIRE_BYTES: usize = 1_048_576;
-const ENV_ENDPOINT: &str = "MONOCODE_DB_ENDPOINT";
-const ENV_TOKEN: &str = "MONOCODE_DB_TOKEN";
-const ENV_SESSION: &str = "MONOCODE_DB_SESSION";
-const ENV_EXECUTABLE: &str = "MONOCODE_DB_EXECUTABLE";
+const ENV_ENDPOINT: &str = "SOCODE_DB_ENDPOINT";
+const ENV_TOKEN: &str = "SOCODE_DB_TOKEN";
+const ENV_SESSION: &str = "SOCODE_DB_SESSION";
+const ENV_EXECUTABLE: &str = "SOCODE_DB_EXECUTABLE";
 const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
 
 pub const SERVER_NAME: &str = "socode_db";
@@ -1442,10 +1442,10 @@ mod tests {
 
     const APP: &str = "/work/app";
 
-    /// `MONOCODE_BRIDGE_TEST_PG=host:port`: a server where `postgres` logs in without
+    /// `SOCODE_BRIDGE_TEST_PG=host:port`: a server where `postgres` logs in without
     /// a password. Tests needing it skip without it.
     fn test_pg() -> Option<(String, u16)> {
-        let spec = std::env::var("MONOCODE_BRIDGE_TEST_PG").ok()?;
+        let spec = std::env::var("SOCODE_BRIDGE_TEST_PG").ok()?;
         let (host, port) = spec.rsplit_once(':')?;
         Some((host.to_owned(), port.parse().ok()?))
     }
@@ -1687,7 +1687,7 @@ mod tests {
         }
         assert!(matches!(seen[0].phase, Phase::Started));
         assert!(seen[1].result.as_ref().is_some_and(|r| r.rows.len() == 1));
-        let write = json!({"source":"pg","statement":"create table monocode_mcp_probe(a int)"});
+        let write = json!({"source":"pg","statement":"create table socode_mcp_probe(a int)"});
         let error = forward(&env, "db_query", write.clone()).unwrap_err();
         assert!(error.contains("read-only"), "{error}");
         // A session setting of one call does not reach the next.
@@ -1708,10 +1708,10 @@ mod tests {
         // PostgreSQL itself lets `explain analyze create table … as` through
         // a read-only session; the rolled-back transaction undoes it.
         for (tool, statement) in [
-            ("db_explain", "create table monocode_mcp_probe as select 1"),
+            ("db_explain", "create table socode_mcp_probe as select 1"),
             (
                 "db_query",
-                "explain analyze create table monocode_mcp_probe as select 1",
+                "explain analyze create table socode_mcp_probe as select 1",
             ),
             ("db_query", "set transaction read write"),
         ] {
@@ -1723,7 +1723,7 @@ mod tests {
             let probe = forward(
                 &env,
                 "db_query",
-                json!({"source":"pg","statement":"select to_regclass('monocode_mcp_probe') is null as gone"}),
+                json!({"source":"pg","statement":"select to_regclass('socode_mcp_probe') is null as gone"}),
             )
             .unwrap();
             assert!(probe.contains(r#"[["t"]]"#), "after {statement}: {probe}");
@@ -1733,7 +1733,7 @@ mod tests {
         let text = forward(
             &env,
             "db_execute",
-            json!({"source":"pg","statement":"drop table monocode_mcp_probe"}),
+            json!({"source":"pg","statement":"drop table socode_mcp_probe"}),
         )
         .unwrap();
         assert!(text.contains("\"columns\""), "{text}");

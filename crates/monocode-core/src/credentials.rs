@@ -105,13 +105,13 @@ mod tests {
     #[test]
     fn test_builds_keep_credentials_in_memory_between_entries() {
         let account = "credentials-test-account";
-        super::entry("com.monocode.test", account)
+        super::entry("dev.socode.test", account)
             .unwrap()
             .set_password("secret")
             .unwrap();
-        let again = super::entry("com.monocode.test", account).unwrap();
+        let again = super::entry("dev.socode.test", account).unwrap();
         assert_eq!(again.get_password().unwrap(), "secret");
-        let other = super::entry("com.monocode.test", "someone-else").unwrap();
+        let other = super::entry("dev.socode.test", "someone-else").unwrap();
         assert!(matches!(other.get_password(), Err(keyring::Error::NoEntry)));
     }
 }

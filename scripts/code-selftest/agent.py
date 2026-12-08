@@ -2,7 +2,7 @@
 """Steps 11 and 12: the code tools driven the way a provider does, and what
 an app killed in the middle of a debug session leaves behind.
 
-Used by run.py. A held development build (MONOCODE_CODE_SELFTEST_HOLD names a
+Used by run.py. A held development build (SOCODE_CODE_SELFTEST_HOLD names a
 folder) writes the environment its session's agent process would get; this
 starts `monocode-gpui code-mcp` with it and speaks MCP over stdio. What the
 app shows meanwhile is asked of the app through files in that folder.
@@ -28,9 +28,9 @@ class Held:
         self.result = f"{self.folder}/result.json"
         self.app = run.start_app(
             {
-                "MONOCODE_CODE_SELFTEST": self.result,
-                "MONOCODE_CODE_SELFTEST_SHOTS": run.SHOTS,
-                "MONOCODE_CODE_SELFTEST_HOLD": self.folder,
+                "SOCODE_CODE_SELFTEST": self.result,
+                "SOCODE_CODE_SELFTEST_SHOTS": run.SHOTS,
+                "SOCODE_CODE_SELFTEST_HOLD": self.folder,
             },
             f"{self.folder}/app.log",
         )

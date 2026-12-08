@@ -209,7 +209,7 @@ fn on_gui_path(path: PathBuf) -> PathBuf {
     process::program_on_path(&path, crate::scm::shell::gui_search_path())
 }
 pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
-    let key = format!("MONOCODE_{}_BINARY", kind.id().to_uppercase());
+    let key = format!("SOCODE_{}_BINARY", kind.id().to_uppercase());
     if let Some(path) = std::env::var_os(key).filter(|s| !s.is_empty()) {
         return Some(on_gui_path(path.into()));
     }
@@ -1767,7 +1767,7 @@ fn run_operation(
         && !request.settings.text_only)
         .then(lifecycle::claude_session_id);
     #[cfg(unix)]
-    if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
+    if std::env::var_os("SOCODE_NATIVE_TRACE").is_some() {
         unsafe {
             let mut signals = std::mem::zeroed();
             libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
@@ -1870,7 +1870,7 @@ fn run_operation(
         } else if protocol.request.kind == Kind::Codex {
             write_json(
                 &mut stdin,
-                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"monocode_native","title":"SOCode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}}),
+                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"socode_native","title":"SOCode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}}),
             )?;
         } else {
             write_json(
@@ -1947,7 +1947,7 @@ fn run_operation(
                         }
                         Err(e) => return Err(format!("Invalid provider JSON: {e}")),
                     };
-                    if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
+                    if std::env::var_os("SOCODE_NATIVE_TRACE").is_some() {
                         let method = value["method"].as_str().unwrap_or("");
                         let item = &value["params"]["item"];
                         if !method.is_empty()

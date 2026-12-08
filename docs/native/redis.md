@@ -138,7 +138,7 @@ databases that are opened.
 - Unit (`monocode-core`): the tokenizer (quotes, escapes, comments), replies → `QueryResult`,
   classification, `INFO` parsing, folding and listing keys, pickles (including shared and
   self-referencing objects).
-- Integration: with `MONOCODE_TEST_REDIS=host:port`, the tests connect to a real server and
+- Integration: with `SOCODE_TEST_REDIS=host:port`, the tests connect to a real server and
   check commands, `SCAN`, key details, cancelling, `SELECT`, read-only refusals and bulk
   actions. Use a throwaway `redis-server` (its own port and directory): the tests write to and
   flush databases 12–15 of it.

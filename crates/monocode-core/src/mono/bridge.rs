@@ -119,9 +119,9 @@ impl Server {
     }
     pub fn environment(&self, session: i64) -> HashMap<String, String> {
         HashMap::from([
-            ("MONOCODE_APP_ENDPOINT".into(), self.endpoint.clone()),
-            ("MONOCODE_APP_TOKEN".into(), token(&self.secret, session)),
-            ("MONOCODE_APP_SESSION".into(), session.to_string()),
+            ("SOCODE_APP_ENDPOINT".into(), self.endpoint.clone()),
+            ("SOCODE_APP_TOKEN".into(), token(&self.secret, session)),
+            ("SOCODE_APP_SESSION".into(), session.to_string()),
         ])
     }
 }
@@ -231,15 +231,15 @@ pub fn client(args: &[String]) -> Result<Value, String> {
 /// One authenticated request to the running app, with the capability this
 /// provider process inherited.
 fn call(action: String, input: Value, request_id: String) -> Result<Value, String> {
-    let endpoint: SocketAddr = std::env::var("MONOCODE_APP_ENDPOINT")
+    let endpoint: SocketAddr = std::env::var("SOCODE_APP_ENDPOINT")
         .map_err(|_| "App access is unavailable outside a Mono's provider process")?
         .parse()
         .map_err(|_| "Invalid app endpoint")?;
     if !endpoint.ip().is_loopback() {
         return Err("App access requires a local endpoint".into());
     }
-    let token = std::env::var("MONOCODE_APP_TOKEN").map_err(|_| "App capability missing")?;
-    let session = std::env::var("MONOCODE_APP_SESSION")
+    let token = std::env::var("SOCODE_APP_TOKEN").map_err(|_| "App capability missing")?;
+    let session = std::env::var("SOCODE_APP_SESSION")
         .map_err(|_| "App session missing")?
         .parse()
         .map_err(|_| "Invalid app session")?;
@@ -284,9 +284,9 @@ pub const LEGACY_MCP_SERVER: &str = "monocode_app";
 /// capability and projects, so it needs no second permission check.
 pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__socode_app";
 const ENV_KEYS: [&str; 3] = [
-    "MONOCODE_APP_ENDPOINT",
-    "MONOCODE_APP_TOKEN",
-    "MONOCODE_APP_SESSION",
+    "SOCODE_APP_ENDPOINT",
+    "SOCODE_APP_TOKEN",
+    "SOCODE_APP_SESSION",
 ];
 
 fn configured(environment: &HashMap<String, String>) -> bool {
@@ -500,8 +500,8 @@ mod capability_tests {
     #[test]
     fn capability_is_bound_to_its_session_and_only_authenticated_calls_reach_the_app() {
         let (server, rx) = Server::start().unwrap();
-        let credential = server.environment(7)["MONOCODE_APP_TOKEN"].clone();
-        assert_ne!(credential, server.environment(8)["MONOCODE_APP_TOKEN"]);
+        let credential = server.environment(7)["SOCODE_APP_TOKEN"].clone();
+        assert_ne!(credential, server.environment(8)["SOCODE_APP_TOKEN"]);
         assert!(send(&server, 8, credential.clone())
             .join()
             .unwrap()

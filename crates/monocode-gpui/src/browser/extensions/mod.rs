@@ -516,7 +516,7 @@ pub(crate) fn check_updates(by_user: bool) {
 }
 
 /// Development hooks for driving the layer from scripts (never in a
-/// release's normal use): with `MONOCODE_BROWSER_EXT_DEV=<dir>` the layer
+/// release's normal use): with `SOCODE_BROWSER_EXT_DEV=<dir>` the layer
 /// writes `<dir>/state.json` (instances, contexts, tabs, action state) and
 /// runs commands written to `<dir>/cmd` (one JSON object per line; results
 /// in `<dir>/out.jsonl`): `{"install": "<id or url>"}`, `{"enable": id,
@@ -527,7 +527,7 @@ pub(crate) mod dev {
     use std::path::PathBuf;
 
     pub(crate) fn dir() -> Option<PathBuf> {
-        std::env::var_os("MONOCODE_BROWSER_EXT_DEV").map(PathBuf::from)
+        std::env::var_os("SOCODE_BROWSER_EXT_DEV").map(PathBuf::from)
     }
 
     pub(super) fn start() {

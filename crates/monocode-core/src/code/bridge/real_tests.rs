@@ -1,6 +1,6 @@
 //! The bridge end to end against the real basedpyright, ruff, pytest and
 //! debugpy, every call going over the bridge's own wire. These need an
-//! interpreter with those installed, named by `MONOCODE_TEST_PYTHON`;
+//! interpreter with those installed, named by `SOCODE_TEST_PYTHON`;
 //! without the variable they pass without doing anything.
 use super::tests::{Stage, SESSION};
 use super::*;
@@ -57,7 +57,7 @@ print("the answer is", answer)
 /// A small Python project whose terminal setup names the test
 /// interpreter's virtual environment, or `None` without real tools.
 fn project() -> Option<Stage> {
-    let python = PathBuf::from(std::env::var_os("MONOCODE_TEST_PYTHON")?);
+    let python = PathBuf::from(std::env::var_os("SOCODE_TEST_PYTHON")?);
     let venv = python.parent()?.parent()?.to_string_lossy().into_owned();
     Some(Stage::new(
         &[
@@ -173,7 +173,7 @@ fn diagnostics_and_navigation_come_from_the_real_servers() {
 
 #[test]
 fn a_missing_language_server_is_named_with_what_to_install() {
-    if std::env::var_os("MONOCODE_TEST_PYTHON").is_none() {
+    if std::env::var_os("SOCODE_TEST_PYTHON").is_none() {
         return;
     }
     // The same project without its virtual environment and with nothing on

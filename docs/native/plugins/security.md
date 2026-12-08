@@ -238,13 +238,15 @@ A `native` process gets a built environment, not the app's:
 
 - Always: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`,
   `TMPDIR`, `SSH_AUTH_SOCK`.
-- Set by the host: `MONOCODE_PLUGIN_KEY`, `MONOCODE_PLUGIN_DATA` (its data
-  folder), `MONOCODE_PLUGIN_API` (API major).
+- Set by the host: `SOCODE_PLUGIN_KEY`, `SOCODE_PLUGIN_DATA` (its data
+  folder), `SOCODE_PLUGIN_API` (API major), and the same under their names
+  before 2026-12-08 (`MONOCODE_PLUGIN_*`).
 - The variables the manifest lists in `env`, each shown on the consent
   screen. Names only; values come from the app's environment and, if the user
   turns it on for that plugin, the project's terminal setup
   (`terminal_setup`).
-- Never: other `MONOCODE_*` variables (bridge endpoints and tokens), provider
+- Never: other `SOCODE_*` or `MONOCODE_*` variables (bridge endpoints and
+  tokens), whatever the manifest asks for, provider
   API keys, anything not listed.
 
 The process is started with `posix_spawn` through `monocode_core::process`,

@@ -41,10 +41,10 @@ pub use schema::{tool_definitions, Tool, TOOLS};
 const MAX_WIRE_BYTES: usize = 1_048_576;
 /// No answer is longer than this; what a tool has beyond it is cut and said so.
 const MAX_RESPONSE_BYTES: usize = 30_000;
-const ENV_ENDPOINT: &str = "MONOCODE_CODE_ENDPOINT";
-const ENV_TOKEN: &str = "MONOCODE_CODE_TOKEN";
-const ENV_SESSION: &str = "MONOCODE_CODE_SESSION";
-const ENV_EXECUTABLE: &str = "MONOCODE_CODE_EXECUTABLE";
+const ENV_ENDPOINT: &str = "SOCODE_CODE_ENDPOINT";
+const ENV_TOKEN: &str = "SOCODE_CODE_TOKEN";
+const ENV_SESSION: &str = "SOCODE_CODE_SESSION";
+const ENV_EXECUTABLE: &str = "SOCODE_CODE_EXECUTABLE";
 const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
 const SUBCOMMAND: &str = "code-mcp";
 

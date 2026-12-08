@@ -29,12 +29,13 @@ pub fn hash(script: &str) -> String {
         .collect()
 }
 
-/// `MONOCODE_*` variables plus the Orca aliases.
+/// `SOCODE_*` variables, their names before 2026-12-08 (`MONOCODE_*`) and
+/// the Orca aliases: setup scripts written for any of them keep working.
 pub fn env(main: &Path, worktree: &Path, name: &str) -> Vec<(String, String)> {
     let main = main.to_string_lossy().into_owned();
     let worktree = worktree.to_string_lossy().into_owned();
     let mut out = Vec::new();
-    for prefix in ["MONOCODE", "ORCA"] {
+    for prefix in ["SOCODE", "MONOCODE", "ORCA"] {
         out.push((format!("{prefix}_ROOT_PATH"), main.clone()));
         out.push((format!("{prefix}_WORKTREE_PATH"), worktree.clone()));
         out.push((format!("{prefix}_WORKSPACE_NAME"), name.to_owned()));
@@ -124,7 +125,7 @@ mod tests {
         assert_eq!((p.script.as_str(), p.approved), ("echo main", false));
         // The worktree's own config wins.
         let script =
-            "echo \"$MONOCODE_WORKSPACE_NAME|$ORCA_ROOT_PATH|$MONOCODE_WORKTREE_PATH\" > out.txt";
+            "echo \"$SOCODE_WORKSPACE_NAME|$ORCA_ROOT_PATH|$MONOCODE_WORKTREE_PATH\" > out.txt";
         std::fs::write(
             wt.join("socode.yaml"),
             format!("scripts:\n  setup: |\n    {script}\n"),
@@ -137,6 +138,9 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "SOCODE_ROOT_PATH",
+                "SOCODE_WORKTREE_PATH",
+                "SOCODE_WORKSPACE_NAME",
                 "MONOCODE_ROOT_PATH",
                 "MONOCODE_WORKTREE_PATH",
                 "MONOCODE_WORKSPACE_NAME",

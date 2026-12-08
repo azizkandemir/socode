@@ -1266,7 +1266,7 @@ fn small_pieces() {
 fn restored_tabs_are_listed_before_they_load_and_load_when_attached() {
     let h = Harness::new();
     let (page, target) = h.add_unloaded(PROJECT, "http://localhost:3000/cart", "Cart");
-    let stand_in = format!("MONOCODE-UNLOADED-{page}");
+    let stand_in = format!("SOCODE-UNLOADED-{page}");
 
     // Listed with the saved address and title, under a stand-in id.
     let (_, body) = h.get("/json/list");
@@ -1332,7 +1332,7 @@ fn a_restored_tab_loads_for_attach_to_target_and_its_own_socket() {
     let h = Harness::new();
     let (first, target) = h.add_unloaded(PROJECT, "http://localhost:3000/", "Shop");
     let mut client = h.browser();
-    let stand_in = format!("MONOCODE-UNLOADED-{first}");
+    let stand_in = format!("SOCODE-UNLOADED-{first}");
     let answer = client.call(
         "Target.attachToTarget",
         json!({"targetId": stand_in, "flatten": true}),
@@ -1345,7 +1345,7 @@ fn a_restored_tab_loads_for_attach_to_target_and_its_own_socket() {
     assert_eq!(h.loads(first), 1);
 
     let (second, _) = h.add_unloaded(PROJECT, "http://localhost:3000/b", "B");
-    let path = format!("{}/devtools/page/MONOCODE-UNLOADED-{second}", h.prefix());
+    let path = format!("{}/devtools/page/SOCODE-UNLOADED-{second}", h.prefix());
     let mut page = Client::connect(h.port(), &path, &[]).unwrap();
     let answer = page.call("Runtime.evaluate", json!({"expression": "1+1"}), None);
     assert_eq!(answer["result"]["result"]["value"], 2, "{answer}");
@@ -1359,7 +1359,7 @@ fn a_restored_tab_loads_for_attach_to_target_and_its_own_socket() {
     let (third, _) = h.add_unloaded(PROJECT, "http://localhost:3000/c", "C");
     let answer = client.call(
         "Target.closeTarget",
-        json!({"targetId": format!("MONOCODE-UNLOADED-{third}")}),
+        json!({"targetId": format!("SOCODE-UNLOADED-{third}")}),
         None,
     );
     assert_eq!(answer["result"]["success"], true, "{answer}");

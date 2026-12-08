@@ -111,7 +111,7 @@ pub fn legacy_installed_data_dir() -> PathBuf {
     installed_base().join(LEGACY_INSTALLED_DIR)
 }
 
-/// The development data folder (without `MONOCODE_NATIVE_DATA_DIR`).
+/// The development data folder (without `SOCODE_NATIVE_DATA_DIR`).
 pub fn development_data_dir() -> PathBuf {
     development_base().join(DEVELOPMENT_DIR)
 }

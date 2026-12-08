@@ -27,7 +27,7 @@ static CLICKS: Mutex<VecDeque<Target>> = Mutex::new(VecDeque::new());
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "MonoCodeNativeNotificationDelegate"]
+    #[name = "SOCodeNativeNotificationDelegate"]
     struct Delegate;
     unsafe impl NSObjectProtocol for Delegate {}
     unsafe impl UNUserNotificationCenterDelegate for Delegate {

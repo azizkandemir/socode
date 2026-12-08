@@ -64,8 +64,8 @@ impl Shell {
     }
 
     fn browser_grab_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        if std::env::var_os("MONOCODE_BROWSER_GRAB_DEV").is_some() {
-            eprintln!("MONOCODE_BROWSER_GRAB_DEV: failed: {message}");
+        if std::env::var_os("SOCODE_BROWSER_GRAB_DEV").is_some() {
+            eprintln!("SOCODE_BROWSER_GRAB_DEV: failed: {message}");
         }
         self.notification_state
             .browser_grab
@@ -101,15 +101,15 @@ impl Shell {
             // Kept with the conversation, as pasted images are.
             let dir = locked(&store)?
                 .thread_attachments_dir(id)?
-                .unwrap_or_else(|| std::env::temp_dir().join("monocode-attachments"));
+                .unwrap_or_else(|| std::env::temp_dir().join("socode-attachments"));
             files.write(&dir)
         });
         cx.spawn(async move |this, cx| {
             let written = work.await;
             let _ = this.update(cx, |this, cx| match written {
                 Ok(paths) => {
-                    if std::env::var_os("MONOCODE_BROWSER_GRAB_DEV").is_some() {
-                        eprintln!("MONOCODE_BROWSER_GRAB_DEV: chat {id} got {paths:?}");
+                    if std::env::var_os("SOCODE_BROWSER_GRAB_DEV").is_some() {
+                        eprintln!("SOCODE_BROWSER_GRAB_DEV: chat {id} got {paths:?}");
                     }
                     view.update(cx, |chat, cx| chat.attach_files(paths, cx));
                     this.pending_chat_reveal = Some(id);
@@ -123,7 +123,7 @@ impl Shell {
     }
 
     /// Development hook, not a user feature: with
-    /// `MONOCODE_BROWSER_GRAB_DEV=<file>` set, the app reads a command a
+    /// `SOCODE_BROWSER_GRAB_DEV=<file>` set, the app reads a command a
     /// script writes to the file, then removes it: `grab <pane> <x> <y>`
     /// grabs at a point of the view as the context menu's "Send to Agent"
     /// does, `pick <pane>` starts or stops the picker as ⌥⌘G does, and
@@ -132,7 +132,7 @@ impl Shell {
     /// to Agent"), `print <pane>` (⌘P), `mute <pane> <0|1>` and `audio
     /// <pane>`, which logs whether the page plays sound and is muted.
     pub(super) fn start_browser_grab_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(file) = std::env::var_os("MONOCODE_BROWSER_GRAB_DEV").filter(|f| !f.is_empty())
+        let Some(file) = std::env::var_os("SOCODE_BROWSER_GRAB_DEV").filter(|f| !f.is_empty())
         else {
             return;
         };
@@ -153,11 +153,11 @@ impl Shell {
                 let alive = this.update_in(cx, |this, window, cx| {
                     let Some(&pane) = words.first() else { return };
                     let Some(page) = this.browser_page(pane, cx) else {
-                        eprintln!("MONOCODE_BROWSER_GRAB_DEV: no page {pane}");
+                        eprintln!("SOCODE_BROWSER_GRAB_DEV: no page {pane}");
                         return;
                     };
                     eprintln!(
-                        "MONOCODE_BROWSER_GRAB_DEV: {} on {pane}, for chat {:?}",
+                        "SOCODE_BROWSER_GRAB_DEV: {} on {pane}, for chat {:?}",
                         command.trim(),
                         this.browser_grab_target(pane)
                     );
@@ -171,12 +171,12 @@ impl Shell {
                         ("selected", []) => page.grab_selected(cx),
                         ("print", []) => page.print(),
                         ("audio", []) => eprintln!(
-                            "MONOCODE_BROWSER_GRAB_DEV: audible {} muted {} (Chromium: {:?})",
+                            "SOCODE_BROWSER_GRAB_DEV: audible {} muted {} (Chromium: {:?})",
                             page.audible(),
                             page.muted(),
                             page.view_muted()
                         ),
-                        _ => eprintln!("MONOCODE_BROWSER_GRAB_DEV: unknown command"),
+                        _ => eprintln!("SOCODE_BROWSER_GRAB_DEV: unknown command"),
                     });
                 });
                 if alive.is_err() {

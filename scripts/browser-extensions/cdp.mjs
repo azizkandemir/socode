@@ -1,5 +1,5 @@
 // Evaluates an expression in a page through the app's external CDP endpoint
-// (MONOCODE_BROWSER_AGENT_DEV's file): node cdp.mjs <agent.json> <url-part> '<expr>' [shot.png]
+// (SOCODE_BROWSER_AGENT_DEV's file): node cdp.mjs <agent.json> <url-part> '<expr>' [shot.png]
 import { readFileSync, writeFileSync } from "node:fs";
 const [file, part, expr, shot] = process.argv.slice(2);
 const dev = JSON.parse(readFileSync(file, "utf8"));

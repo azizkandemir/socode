@@ -289,7 +289,7 @@ impl Shell {
         let importer = crate::browser::import::importer(cx);
         let root = (self.browser_data_dir())
             .map(|dir| dir.join("Browser"))
-            .unwrap_or_else(|| std::env::temp_dir().join("monocode-browser"));
+            .unwrap_or_else(|| std::env::temp_dir().join("socode-browser"));
         let list = cx.background_executor().spawn({
             let importer = importer.clone();
             async move { importer.discover() }

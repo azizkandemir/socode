@@ -217,7 +217,7 @@ impl Backlog {
 }
 
 fn trace() -> bool {
-    std::env::var_os("MONOCODE_NATIVE_TRACE").is_some()
+    std::env::var_os("SOCODE_NATIVE_TRACE").is_some()
 }
 
 impl Protocol {

@@ -300,9 +300,9 @@ impl Life {
 
 /// Whether the Mac's battery is low: below Apple's early warning (22%)
 /// while on battery, or Low Power Mode is on. False when it cannot tell.
-/// `MONOCODE_BROWSER_BATTERY_LOW=1` says yes (development hook).
+/// `SOCODE_BROWSER_BATTERY_LOW=1` says yes (development hook).
 pub(crate) fn battery_low() -> bool {
-    if std::env::var("MONOCODE_BROWSER_BATTERY_LOW").as_deref() == Ok("1") {
+    if std::env::var("SOCODE_BROWSER_BATTERY_LOW").as_deref() == Ok("1") {
         return true;
     }
     #[cfg(target_os = "macos")]
@@ -347,10 +347,10 @@ mod mac {
     }
 }
 
-/// `MONOCODE_BROWSER_DISCARD_AFTER_SECS` (development hook): Memory Saver
+/// `SOCODE_BROWSER_DISCARD_AFTER_SECS` (development hook): Memory Saver
 /// discards after this many seconds, whatever the setting says.
 pub(crate) fn discard_secs_override() -> Option<u64> {
-    std::env::var("MONOCODE_BROWSER_DISCARD_AFTER_SECS")
+    std::env::var("SOCODE_BROWSER_DISCARD_AFTER_SECS")
         .ok()?
         .trim()
         .parse()

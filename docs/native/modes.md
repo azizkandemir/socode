@@ -537,7 +537,7 @@ light themes). In Dev mode nothing changes.
 
 ## Development
 
-`MONOCODE_MODES_DEV=<file>` runs commands a script writes to the file
+`SOCODE_MODES_DEV=<file>` runs commands a script writes to the file
 (`mode dev|browser`, `tab <url>`, `favorite`, `pin`, `folder <name>`, `name <text>`, `tint <name>`, `hold <pos>`,
 `release`, `compact on|off`, `group <url>`, `shot <png>`) and logs to
 `<file>.log`. `shot` draws the window off screen and needs a

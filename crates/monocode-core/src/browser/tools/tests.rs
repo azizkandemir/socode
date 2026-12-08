@@ -1679,7 +1679,7 @@ fn a_quiet_dom_is_not_read_again() {
     page.script.on("Runtime.evaluate", move |p, _| {
         let expression = p["expression"].as_str().unwrap_or("");
         Ok(if p["contextId"] == 9 {
-            assert!(expression.contains("__monocodeChanges"));
+            assert!(expression.contains("__socodeChanges"));
             json!({"result": {"type": "number", "value": counter.get()}})
         } else if expression.starts_with("[location.href") {
             json!({"result": {"value": ["https://example.com/", "Example", "complete"]}})
@@ -2413,7 +2413,7 @@ fn login_page(host: &Rc<FakeHost>) -> Rc<FakePage> {
     );
     page.script.on("Runtime.callFunctionOn", |p, _| {
         let function = p["functionDeclaration"].as_str().unwrap_or("");
-        Ok(if function.contains("__monocodePasswords") {
+        Ok(if function.contains("__socodePasswords") {
             json!({"result": {"type": "object", "value": {"ok": true, "username": true, "password": true}}})
         } else if function.contains("isConnected") {
             json!({"result": {"type": "boolean", "value": true}})
@@ -2446,7 +2446,7 @@ fn an_agent_fills_a_saved_login_without_seeing_it() {
             c["functionDeclaration"]
                 .as_str()
                 .unwrap()
-                .contains("__monocodePasswords")
+                .contains("__socodePasswords")
         })
         .unwrap();
     assert_eq!(fill["executionContextId"], 30);

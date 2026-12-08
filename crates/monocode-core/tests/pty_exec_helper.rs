@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn pty_spawn_through_the_exec_helper_gets_a_controlling_terminal() {
     // Only this test runs in this binary, so setting the variable races nothing.
-    std::env::set_var("MONOCODE_PTY_EXEC", env!("CARGO_BIN_EXE_monocode-pty-exec"));
+    std::env::set_var("SOCODE_PTY_EXEC", env!("CARGO_BIN_EXE_monocode-pty-exec"));
     let size = libc::winsize {
         ws_row: 24,
         ws_col: 80,

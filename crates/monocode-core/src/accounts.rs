@@ -114,7 +114,7 @@ impl Profile {
     }
     pub fn apply(&self, kind: Kind, command: &mut Command) -> Result<(), String> {
         if kind == Kind::Claude && claude_entrypoint() {
-            command.env("CLAUDE_CODE_ENTRYPOINT", "monocode");
+            command.env("CLAUDE_CODE_ENTRYPOINT", "socode");
         }
         let Some(dir) = self.directory(kind)? else {
             return Ok(());

@@ -4,8 +4,8 @@
 #   scripts/perf/frame-run.sh [path/to/monocode-gpui] [seconds]
 #   MODE=scroll scripts/perf/frame-run.sh ...   # scroll a finished reply instead
 #
-# Like stream-profile.sh, but nobody has to click: MONOCODE_PERF_PROMPT makes
-# the first chat send a message by itself, and MONOCODE_FRAME_LOG records one
+# Like stream-profile.sh, but nobody has to click: SOCODE_PERF_PROMPT makes
+# the first chat send a message by itself, and SOCODE_FRAME_LOG records one
 # line per second (frames, draw time, main-thread CPU, which views asked for
 # frames). Prints the log and its averages, then closes the window it started.
 set -eu
@@ -25,13 +25,13 @@ log="$work/frames.log"
 # transcript scrolls up and down at SCROLL_SPEED pixels per second.
 mode=${MODE:-stream}
 if [ "$mode" = scroll ]; then
-    export REPLAY_SECONDS=${SCROLL_REPLY_SECONDS:-25} MONOCODE_PERF_SCROLL=${SCROLL_SPEED:-1500}
+    export REPLAY_SECONDS=${SCROLL_REPLY_SECONDS:-25} SOCODE_PERF_SCROLL=${SCROLL_SPEED:-1500}
 else
     export REPLAY_SECONDS=$((seconds + 15))
 fi
 export REPLAY_MARK="$work/streaming"
-MONOCODE_NATIVE_DATA_DIR="$work/data" MONOCODE_CLAUDE_BINARY="$replay" \
-    MONOCODE_PERF_PROMPT="stream" MONOCODE_FRAME_LOG="$log" \
+SOCODE_NATIVE_DATA_DIR="$work/data" SOCODE_CLAUDE_BINARY="$replay" \
+    SOCODE_PERF_PROMPT="stream" SOCODE_FRAME_LOG="$log" \
     "$app" --dev-data --cwd "$work/project" >"$work/app.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT INT TERM
@@ -51,7 +51,7 @@ else
 fi
 : >"$log"
 # PROFILE=1 also samples stacks over the same window with SOCode Performance.
-profiler=${MONOCODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/Monocode Performance.app/Contents/MacOS/MonocodePerformance"}
+profiler=${SOCODE_PROFILER:-${MONOCODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/Monocode Performance.app/Contents/MacOS/MonocodePerformance"}}
 if [ "${PROFILE:-0}" = 1 ] && [ -x "$profiler" ]; then
     mkdir -p "$work/profile"
     "$profiler" --profile "$seconds" --pid "$pid" --output "$work/profile" >"$work/profile/summary.json"

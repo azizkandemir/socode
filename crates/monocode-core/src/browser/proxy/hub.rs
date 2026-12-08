@@ -393,7 +393,7 @@ struct Unloaded {
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn unloaded_id(page: PageId) -> String {
-    format!("MONOCODE-UNLOADED-{page}")
+    format!("SOCODE-UNLOADED-{page}")
 }
 
 /// The scope's pages without a browser yet.
@@ -960,11 +960,11 @@ async fn attach(
     Ok(session)
 }
 
-/// A call of one of the app's bindings (`__monocode…`), which only the
+/// A call of one of the app's bindings (`__socode…`), which only the
 /// app's own session hears.
 fn is_own_binding(event: &CdpEvent) -> bool {
     event.method == "Runtime.bindingCalled"
-        && (event.params["name"].as_str()).is_some_and(|n| n.starts_with("__monocode"))
+        && (event.params["name"].as_str()).is_some_and(|n| n.starts_with("__socode"))
 }
 
 /// A page event, as the client of one session should see it, if at all.
@@ -1762,7 +1762,7 @@ mod binding_tests {
             session_id: None,
         };
         let children = RefCell::new(HashSet::new());
-        let ours = event("__monocodePasswordsReport");
+        let ours = event("__socodePasswordsReport");
         assert!(route_event(&ours, &None, Some("S"), &children, "T").is_none());
         // The client's own bindings it hears.
         let theirs = event("clientBinding");

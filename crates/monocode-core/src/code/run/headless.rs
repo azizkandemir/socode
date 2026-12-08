@@ -459,7 +459,7 @@ mod tests {
         use super::super::{
             resolve, runnable_tasks, RunContext, Runnable, RunnableKind, TestRunner,
         };
-        let Some(python) = std::env::var_os("MONOCODE_TEST_PYTHON") else {
+        let Some(python) = std::env::var_os("SOCODE_TEST_PYTHON") else {
             return;
         };
         let python = std::path::PathBuf::from(python);

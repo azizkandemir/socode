@@ -5,7 +5,7 @@
 
 Everything lives under /private/tmp/code-selftest: the sample project, the
 app's data directory, the pictures and the reports. The app is started with
-MONOCODE_NATIVE_DATA_DIR set to that data directory and never touches the
+SOCODE_NATIVE_DATA_DIR set to that data directory and never touches the
 installed app's. Every process started here is ended before it returns.
 See README.md.
 """
@@ -20,13 +20,18 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-APP = os.environ.get(
-    "MONOCODE_SELFTEST_APP",
+
+
+def setting(name, default):
+    """SOCODE_<name>, or MONOCODE_<name> (its name before 2026-12-08)."""
+    return os.environ.get(f"SOCODE_{name}") or os.environ.get(f"MONOCODE_{name}") or default
+
+
+APP = setting(
+    "SELFTEST_APP",
     os.path.join(REPO, "crates/monocode-gpui/target/native-dev/monocode-gpui"),
 )
-VENV = os.environ.get(
-    "MONOCODE_SELFTEST_VENV", os.path.expanduser("~/Dev/socode-ide-fixture/.venv")
-)
+VENV = setting("SELFTEST_VENV", os.path.expanduser("~/Dev/socode-ide-fixture/.venv"))
 ROOT = "/private/tmp/code-selftest"
 PROJECT = f"{ROOT}/proj"
 SHOTS = f"{ROOT}/shots"
@@ -71,9 +76,9 @@ def venv_without_debugpy():
 def start_app(extra, log):
     env = dict(
         os.environ,
-        MONOCODE_DRAW_HIDDEN="1",
+        SOCODE_DRAW_HIDDEN="1",
         RUST_BACKTRACE="1",
-        MONOCODE_NATIVE_DATA_DIR=f"{ROOT}/data",
+        SOCODE_NATIVE_DATA_DIR=f"{ROOT}/data",
         **extra,
     )
     return subprocess.Popen(
@@ -164,9 +169,9 @@ def main():
         if os.path.exists(result):
             os.remove(result)
         extra = {
-            "MONOCODE_CODE_SELFTEST": result,
-            "MONOCODE_CODE_SELFTEST_SHOTS": SHOTS,
-            "MONOCODE_CODE_SELFTEST_ONLY": ",".join(only),
+            "SOCODE_CODE_SELFTEST": result,
+            "SOCODE_CODE_SELFTEST_SHOTS": SHOTS,
+            "SOCODE_CODE_SELFTEST_ONLY": ",".join(only),
         }
         app = start_app(extra, f"{ROOT}/app.log")
         try:

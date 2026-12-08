@@ -275,7 +275,7 @@ fn content_programs_parse_and_carry_the_right_scripts() {
     assert!(!isolated.contains("__webauthn"));
     assert!(main.contains("__webauthn"));
     // The main world never sees the shim or the binding.
-    assert!(!main.contains("__monocodeExt"));
+    assert!(!main.contains("__socodeExt"));
     assert!(!main.contains("x-mcext-token"));
     assert!(main.contains("__MCEXT_EXT"));
     let runtime = Runtime::new().unwrap();

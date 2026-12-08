@@ -1,12 +1,12 @@
 // Calls one socode_browser tool as an agent would, through the app's
-// `browser-mcp` subcommand (the env comes from MONOCODE_BROWSER_AGENT_DEV's
+// `browser-mcp` subcommand (the env comes from SOCODE_BROWSER_AGENT_DEV's
 // file): node mcp.mjs <agent.json> <tool> '<json arguments>'
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 const [file, tool, args = "{}"] = process.argv.slice(2);
 const dev = JSON.parse(readFileSync(file, "utf8"));
 const env = { ...process.env, ...dev.bridge_env };
-const child = spawn(env.MONOCODE_BROWSER_EXECUTABLE, ["browser-mcp"], { env, stdio: ["pipe", "pipe", "inherit"] });
+const child = spawn(env.SOCODE_BROWSER_EXECUTABLE, ["browser-mcp"], { env, stdio: ["pipe", "pipe", "inherit"] });
 let buf = "";
 const send = (m) => child.stdin.write(JSON.stringify(m) + "\n");
 child.stdout.on("data", (d) => {

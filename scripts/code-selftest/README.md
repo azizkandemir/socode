@@ -7,7 +7,7 @@ window is saved as PNGs (drawn again off screen: no screen recording
 permission needed).
 
 Everything happens under `/private/tmp/code-selftest`: a sample Python
-project (`sample.py`), the app's data directory (`MONOCODE_NATIVE_DATA_DIR`),
+project (`sample.py`), the app's data directory (`SOCODE_NATIVE_DATA_DIR`),
 the pictures in `shots/` and the reports. It never touches your data or the
 installed SOCode, and it ends every process it started (matched by the sample
 project's path; other processes are left alone).
@@ -22,7 +22,7 @@ project whose environment has no debugpy), `agent` (steps 11 and 12 with
 SIGTERM) and `sigkill`. The reports are `result.json` and `report.json`.
 
 Needs `~/Dev/socode-ide-fixture/.venv` (basedpyright, ruff, debugpy, pytest;
-read only; override with `MONOCODE_SELFTEST_VENV`) and `uv`. The code is
+read only; override with `SOCODE_SELFTEST_VENV`) and `uv`. The code is
 behind the cargo feature `selftest`, off by default, so the ordinary and
 release builds contain none of it. See docs/native/code.md section 8.
 

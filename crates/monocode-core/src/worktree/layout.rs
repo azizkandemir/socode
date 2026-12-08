@@ -2,9 +2,9 @@
 use std::path::{Path, PathBuf};
 
 /// Overrides [`default_root`] when set and non-empty (tests point it at a temp dir).
-pub const ROOT_ENV: &str = "MONOCODE_WORKTREE_ROOT";
+pub const ROOT_ENV: &str = "SOCODE_WORKTREE_ROOT";
 
-/// `$MONOCODE_WORKTREE_ROOT`, else `~/monocode/workspaces` (falls back to the temp dir when
+/// `$SOCODE_WORKTREE_ROOT`, else `~/monocode/workspaces` (falls back to the temp dir when
 /// no home is known).
 pub fn default_root() -> PathBuf {
     #[cfg(test)]

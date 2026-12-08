@@ -225,13 +225,13 @@ fn data_dir() -> PathBuf {
 }
 
 /// The data folder of a data mode: the installed app's folder ("SOCode") for
-/// the installed data, else `MONOCODE_NATIVE_DATA_DIR` or the development
+/// the installed data, else `SOCODE_NATIVE_DATA_DIR` or the development
 /// folder ("SOCode Development").
 fn mode_data_dir(installed: bool) -> PathBuf {
     if installed {
         return monocode_core::app_dirs::installed_data_dir();
     }
-    if let Some(path) = std::env::var_os("MONOCODE_NATIVE_DATA_DIR") {
+    if let Some(path) = std::env::var_os("SOCODE_NATIVE_DATA_DIR") {
         return path.into();
     }
     monocode_core::app_dirs::development_data_dir()
@@ -240,10 +240,10 @@ fn mode_data_dir(installed: bool) -> PathBuf {
 /// Copies what release builds kept in the development folder until
 /// 2026-12-06 into the installed folder, once
 /// ([`monocode_core::app_dirs::copy_development_items`]). Only for the
-/// installed folder itself, never with `MONOCODE_NATIVE_DATA_DIR`.
+/// installed folder itself, never with `SOCODE_NATIVE_DATA_DIR`.
 fn copy_development_items() {
     use monocode_core::app_dirs;
-    if std::env::var_os("MONOCODE_NATIVE_DATA_DIR").is_some() {
+    if std::env::var_os("SOCODE_NATIVE_DATA_DIR").is_some() {
         return;
     }
     let installed = app_dirs::installed_data_dir();
@@ -269,7 +269,7 @@ fn copy_development_items() {
 /// both move then).
 fn move_data_dirs(installed: bool) {
     use monocode_core::app_dirs;
-    if std::env::var_os("MONOCODE_NATIVE_DATA_DIR").is_none() {
+    if std::env::var_os("SOCODE_NATIVE_DATA_DIR").is_none() {
         app_dirs::move_dir_logged(
             &app_dirs::legacy_development_data_dir(),
             &app_dirs::development_data_dir(),
@@ -344,8 +344,14 @@ fn main() {
     // (terminals, runs, a CLI typed by hand) would otherwise carry it and
     // look like the other app's orphan to the launch reaper once that app
     // quits. `isolate` sets this app's own id on the processes it owns.
-    // SAFETY: first statement of `main`; no other thread exists yet.
-    unsafe { std::env::remove_var("MONOCODE_HARNESS_PARENT") };
+    // SAFETY: first statements of `main`; no other thread exists yet.
+    unsafe {
+        std::env::remove_var("SOCODE_HARNESS_PARENT");
+        std::env::remove_var("MONOCODE_HARNESS_PARENT");
+        // `MONOCODE_*` from scripts, profiles and processes of builds before
+        // 2026-12-08 become `SOCODE_*`, which is all the code reads.
+        monocode_core::app_env::adopt_legacy();
+    }
     // Before any thread: Chromium's start would set it later, and could
     // hang against a fork in another thread then.
     monocode_cef::runtime::prepare_process();
@@ -535,7 +541,7 @@ fn main() {
             .is_some_and(|(development, desktop)| development == desktop)
     {
         eprintln!(
-            "The isolated development directory points at the desktop database. Choose a separate MONOCODE_NATIVE_DATA_DIR."
+            "The isolated development directory points at the desktop database. Choose a separate SOCODE_NATIVE_DATA_DIR."
         );
         std::process::exit(2);
     }

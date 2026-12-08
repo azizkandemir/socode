@@ -19,12 +19,12 @@ use super::{CdpClient, Subscription};
 /// The isolated world the watcher runs in.
 const WORLD: &str = "monocode-audio";
 /// The binding it reports through, `"1"` (audible) or `"0"`.
-const BINDING: &str = "__monocodeAudio";
+const BINDING: &str = "__socodeAudio";
 
 /// Runs in every document of the page, in [`WORLD`].
 const WATCHER: &str = r#"(function () {
-  if (window.__monocodeAudioCheck) { window.__monocodeAudioCheck(); return; }
-  var report = globalThis.__monocodeAudio;
+  if (window.__socodeAudioCheck) { window.__socodeAudioCheck(); return; }
+  var report = globalThis.__socodeAudio;
   if (typeof report !== "function") return;
   var last = null;
   function audible() {
@@ -43,7 +43,7 @@ const WATCHER: &str = r#"(function () {
   function later() { if (soon === null) soon = setTimeout(function () { soon = null; check(); }, 0); }
   ["play", "playing", "pause", "ended", "volumechange", "emptied", "abort", "loadeddata", "waiting"]
     .forEach(function (type) { document.addEventListener(type, later, true); });
-  window.__monocodeAudioCheck = check;
+  window.__socodeAudioCheck = check;
   check();
 })()"#;
 

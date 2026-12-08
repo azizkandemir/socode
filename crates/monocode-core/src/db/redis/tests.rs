@@ -1,4 +1,4 @@
-//! Tests against a real server: `MONOCODE_TEST_REDIS=host:port` of a
+//! Tests against a real server: `SOCODE_TEST_REDIS=host:port` of a
 //! throwaway Redis (they write and flush db 15). Skipped without it.
 
 use super::live::LiveEvent;
@@ -7,7 +7,7 @@ use crate::db::runtime::runtime;
 use crate::db::source::{DataSource, DbKind};
 
 fn test_source() -> Option<DataSource> {
-    let spec = std::env::var("MONOCODE_TEST_REDIS").ok()?;
+    let spec = std::env::var("SOCODE_TEST_REDIS").ok()?;
     let (host, port) = spec.rsplit_once(':')?;
     let mut source = DataSource::new_of(DbKind::Redis, "test");
     source.host = host.to_owned();

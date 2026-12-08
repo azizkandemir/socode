@@ -109,13 +109,14 @@ impl Element for Shimmer {
     }
 }
 
-/// A work icon by name. `monocode` is the app's own logo, for its tools.
+/// A work icon by name. `socode` is the app's own logo, for its tools
+/// (`monocode` before 2026-12-08).
 pub(crate) fn glyph(name: &'static str, side: f32) -> gpui::Div {
-    if name == "monocode" {
+    if matches!(name, "socode" | "monocode") {
         return gpui::div()
             .size(gpui::px(side))
             .flex_shrink_0()
-            .child(gpui::img("monocode.png").size(gpui::px(side)));
+            .child(gpui::img("socode.png").size(gpui::px(side)));
     }
     gpui::div()
         .size(gpui::px(side))
@@ -290,7 +291,7 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
         (agents, "bot"),
         (read_calls + searches, "search"),
         (others, "terminal"),
-        (chart_steps, "monocode"),
+        (chart_steps, "socode"),
     ] {
         if count > most {
             most = count;

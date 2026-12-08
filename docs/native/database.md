@@ -88,7 +88,7 @@ each call. Every agent statement lands with its result in the source's
 
 Files live in `db/` in the app's data directory
 (`~/Library/Application Support/SOCode/db/` for release builds, `SOCode
-Development` or `MONOCODE_NATIVE_DATA_DIR` for development builds):
+Development` or `SOCODE_NATIVE_DATA_DIR` for development builds):
 
 | File | Contents |
 |---|---|

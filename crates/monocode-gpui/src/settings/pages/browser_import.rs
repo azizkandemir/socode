@@ -154,7 +154,7 @@ impl SettingsView {
         let target = self.import_target();
         let root = self
             .browser_root()
-            .unwrap_or_else(|| std::env::temp_dir().join("monocode-browser"));
+            .unwrap_or_else(|| std::env::temp_dir().join("socode-browser"));
         let importer = importer(cx);
         self.browser_import.status = ImportStatus::Running(format!(
             "Reading {label}… macOS may ask to allow access to \"{}\" in the Keychain.",

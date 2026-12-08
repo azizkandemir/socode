@@ -13,16 +13,16 @@ BUNDLE="$REPO/crates/monocode-gpui/target/debug/SOCode.app"
 ROOT_DIR="${ROOT_DIR:-/tmp/p5a}"
 mkdir -p "$ROOT_DIR/data" "$ROOT_DIR/dev" "$ROOT_DIR/proj"
 open -n -a "$BUNDLE" \
-  --env MONOCODE_NATIVE_DATA_DIR="$ROOT_DIR/data" \
-  --env MONOCODE_BROWSER_EXT_DEV="$ROOT_DIR/dev" \
-  --env MONOCODE_BROWSER_OPEN="${1:-http://127.0.0.1:18765/login.html}" \
-  --env MONOCODE_BROWSER_AGENT_DEV="$ROOT_DIR/agent.json" \
+  --env SOCODE_NATIVE_DATA_DIR="$ROOT_DIR/data" \
+  --env SOCODE_BROWSER_EXT_DEV="$ROOT_DIR/dev" \
+  --env SOCODE_BROWSER_OPEN="${1:-http://127.0.0.1:18765/login.html}" \
+  --env SOCODE_BROWSER_AGENT_DEV="$ROOT_DIR/agent.json" \
   --stdout "$ROOT_DIR/app.log" --stderr "$ROOT_DIR/app.log" \
   --args --dev-data --cwd "$ROOT_DIR/proj"
 # The new process: the one whose data folder is ours.
 for _ in $(seq 1 50); do
   for pid in $(pgrep -f "SOCode.app/Contents/MacOS/monocode-gpui" || true); do
-    if ps -E -p "$pid" -o command= 2>/dev/null | rg -q "MONOCODE_NATIVE_DATA_DIR=$ROOT_DIR/data"; then
+    if ps -E -p "$pid" -o command= 2>/dev/null | rg -q "SOCODE_NATIVE_DATA_DIR=$ROOT_DIR/data"; then
       echo "$pid" > "$ROOT_DIR/app.pid"; echo "pid $pid"; exit 0
     fi
   done

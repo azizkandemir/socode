@@ -38,16 +38,16 @@ const MAX_ANSWER_BYTES: usize = 16 * 1_048_576;
 const MAX_TEXT_BYTES: usize = 64_000;
 /// No image is larger than this, base64 included.
 const MAX_IMAGE_BYTES: usize = 8 * 1_048_576;
-const ENV_ENDPOINT: &str = "MONOCODE_BROWSER_ENDPOINT";
-const ENV_TOKEN: &str = "MONOCODE_BROWSER_TOKEN";
-const ENV_SESSION: &str = "MONOCODE_BROWSER_SESSION";
-const ENV_EXECUTABLE: &str = "MONOCODE_BROWSER_EXECUTABLE";
+const ENV_ENDPOINT: &str = "SOCODE_BROWSER_ENDPOINT";
+const ENV_TOKEN: &str = "SOCODE_BROWSER_TOKEN";
+const ENV_SESSION: &str = "SOCODE_BROWSER_SESSION";
+const ENV_EXECUTABLE: &str = "SOCODE_BROWSER_EXECUTABLE";
 const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
 const SUBCOMMAND: &str = "browser-mcp";
 
 /// The external CDP endpoint for the session's project: handed to the
 /// agent's process in its environment, never on a command line.
-pub const ENV_CDP: &str = "MONOCODE_BROWSER_CDP";
+pub const ENV_CDP: &str = "SOCODE_BROWSER_CDP";
 
 pub const SERVER_NAME: &str = "socode_browser";
 

@@ -3,13 +3,13 @@
 //!
 //! The interface tests run without a window, real language servers answer
 //! in their own time, and what a click lands on depends on a real frame.
-//! With `MONOCODE_CODE_SELFTEST` set to a file, a build with the `selftest`
+//! With `SOCODE_CODE_SELFTEST` set to a file, a build with the `selftest`
 //! feature opens the sample project it was started in (`--cwd`, written by
 //! `scripts/code-selftest/sample.py`), sends mouse and key events through
 //! the window's own event path, writes what it then found to that file step
-//! by step, and quits. `MONOCODE_CODE_SELFTEST_SHOTS` names a folder for
+//! by step, and quits. `SOCODE_CODE_SELFTEST_SHOTS` names a folder for
 //! pictures of the window at each step. Run it against a throwaway data
-//! directory (`MONOCODE_NATIVE_DATA_DIR`), never the user's; see
+//! directory (`SOCODE_NATIVE_DATA_DIR`), never the user's; see
 //! `scripts/code-selftest/README.md`.
 use super::*;
 use crate::{code_editor, code_shell::context, file_editor::FileEditor, input::Input};
@@ -44,7 +44,7 @@ struct Driver {
 
 impl Shell {
     pub(super) fn start_code_selftest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(out) = std::env::var_os("MONOCODE_CODE_SELFTEST") else {
+        let Some(out) = std::env::var_os("SOCODE_CODE_SELFTEST") else {
             return;
         };
         let root = PathBuf::from(self.workspace.project.clone());
@@ -52,7 +52,7 @@ impl Shell {
             let mut driver = Driver {
                 shell: this,
                 out: PathBuf::from(out),
-                shots: std::env::var_os("MONOCODE_CODE_SELFTEST_SHOTS").map(PathBuf::from),
+                shots: std::env::var_os("SOCODE_CODE_SELFTEST_SHOTS").map(PathBuf::from),
                 root,
                 steps: Vec::new(),
                 pictures: Vec::new(),
@@ -62,7 +62,7 @@ impl Shell {
             driver.write(true);
             // Held open for the script that ends the app from outside, to
             // see what it leaves behind.
-            if std::env::var_os("MONOCODE_CODE_SELFTEST_HOLD").is_none() {
+            if std::env::var_os("SOCODE_CODE_SELFTEST_HOLD").is_none() {
                 let _ = cx.update(|_, cx| cx.quit());
             }
         })
@@ -75,11 +75,11 @@ impl Driver {
         if !self.prepare(cx).await {
             return;
         }
-        if std::env::var_os("MONOCODE_CODE_SELFTEST_HOLD").is_some() {
+        if std::env::var_os("SOCODE_CODE_SELFTEST_HOLD").is_some() {
             self.hold(cx).await;
             return;
         }
-        let only = std::env::var("MONOCODE_CODE_SELFTEST_ONLY").unwrap_or_default();
+        let only = std::env::var("SOCODE_CODE_SELFTEST_ONLY").unwrap_or_default();
         let wanted = |part: &str| only.is_empty() || only.split(',').any(|name| name == part);
         if only.split(',').any(|name| name == "nodebugpy") {
             self.missing_adapter(cx).await;

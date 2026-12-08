@@ -249,10 +249,7 @@ pub fn save_bytes(path: &Path, disk: &[u8], bytes: &[u8]) -> Result<Vec<u8>, Str
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let temporary = parent.join(format!(
-        ".{name}.monocode-{}-{stamp}.tmp",
-        std::process::id()
-    ));
+    let temporary = parent.join(format!(".{name}.socode-{}-{stamp}.tmp", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

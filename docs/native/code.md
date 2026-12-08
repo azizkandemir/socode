@@ -54,7 +54,7 @@ crates/monocode-gpui/src/
 Core conventions: plain threads and channels as in `db_bridge.rs`; events reach the
 UI over `async_channel`; child processes go through `process::configure_child` and are
 killed when their owner is dropped. Every part has unit tests against a scripted fake
-peer. Tests that need real tools read `MONOCODE_TEST_PYTHON` (a venv interpreter with
+peer. Tests that need real tools read `SOCODE_TEST_PYTHON` (a venv interpreter with
 basedpyright, ruff, debugpy and pytest installed) and pass trivially when it is unset.
 
 ## 3. Run
@@ -884,7 +884,7 @@ gutter's marks, a real click on one and the `Spawn` it starts, its menu with and
 debugger; the header's buttons, menu inside and outside a package, default and key; the
 settings page into `Workspace::project_runs` and back through a restore; the chip with an
 agent's headless run, its output tab, stop, rerun and removal; the quick open commands; an
-agent's run in a tab. With `MONOCODE_TEST_PYTHON`, one test runs real pytest from a marker
+agent's run in a tab. With `SOCODE_TEST_PYTHON`, one test runs real pytest from a marker
 (a passing and a failing test, exit codes 0 and 1, pytest's output). Nothing was looked at
 in the running app: the page's and the output tab's layout, the right-click menu on a
 marker and opening a detected address in the browser are untested beyond compiling.
@@ -979,7 +979,7 @@ headless paints where noted).
   for a failed start; the settings page sets a path, disables the project (no document
   open, no server, none started later), enables it again; removing the project closes
   its documents and stops its servers.
-- With `MONOCODE_TEST_PYTHON`: the real basedpyright through the real manager marks a
+- With `SOCODE_TEST_PYTHON`: the real basedpyright through the real manager marks a
   type error in a pane, its processes are listed as running work and measured, and
   go to definition opens the other file at the definition.
 - Core: `code::lsp::manager_tests` cover the per-server versions, the project settings
@@ -997,7 +997,7 @@ after, a step, a selected frame, F5 to the end, marks cleared); the `runInTermin
 request answered with the pid of a real dock run and that run stopped by closing the tab;
 an agent's session (tab not raised, rail status, controls off, Take over); the
 `SystemExit` rule both ways; the notice for a program that is not Python.
-`debug_ui/real_tests.rs`, with `MONOCODE_TEST_PYTHON`, starts a script through
+`debug_ui/real_tests.rs`, with `SOCODE_TEST_PYTHON`, starts a script through
 `code_shell::launch::debug` under the real debugpy with its debuggee in a dock terminal:
 breakpoint, locals, step, restart in the same tab, run to exit code 0. What tests cannot
 show is how the tab looks: column proportions, colours, the icons chosen for the step

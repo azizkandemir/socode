@@ -152,14 +152,16 @@ the path the asset is placed at after download.
 allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`,
 `TMPDIR`, `SSH_AUTH_SOCK`). Each entry is an exact name
 (`^[A-Z_][A-Z0-9_]*$`, at most 64 characters) or a prefix of at least 4
-characters ending in `*` (`CLOUDSDK_*`). `MONOCODE_*`, `DYLD_*` and `LD_*` are
-refused.
+characters ending in `*` (`CLOUDSDK_*`). `SOCODE_*`, `MONOCODE_*` (their
+name before 2026-12-08), `DYLD_*` and `LD_*` are refused, and so is a prefix
+that would reach them (`SOCO*`, `MONO*`).
 
 Values come from the app's own environment, then from the active project's
 terminal setup (`monocode_core::terminal_setup`), the latter winning. The
-consent screen lists every requested name. `MONOCODE_*` variables are never
-passed except the ones the host sets for the plugin (`MONOCODE_PLUGIN_KEY`,
-`MONOCODE_PLUGIN_DATA`, `MONOCODE_PLUGIN_API`).
+consent screen lists every requested name. `SOCODE_*` variables are never
+passed except the ones the host sets for the plugin (`SOCODE_PLUGIN_KEY`,
+`SOCODE_PLUGIN_DATA`, `SOCODE_PLUGIN_API`, also set under their old
+`MONOCODE_PLUGIN_*` names for plugins written before 2026-12-08).
 
 ## 7. Capabilities
 

@@ -829,7 +829,7 @@ mod tests {
 
     #[test]
     fn reuses_only_the_same_conversation_and_launch_configuration() {
-        const CHILD: &str = "MONOCODE_PARKED_REUSE_TEST_CHILD";
+        const CHILD: &str = "SOCODE_PARKED_REUSE_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             // The idle limit and pool are process-wide. Other provider tests
             // must not park competing children while this test checks reuse.
@@ -917,7 +917,7 @@ for line in sys.stdin:
 
     #[test]
     fn a_new_conversation_sends_its_first_message_to_the_process_started_while_typing() {
-        const CHILD: &str = "MONOCODE_PARKED_PREWARM_TEST_CHILD";
+        const CHILD: &str = "SOCODE_PARKED_PREWARM_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             // The idle limit and pool are process-wide; see the reuse test.
             let output = Command::new(std::env::current_exe().unwrap())

@@ -15,7 +15,7 @@ use crate::browser::{CdpClient, CdpError, Subscription};
 /// The isolated world the watcher runs and fills in.
 pub const WORLD: &str = "monocode-passwords";
 /// The binding it reports through (JSON text).
-pub const BINDING: &str = "__monocodePasswordsReport";
+pub const BINDING: &str = "__socodePasswordsReport";
 const WATCHER: &str = include_str!("watch.js");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -169,9 +169,9 @@ pub struct Filled {
     pub password: bool,
 }
 
-const FILL_IN_CONTEXT: &str = "function (u, p, f) { var api = globalThis.__monocodePasswords; \
+const FILL_IN_CONTEXT: &str = "function (u, p, f) { var api = globalThis.__socodePasswords; \
 return api ? api.fill(u, p, f, null) : {ok: false, why: 'not ready'}; }";
-const FILL_AT_NODE: &str = "function (u, p) { var api = globalThis.__monocodePasswords; \
+const FILL_AT_NODE: &str = "function (u, p) { var api = globalThis.__socodePasswords; \
 return api ? api.fill(u, p, null, this) : {ok: false, why: 'not ready'}; }";
 
 fn cdp_text(error: CdpError) -> String {

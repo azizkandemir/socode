@@ -306,7 +306,7 @@ impl Protocol {
         self.acp_next(stdin)
     }
     pub(super) fn acp_start(&mut self, stdin: &mut impl Write) -> Result<(), String> {
-        let mut params = json!({"protocolVersion":1,"clientInfo":{"name":"monocode","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"configOptions":{"boolean":{}}}}});
+        let mut params = json!({"protocolVersion":1,"clientInfo":{"name":"socode","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"configOptions":{"boolean":{}}}}});
         if self.request.kind == Kind::Cursor {
             params["clientCapabilities"]["_meta"] = json!({"parameterizedModelPicker":true});
         }
@@ -820,7 +820,7 @@ impl Protocol {
                     if self.request.kind == Kind::Devin
                         && self.request.settings.access != AccessMode::FullAccess
                     {
-                        permission["_monocodeOneTime"] = true.into();
+                        permission["_socodeOneTime"] = true.into();
                     }
                     self.approvals
                         .insert(id.clone(), (v["id"].clone(), "acp".into(), permission));
@@ -1088,7 +1088,7 @@ impl Protocol {
             Stage::ThoughtProbe => {
                 if let Some(catalog) = self.catalog_result.as_mut() {
                     let model = self.acp.pending_params["value"].as_str().unwrap_or("");
-                    catalog["_monocodeThoughtLevels"][model] = result.clone();
+                    catalog["_socodeThoughtLevels"][model] = result.clone();
                 }
                 self.acp_probe_next(stdin)?;
             }
@@ -1605,7 +1605,7 @@ pub(super) fn respond(
         .into_iter()
         .flatten()
         .filter(|option| {
-            !(request["_monocodeOneTime"] == true
+            !(request["_socodeOneTime"] == true
                 && matches!(&decision, Decision::Allow | Decision::Session)
                 && (option["kind"] == "allow_always"
                     || option["optionId"] == "allow_always"
@@ -2218,10 +2218,10 @@ mod tests {
     fn acp_sessions_are_handed_the_browser_tools() {
         let mut p = protocol(Kind::ALL.into_iter().find(|k| k.is_acp()).unwrap());
         p.request.settings.environment = [
-            ("MONOCODE_BROWSER_ENDPOINT", "127.0.0.1:9"),
-            ("MONOCODE_BROWSER_TOKEN", "secret"),
-            ("MONOCODE_BROWSER_SESSION", "7"),
-            ("MONOCODE_BROWSER_EXECUTABLE", "/Apps/SOCode"),
+            ("SOCODE_BROWSER_ENDPOINT", "127.0.0.1:9"),
+            ("SOCODE_BROWSER_TOKEN", "secret"),
+            ("SOCODE_BROWSER_SESSION", "7"),
+            ("SOCODE_BROWSER_EXECUTABLE", "/Apps/SOCode"),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value.to_owned()))

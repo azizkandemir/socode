@@ -30,7 +30,7 @@ disagree, design.md wins.
 
 `<data>` is the app's data directory: `~/Library/Application Support/SOCode`
 in release builds, `~/Library/Application Support/SOCode Development` (or
-`MONOCODE_NATIVE_DATA_DIR`) in development builds.
+`SOCODE_NATIVE_DATA_DIR`) in development builds.
 
 - Installed trees are made read-only after the move (`0444` files, `0555`
   folders, executables `0555`), so a running plugin cannot rewrite its own

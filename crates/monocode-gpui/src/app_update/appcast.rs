@@ -253,7 +253,7 @@ pub(crate) fn error_text(chain: &[ErrorLink], fallback: &str) -> String {
 }
 
 /// The feed a test run may use instead of the built-in one
-/// (`MONOCODE_TEST_UPDATE_FEED_URL`): only a loopback `http` URL, so the
+/// (`SOCODE_TEST_UPDATE_FEED_URL`): only a loopback `http` URL, so the
 /// variable cannot point a user's app at another server. The updater still
 /// checks every update's EdDSA signature against the app's own key.
 pub(crate) fn test_feed_url(value: &str) -> Option<String> {

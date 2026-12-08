@@ -231,7 +231,7 @@ impl Conversation {
             // Kept with the conversation so deleting it removes them.
             let root = locked(&store)?
                 .thread_attachments_dir(id)?
-                .unwrap_or_else(|| std::env::temp_dir().join("monocode-attachments"));
+                .unwrap_or_else(|| std::env::temp_dir().join("socode-attachments"));
             std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
             for image in images {
                 let path = root.join(format!(
