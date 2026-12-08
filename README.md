@@ -1,7 +1,7 @@
 <h1 align="center">SOCode</h1>
 
 <p align="center">
-  <strong>A GUI for your coding agents.</strong>
+  <strong>An IDE for agents, with a seat for you.</strong>
 </p>
 
 <p align="center">
@@ -15,6 +15,9 @@ SOCode is a native Rust + GPUI desktop app for working with coding agents:
 Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx,
 Hermes Agent and Devin. If they are installed and signed in, SOCode can run
 them. Tabs are sessions; the composer is the input. SOCode does not sell tokens.
+
+SOCode is a fork of [MonoCode](https://github.com/hardbeat920/monocode) and is
+developed independently from it.
 
 - Keep conversations organized by project, with split panes side by side.
 - Use separate Git worktrees for parallel tasks; commit, update and review changes in the app.
