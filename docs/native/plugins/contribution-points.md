@@ -437,7 +437,7 @@ the layout refers to them by id. A missing plugin shows a placeholder tab
 
 Description and schema come from the manifest, so they are part of what the
 user approved. Agents see the tools through one MCP bridge,
-`monocode_plugins`, built like the other bridges
+`socode_plugins`, built like the other bridges
 (`crates/monocode-core/src/*_bridge.rs`), with names `<plugin id>__<name>`.
 Calls arrive at the plugin's worker as `tool.call`. Tools are enabled per
 plugin (`plugins.tools.<key>`). Needs `agent:tools`.

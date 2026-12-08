@@ -102,7 +102,7 @@ const USAGE: &str = "### Native visuals\n\nAnswer data with a trend, comparison 
 pub fn instructions(environment: &HashMap<String, String>, deferred: bool) -> Option<String> {
     configured(environment).then(|| {
         if deferred {
-            format!("{USAGE} The monocode_visual tools may be deferred: load them with ToolSearch before you call them.")
+            format!("{USAGE} The socode_visual tools may be deferred: load them with ToolSearch before you call them.")
         } else {
             USAGE.to_owned()
         }
@@ -119,7 +119,7 @@ pub fn requested_prompt(request: &str) -> String {
     };
     format!(
         "Create and publish at least one native inline visual in this conversation during this turn. The user invoked the visualization command, so a visual is required even if you would normally answer only in prose.\n\n\
-         Read `visual_docs`, build the visual, run `visual_check`, fix any errors, and call `visual_show` before finishing. The monocode_visual MCP tools may be deferred; load them with ToolSearch if needed. If these tools are unavailable, use the executable in MONOCODE_VISUAL_EXECUTABLE: run `\"$MONOCODE_VISUAL_EXECUTABLE\" visual docs`, write the JavaScript source to a file, then run `\"$MONOCODE_VISUAL_EXECUTABLE\" visual check --input FILE` and `\"$MONOCODE_VISUAL_EXECUTABLE\" visual show --input FILE --title TITLE`.\n\n\
+         Read `visual_docs`, build the visual, run `visual_check`, fix any errors, and call `visual_show` before finishing. The socode_visual MCP tools may be deferred; load them with ToolSearch if needed. If these tools are unavailable, use the executable in MONOCODE_VISUAL_EXECUTABLE: run `\"$MONOCODE_VISUAL_EXECUTABLE\" visual docs`, write the JavaScript source to a file, then run `\"$MONOCODE_VISUAL_EXECUTABLE\" visual check --input FILE` and `\"$MONOCODE_VISUAL_EXECUTABLE\" visual show --input FILE --title TITLE`.\n\n\
          Use the native visual SDK, never a server, browser or HTML file. Include the embed line returned by visual_show in your reply, alongside concise supporting prose. If publication fails, explain the failure; do not claim a visual was shown. Never print capability environment variables.\n\n\
          User request:\n{request}"
     )
@@ -127,7 +127,11 @@ pub fn requested_prompt(request: &str) -> String {
 
 /// Claude permission rule that pre-approves every visual tool. Publishing
 /// only affects this conversation, so read-only and plan turns may use it.
-pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__monocode_visual";
+/// The MCP server's name, which agents see in their tool names.
+pub const SERVER_NAME: &str = "socode_visual";
+/// The name before 2026-12-08, still in stored transcripts.
+pub const LEGACY_SERVER_NAME: &str = "monocode_visual";
+pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__socode_visual";
 
 #[derive(Serialize, Deserialize)]
 struct Wire {
@@ -749,7 +753,7 @@ pub fn acp_servers(environment: &HashMap<String, String>) -> Value {
     };
     // ACP's stdio server shape omits the transport discriminator.
     server.as_object_mut().unwrap().remove("type");
-    server["name"] = "monocode_visual".into();
+    server["name"] = SERVER_NAME.into();
     server["env"] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE]
         .into_iter()
         .map(|key| json!({"name":key,"value":environment[key]}))
@@ -771,7 +775,7 @@ pub fn configure_codex(command: &mut std::process::Command, environment: &HashMa
         ),
     ] {
         // JSON's strings and arrays are valid TOML literals for these values.
-        command.args(["-c", &format!("mcp_servers.monocode_visual.{key}={value}")]);
+        command.args(["-c", &format!("mcp_servers.{SERVER_NAME}.{key}={value}")]);
     }
 }
 
@@ -792,7 +796,7 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
     let id = request.get("id")?.clone();
     let result = match request["method"].as_str().unwrap_or("") {
         "initialize" => Ok(
-            json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"monocode_visual","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":SERVER_NAME,"version":env!("CARGO_PKG_VERSION")}}),
         ),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools":tool_definitions()})),
@@ -1043,7 +1047,7 @@ mod tests {
         assert!(arguments.contains(ENV_TOKEN));
         assert!(!arguments.contains(&environment[ENV_TOKEN]));
         let acp = acp_servers(&environment);
-        assert_eq!(acp[0]["name"], "monocode_visual");
+        assert_eq!(acp[0]["name"], "socode_visual");
         assert_eq!(acp[0]["env"].as_array().unwrap().len(), 4);
         assert_eq!(mcp_server(&environment).unwrap()["command"], "/test/app");
     }

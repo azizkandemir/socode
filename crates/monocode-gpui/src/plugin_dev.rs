@@ -1,6 +1,6 @@
 //! The app half of the plugin development commands (`plugin logs`,
 //! `plugin restart`, `plugin status`, `plugin dev watch`, `plugin dev emit`,
-//! and the `monocode_plugins` MCP tools that use them; see
+//! and the `socode_plugins` MCP tools that use them; see
 //! docs/native/plugins/authoring.md §4). Requests come through
 //! `monocode_core::plugin_dev`'s loopback door; answers are JSON lines.
 

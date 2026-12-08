@@ -20,7 +20,7 @@ Status: implemented. Redis also has an app of its own, built on the same core an
 | Listing keys | Always `SCAN` (`COUNT 1000`), never `KEYS` | It does not block a large cache. |
 | Values | Text, JSON (pretty), Python pickle as JSON, other bytes as `\xHH` | Caches such as Flask-Caching (`!` + pickle) and Django keep pickled values. Pickles are read without running them: globals and calls stay data (`{"__class__": …}`); `datetime`, `date`, `time`, `timedelta`, `Decimal`, `UUID`, `OrderedDict`, `set` and `bytes` are shown as values. |
 | Limits | The existing row limit (500, adjustable) | Collections are read page by page with `HSCAN` / `SSCAN` / `LRANGE` / `ZRANGE` / `XRANGE`. |
-| Agents | Redis sources are not offered to agents yet | `monocode_db` support is left for later. |
+| Agents | Redis sources are not offered to agents yet | `socode_db` support is left for later. |
 
 ## 2. Scope
 
@@ -82,7 +82,7 @@ Configuration and Memory.
 - Every edit is written to the history.
 
 ### Later
-- Agent access through `monocode_db` (read-only commands, key scans).
+- Agent access through `socode_db` (read-only commands, key scans).
 - Cluster, Sentinel, TLS.
 - Finding Redis servers with "Find existing connections".
 

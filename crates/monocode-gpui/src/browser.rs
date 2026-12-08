@@ -4875,6 +4875,21 @@ mod overlay_tests;
 mod tests {
     use super::*;
 
+    /// The startup migration moves the item Chromium will look for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_keychain_migration_targets_chromiums_safe_storage_item() {
+        use monocode_core::app_dirs::{BROWSER_STORAGE_ACCOUNT, BROWSER_STORAGE_SERVICE};
+        assert_eq!(
+            monocode_cef::runtime::KEYCHAIN_SERVICE,
+            BROWSER_STORAGE_SERVICE
+        );
+        assert_eq!(
+            monocode_cef::runtime::KEYCHAIN_ACCOUNT,
+            BROWSER_STORAGE_ACCOUNT
+        );
+    }
+
     #[test]
     fn a_page_is_placed_in_points_the_interface_scale_makes_of_its_layout() {
         let at = |x: f32, y: f32, w: f32, h: f32| Bounds {

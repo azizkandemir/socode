@@ -12,7 +12,7 @@ tree rows). Scope: `crates/monocode-core` and `crates/monocode-gpui`. User-facin
 | Default | A session uses a worktree only when the user explicitly asks (composer "New worktree", dialog) |
 | Scope | GPUI only |
 | Existing `mc-native-*` worktrees | Stay where they are, keep working; shown as **legacy** |
-| Config | `monocode.yaml` at repo root, same schema as Orca's `orca.yaml`; if absent, `orca.yaml` is read. Plus `.worktreeinclude`. |
+| Config | `socode.yaml` at repo root, same schema as Orca's `orca.yaml`; if absent, `monocode.yaml` (its name before 2026-12-08), then `orca.yaml` is read. Plus `.worktreeinclude`. |
 
 ## 1. Model
 
@@ -52,7 +52,7 @@ base::detect_default(cwd) -> Option<String>           // origin/HEAD → origin/
 base::resolve(cwd, explicit, repo_default) -> Resolved{ reference, qualified, remote: Option<(remote, branch)> }
 create::create(req: CreateRequest, progress: &dyn Fn(Phase)) -> Result<Created, String>
 content::materialize(main, worktree, config) -> Report   // shared dirs + .worktreeinclude
-config::load(main) -> Config                           // monocode.yaml → orca.yaml
+config::load(main) -> Config                           // socode.yaml → monocode.yaml → orca.yaml
 setup::script(config) / setup::hash(script) / setup::env(main, worktree, name)
 catalog::list(cwd, store) -> Vec<Entry>                // git list ⨝ meta, ownership, locked, prunable
 catalog::reconcile(cwd, store)                         // drop meta whose path is gone & not registered
@@ -111,7 +111,7 @@ call just created, delete meta; never touch pre-existing branches.
 
 ## 5. Content paths and setup
 
-- Config (`monocode.yaml`, else `orca.yaml`, read from the **main** checkout; max 256 KiB;
+- Config (`socode.yaml`, else `monocode.yaml`, else `orca.yaml`, read from the **main** checkout; max 256 KiB;
   unknown keys ignored; parse error → warning, empty config):
   ```yaml
   worktree:

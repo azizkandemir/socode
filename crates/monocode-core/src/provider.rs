@@ -1596,7 +1596,7 @@ fn launch_command(
                 system.push(crate::mono::instructions(&mono.mono, &mono.executable));
             }
             if let Some(server) = visual_server {
-                servers.insert("monocode_visual".into(), server);
+                servers.insert(crate::visual_bridge::SERVER_NAME.into(), server);
                 allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS);
                 if let Some(instructions) =
                     crate::visual_bridge::instructions(&settings.environment, true)

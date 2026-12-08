@@ -15,12 +15,13 @@ native_version="${3:-}"
 # becomes CFBundleShortVersionString and CFBundleVersion.
 [ -n "$native_version" ] || native_version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' crates/monocode-gpui/Cargo.toml)"
 if [ "$native_profile" = release ]; then
-  native_data_mode="${4:-monocode-data}"
+  native_data_mode="${4:-installed-data}"
 else
   native_data_mode="${4:-dev-data}"
 fi
 case "$native_data_mode" in
-  dev-data|monocode-data) ;;
+  dev-data|installed-data) ;;
+  monocode-data) native_data_mode=installed-data ;;
   *) echo "Unknown data mode: $native_data_mode" >&2; exit 1 ;;
 esac
 # The name people see (Finder, Dock, menu bar) and the bundle's file name. The
@@ -46,7 +47,7 @@ mv -f "$native_bundle/Contents/MacOS/monocode-gpui.next" "$native_bundle/Content
 # Starts terminal children without fork (crates/monocode-core/src/process/pty.rs),
 # found beside the app.
 cp "$native_pty_exec" "$native_bundle/Contents/MacOS/monocode-pty-exec"
-cp crates/monocode-gpui/icons/icon.icns "$native_bundle/Contents/Resources/monocode.icns"
+cp crates/monocode-gpui/icons/icon.icns "$native_bundle/Contents/Resources/socode.icns"
 # macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers older releases.
 cp crates/monocode-gpui/macos/Assets.car "$native_bundle/Contents/Resources/Assets.car"
 # Ship the app's attribution and the license texts for GPUI and embedded assets.
@@ -60,7 +61,7 @@ cp crates/monocode-gpui/assets/hugeicons.LICENSE \
 cp crates/monocode-gpui/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
 rm -f "$native_licenses/Geist-OFL.txt"
 # Launch the binary itself: an exec'ing launcher changes the pid version, and macOS
-# then refuses the menu bar item. The app reads MonocodeDataMode from Info.plist.
+# then refuses the menu bar item. The app reads SOCodeDataMode from Info.plist.
 native_executable="monocode-gpui"
 native_short_version="${native_version%%-*}"
 native_build_version="$native_short_version"
@@ -108,7 +109,7 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$native_executable</string>
-<key>MonocodeDataMode</key><string>$native_data_mode</string>
+<key>SOCodeDataMode</key><string>$native_data_mode</string>
 <key>CFBundleIdentifier</key><string>$native_bundle_id</string>
 <key>CFBundleName</key><string>$native_name</string>
 <key>CFBundleDisplayName</key><string>$native_name</string>
@@ -116,7 +117,7 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$native_short_version</string>
 <key>CFBundleVersion</key><string>$native_build_version</string>
 <key>LSMinimumSystemVersion</key><string>$native_minimum_macos</string>
-<key>CFBundleIconFile</key><string>monocode.icns</string>
+<key>CFBundleIconFile</key><string>socode.icns</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -225,7 +226,7 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   cp "$native_helper" "$native_helper_app/Contents/MacOS/$native_helper_name"
   # macOS shows a helper's own icon where it speaks for the app: the
   # notification permission prompt and System Settings → Notifications.
-  cp crates/monocode-gpui/icons/icon.icns "$native_helper_app/Contents/Resources/monocode.icns"
+  cp crates/monocode-gpui/icons/icon.icns "$native_helper_app/Contents/Resources/socode.icns"
   cat > "$native_helper_app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -234,7 +235,7 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
 <key>CFBundleIdentifier</key><string>$native_helper_id</string>
 <key>CFBundleName</key><string>$native_helper_name</string>
 <key>CFBundleDisplayName</key><string>$native_helper_name</string>
-<key>CFBundleIconFile</key><string>monocode.icns</string>
+<key>CFBundleIconFile</key><string>socode.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$native_short_version</string>
 <key>CFBundleVersion</key><string>$native_build_version</string>

@@ -257,7 +257,7 @@ impl RedisView {
                                 .unwrap_or_default()
                         };
                         let (id, addr) = (get("id"), get("addr"));
-                        let mine = get("lib-name") == "Monocode";
+                        let mine = get("lib-name") == monocode_core::db::redis::LIB_NAME;
                         div()
                             .id(("redis-client", i))
                             .min_h(px(24.))

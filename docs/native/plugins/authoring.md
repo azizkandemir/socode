@@ -346,7 +346,7 @@ Agents can do every step above except approve.
 Never pass a fingerprint the user has not seen, and never type an approval
 command on the user's behalf.
 
-## 10. MCP tools (`monocode_plugins`)
+## 10. MCP tools (`socode_plugins`)
 
 Served today by `monocode-gpui plugins-mcp`: `plugin_list`,
 `plugin_create`, `plugin_validate`, `plugin_inspect`, `plugin_dev_load`,
@@ -355,7 +355,7 @@ Served today by `monocode-gpui plugins-mcp`: `plugin_list`,
 others (`plugin_check`, `plugin_shot`, `plugin_test`, `plugin_request`,
 `plugin_hook`) come with views and hooks (P3–P4).
 
-The same actions for agents, on the `monocode_plugins` MCP server SOCode
+The same actions for agents, on the `socode_plugins` MCP server SOCode
 gives every session. Paths may be a folder or a plugin key.
 
 | Tool | Params | Returns |

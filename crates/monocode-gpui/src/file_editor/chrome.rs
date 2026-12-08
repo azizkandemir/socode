@@ -158,7 +158,7 @@ impl FileEditor {
     }
 
     /// "Open in Browser" for a web page (or an SVG): the saved file opens
-    /// in Monocode's browser, the project's tab already at it reloading.
+    /// in SOCode's browser, the project's tab already at it reloading.
     pub(super) fn open_in_browser_control(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("file-open-in-browser")
@@ -166,9 +166,9 @@ impl FileEditor {
             .role(Role::Button)
             .aria_label("Open in Browser")
             .aria_description(if self.dirty {
-                "Save the file and open it in Monocode's browser"
+                "Save the file and open it in SOCode's browser"
             } else {
-                "Open the file in Monocode's browser"
+                "Open the file in SOCode's browser"
             })
             .cursor_pointer()
             .flex_shrink_0()

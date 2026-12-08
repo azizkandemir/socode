@@ -54,7 +54,7 @@ pub(crate) struct PickedBoard {
 #[serde(default)]
 pub(crate) struct SprintPrefs {
     /// Project path → the board picked for it (projects whose
-    /// `.monocode/integrations.json` binds no board).
+    /// `.socode/integrations.json` binds no board).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub boards: BTreeMap<String, PickedBoard>,
     pub swimlane: Swimlane,

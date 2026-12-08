@@ -583,7 +583,7 @@ pub(super) mod tests {
         visual.run_until_parked();
 
         std::fs::write(
-            Path::new(&main).join("monocode.yaml"),
+            Path::new(&main).join("socode.yaml"),
             "scripts:\n  setup: echo ready\n",
         )
         .unwrap();

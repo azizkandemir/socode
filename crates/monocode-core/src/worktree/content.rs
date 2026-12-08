@@ -418,7 +418,7 @@ mod tests {
             "main has no config file"
         );
         std::fs::write(
-            main.join("monocode.yaml"),
+            main.join("socode.yaml"),
             "worktree:\n  sharedDirectories: [node_modules, .cache]\n",
         )
         .unwrap();

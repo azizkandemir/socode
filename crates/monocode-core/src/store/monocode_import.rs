@@ -14,9 +14,10 @@ use std::{
 };
 
 /// The installed app's database, in its data folder
-/// ([`crate::app_dirs::installed_data_dir`]).
+/// ([`crate::app_dirs::installed_data_dir`]): `socode.db`, or `monocode.db`
+/// where it was not renamed yet.
 pub fn monocode_database() -> PathBuf {
-    crate::app_dirs::installed_data_dir().join("monocode.db")
+    crate::app_dirs::database_in(&crate::app_dirs::installed_data_dir())
 }
 
 #[derive(Debug, Default)]

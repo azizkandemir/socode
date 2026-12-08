@@ -22,6 +22,10 @@ pub mod reply;
 mod tests;
 pub mod tree;
 
+/// The client name SOCode gives its connections (`CLIENT SETINFO LIB-NAME`),
+/// which is how the client list tells them apart from other clients.
+pub const LIB_NAME: &str = "SOCode";
+
 pub use ::redis::Value as RedisValue;
 pub use commands::{assess, Assessment};
 pub use reply::Format;
@@ -197,7 +201,7 @@ impl RedisConnection {
             .into_connection_info()
             .map_err(|e| DbError::plain(e.to_string()))?;
         let mut settings =
-            RedisConnectionInfo::default().set_lib_name("Monocode", env!("CARGO_PKG_VERSION"));
+            RedisConnectionInfo::default().set_lib_name(LIB_NAME, env!("CARGO_PKG_VERSION"));
         let user = source.user.trim();
         if !user.is_empty() {
             settings = settings.set_username(user);

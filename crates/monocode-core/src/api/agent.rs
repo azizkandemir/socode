@@ -1,6 +1,6 @@
 //! What an agent can do with a project's API collections: list them, read a
 //! request, run one and import a cURL command. Every action works on the
-//! files under `<project>/.monocode/api/`, as the API view does, so the view
+//! files under `<project>/.socode/api/`, as the API view does, so the view
 //! picks changes up from disk.
 
 use super::collection::{Collection, ItemPath};

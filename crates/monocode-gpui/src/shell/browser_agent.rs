@@ -1,4 +1,4 @@
-//! The app's side of the browser agent layer: the [`Host`] and [`Page`] the `monocode_browser`
+//! The app's side of the browser agent layer: the [`Host`] and [`Page`] the `socode_browser`
 //! tools and the external CDP endpoint drive, over the browser pages of every window, and the pump
 //! that runs their jobs on the main thread.
 //!

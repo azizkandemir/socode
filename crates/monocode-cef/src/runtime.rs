@@ -21,7 +21,9 @@ pub const FRAMEWORK_SWITCH: &str = "monocode-cef-framework";
 /// Our own: CEF's default, "Chromium Safe Storage", is the item of the
 /// Chromium browser the user may have installed.
 pub const KEYCHAIN_SERVICE: &str = "SOCode Browser Safe Storage";
-pub const KEYCHAIN_ACCOUNT: &str = "Monocode";
+/// "Monocode" before 2026-12-08; the app moves the item at startup
+/// (`app_dirs::migrate_keychain` in monocode-core), before CEF starts.
+pub const KEYCHAIN_ACCOUNT: &str = "SOCode";
 
 /// Whether the keychain can keep the app's access across builds: true when
 /// the app is signed with a team's identity. Ad-hoc signed builds should use

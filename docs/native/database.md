@@ -73,9 +73,9 @@ shows the tunnel log, sets agent access (Off, Read, Read & write) and offers
 Connections that are already data sources are left out; the rest are added
 in one go, with their passwords in the keychain.
 
-## Agents (`monocode_db`)
+## Agents (`socode_db`)
 
-Every agent session gets the built-in `monocode_db` MCP server, which sees only
+Every agent session gets the built-in `socode_db` MCP server, which sees only
 the project's sources whose agent access is not Off. Its tools are
 `db_list_sources`, `db_list_databases`, `db_list_schemas`, `db_list_tables`,
 `db_describe_table`, `db_search`, `db_query`, `db_explain` and `db_execute`.

@@ -399,7 +399,7 @@ impl SourceDialog {
     fn agents_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.source.mcp;
         Self::chips(
-            "Agents (monocode_db MCP)",
+            "Agents (socode_db MCP)",
             McpAccess::ALL.into_iter().map(|access| {
                 (
                     SharedString::from(format!("database-agents-{}", access.badge())),

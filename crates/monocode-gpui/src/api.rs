@@ -1,6 +1,6 @@
 //! The API view: a project's Postman collections on the left, request tabs on
 //! the right with the response beneath. Collections are ordinary Postman v2.1
-//! files under `<project>/.monocode/api/`, edited in place by
+//! files under `<project>/.socode/api/`, edited in place by
 //! `monocode_core::api`; sending runs on its own thread, never the UI's.
 
 mod disk;
@@ -523,7 +523,7 @@ impl ApiView {
             .into_iter()
             .map(|(project, file)| (project, PathBuf::from(file)))
             .collect();
-        // `<project>/.monocode/api/<file>`: the project is three levels up.
+        // `<project>/.socode/api/<file>` (or `.monocode/`): the project is three levels up.
         if let Some(old) = saved.environment.map(PathBuf::from)
             && let Some(project) = old.ancestors().nth(3)
         {

@@ -330,15 +330,15 @@ fn every_listed_tool_is_allowed_but_those_the_user_approves() {
         .collect();
     assert_eq!(
         allowed_tools(&definitions),
-        "mcp__monocode_browser__browser_tab_list,mcp__monocode_browser__browser_click"
+        "mcp__socode_browser__browser_tab_list,mcp__socode_browser__browser_click"
     );
     assert!(tools::NEEDS_APPROVAL.contains(&"browser_eval"));
     assert!(!claude_allowed_tools().contains("browser_eval"));
     // Saving or changing a Layer asks the user too; previewing does not.
     assert!(!claude_allowed_tools().contains("browser_layer_save"));
     assert!(!claude_allowed_tools().contains("browser_layer_change"));
-    assert!(claude_allowed_tools().contains("mcp__monocode_browser__browser_layer_preview"));
-    assert!(claude_allowed_tools().contains("mcp__monocode_browser__browser_page_read"));
+    assert!(claude_allowed_tools().contains("mcp__socode_browser__browser_layer_preview"));
+    assert!(claude_allowed_tools().contains("mcp__socode_browser__browser_page_read"));
     // The list comes from the tools without the app.
     let listed = mcp_response(json!({"id":1,"method":"tools/list"}), &HashMap::new()).unwrap();
     assert_eq!(listed["result"]["tools"], json!(tools::definitions()));
@@ -366,7 +366,7 @@ fn providers_are_handed_the_stdio_server() {
         .get_args()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
-    assert!(arguments.contains(&r#"mcp_servers.monocode_browser.args=["browser-mcp"]"#.to_owned()));
+    assert!(arguments.contains(&r#"mcp_servers.socode_browser.args=["browser-mcp"]"#.to_owned()));
     // The token travels in the environment, never on a command line.
     assert!(!arguments.iter().any(|argument| argument.contains("secret")));
     assert!(mcp_server(&HashMap::new()).is_none());

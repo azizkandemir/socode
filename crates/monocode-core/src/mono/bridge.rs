@@ -37,7 +37,7 @@ memory.read {topic?}; memory.search {query,since?}; memory.add {fact,topic?,unti
 habits.list {}; habits.add {name,instructions,schedule:{kind,time?,minute?,dayOfWeek?}}; habits.update {id,name?,instructions?,schedule?,enabled?}; habits.run {id}; habits.remove {id}
 api.list {}; api.read {request,collection?}; api.run {request,collection?,environment?,timeoutSeconds?}; api.import_curl {curl,collection?,folder?,name?}
 chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
-API requests live in the project's Postman collections (.monocode/api). request is a name, a Folder/Name path or an index path from api.list; api.run applies variables, auth and the collection's scripts, saves variables its scripts set, and returns the response (body clipped), test results and console output. A lone environment is used when none is named.
+API requests live in the project's Postman collections (.socode/api, or .monocode/api in older projects). request is a name, a Folder/Name path or an index path from api.list; api.run applies variables, auth and the collection's scripts, saves variables its scripts set, and returns the response (body clipped), test results and console output. A lone environment is used when none is named.
 Ordinary Operator sessions are visible in project history. Mono launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 worktrees.merge merges a worktree's branch into the branch it was started from (only commits; uncommitted changes refuse it; a conflict changes nothing). delete:true then deletes the worktree; its chats move to that branch. Name the worktree by path or branch; an Operator thread without either means its own worktree, whose delete waits until the current turn ends. force:true discards uncommitted or ignored local files on delete. These do what the user's Merge and Delete buttons do, so the app updates the same way.
 sessions.read returns up to three prose exchanges and nextBefore for older turns; pass that turn ID as before.
@@ -277,10 +277,12 @@ fn call(action: String, input: Value, request_id: String) -> Result<Value, Strin
 /// The MCP server a Mono's provider reaches the app through: one long-lived
 /// stdio child per provider process, instead of a shell and a fresh app
 /// executable for every call.
-pub const MCP_SERVER: &str = "monocode_app";
+pub const MCP_SERVER: &str = "socode_app";
+/// The name before 2026-12-08, still in stored transcripts.
+pub const LEGACY_MCP_SERVER: &str = "monocode_app";
 /// Claude's allowlist entry: the app checks every call against the Mono's own
 /// capability and projects, so it needs no second permission check.
-pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__monocode_app";
+pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__socode_app";
 const ENV_KEYS: [&str; 3] = [
     "MONOCODE_APP_ENDPOINT",
     "MONOCODE_APP_TOKEN",
@@ -477,7 +479,7 @@ mod capability_tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(args.contains(
-            &r#"mcp_servers.monocode_app.default_tools_approval_mode="approve""#.to_string()
+            &r#"mcp_servers.socode_app.default_tools_approval_mode="approve""#.to_string()
         ));
         let acp = acp_server(Some(&mono), &environment).unwrap();
         assert_eq!(acp["name"], MCP_SERVER);

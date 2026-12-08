@@ -2237,6 +2237,6 @@ mod tests {
         assert_eq!(browser["args"], json!(["browser-mcp"]));
         // Without a capability there is no server.
         p.request.settings.environment.clear();
-        assert!(!p.mcp_servers().to_string().contains("monocode_browser"));
+        assert!(!p.mcp_servers().to_string().contains("socode_browser"));
     }
 }

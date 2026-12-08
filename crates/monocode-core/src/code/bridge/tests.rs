@@ -345,8 +345,8 @@ fn every_listed_tool_is_answered_and_described() {
     assert!(INSTRUCTIONS.contains("untrusted"));
     // Claude is let through to reading and steering, and asked before code runs.
     let allowed = claude_allowed_tools();
-    assert!(allowed.contains("mcp__monocode_code__code_diagnostics"));
-    assert!(allowed.contains("mcp__monocode_code__debug_step"));
+    assert!(allowed.contains("mcp__socode_code__code_diagnostics"));
+    assert!(allowed.contains("mcp__socode_code__debug_step"));
     for asks in [
         "code_servers_start",
         "run_start",
@@ -380,7 +380,7 @@ fn providers_are_handed_the_stdio_server() {
         .get_args()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
-    assert!(arguments.contains(&r#"mcp_servers.monocode_code.args=["code-mcp"]"#.to_owned()));
+    assert!(arguments.contains(&r#"mcp_servers.socode_code.args=["code-mcp"]"#.to_owned()));
     // The token travels in the environment, never on a command line.
     assert!(!arguments.iter().any(|argument| argument.contains("secret")));
     assert!(mcp_server(&HashMap::new()).is_none());

@@ -359,7 +359,7 @@ pub(crate) fn copilot_instructions(mode: CopilotMode, memory: &str) -> String {
     };
     format!(
         "You are SOCode's Browser Copilot, a chat in a panel beside the user's own browser \
-         (Browser mode). You work that browser with the monocode_browser tools:\n\
+         (Browser mode). You work that browser with the socode_browser tools:\n\
          - browser_tabs lists the user's tabs with their place in the sidebar (Today, Pinned, \
          folders, Favorites, Split View). The tab the user sees is the one on screen: \"this \
          tab\" or \"this page\" means it.\n\

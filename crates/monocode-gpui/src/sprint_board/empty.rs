@@ -178,8 +178,11 @@ pub(super) fn state(
             format!(
                 "SOCode looks for a monday dev Sprints board linked to {}, or boards named \
                  like \"Sprint 14 (16/11 - 30/11)\". Set the sprint source in \
-                 .monocode/integrations.json when your team keeps them differently.",
-                view.board_name()
+                 {} when your team keeps them differently.",
+                view.board_name(),
+                monocode_core::integrations::ProjectIntegrations::shown_path(
+                    view.project.as_deref()
+                ),
             ),
             actions,
         ));
@@ -355,9 +358,13 @@ fn picker(view: &mut SprintBoardView, cx: &mut Context<SprintBoardView>) -> AnyE
                                         .child(format!("Choose a board for {project}")),
                                 )
                                 .child(div().text_size(px(12.)).text_color(content(0.5)).child(
-                                    "Pick the board your team plans sprints on. SOCode \
-                                             remembers it for this project; a team can share it in \
-                                             .monocode/integrations.json.",
+                                    format!(
+                                        "Pick the board your team plans sprints on. SOCode \
+                                         remembers it for this project; a team can share it in {}.",
+                                        monocode_core::integrations::ProjectIntegrations::shown_path(
+                                            view.project.as_deref()
+                                        )
+                                    ),
                                 )),
                         ),
                 )

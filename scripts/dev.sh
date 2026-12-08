@@ -13,7 +13,7 @@ target="${CARGO_TARGET_DIR:-crates/monocode-gpui/target}"
 mac=0
 if [ "$(uname -s)" = Darwin ]; then
   mac=1
-  export CEF_PATH="${CEF_PATH:-$HOME/Library/Caches/Monocode/cef-sdk}"
+  . scripts/cef-path.sh
   # Its own name in the Dock, next to the installed app.
   export SOCODE_APP_NAME="${SOCODE_APP_NAME:-SOCode Dev}"
 fi
@@ -23,7 +23,7 @@ data_mode=dev-data
 for arg in "$@"; do
   case "$arg" in
     --dev-data) data_mode=dev-data ;;
-    --monocode-data) data_mode=monocode-data ;;
+    --installed-data|--monocode-data) data_mode=installed-data ;;
   esac
 done
 

@@ -1,6 +1,6 @@
 //! Settings → Integrations: the work trackers and code hosts the Inbox reads.
 //! For monday.com also the boards the Inbox follows, and the board a project
-//! works from (`.monocode/integrations.json`, committed so the team shares it).
+//! works from (`.socode/integrations.json`, committed so the team shares it).
 use crate::{
     input::{self, Input},
     settings::{
@@ -382,10 +382,11 @@ impl SettingsView {
                     state.schema = None;
                 }
                 state.saved = binding;
+                let file = ProjectIntegrations::shown_path(Some(&project));
                 state.notice = Some(Ok(if remove {
-                    "Removed from .monocode/integrations.json.".into()
+                    format!("Removed from {file}.")
                 } else {
-                    "Saved to .monocode/integrations.json.".into()
+                    format!("Saved to {file}.")
                 }));
                 cx.emit(SettingsEvent::IntegrationsChanged);
             }
@@ -1030,8 +1031,11 @@ impl SettingsView {
             false,
             "Shared with your team",
             Some(
-                "Saved in the project as .monocode/integrations.json. Commit it so everyone works from the same board and statuses; tokens never go there."
-                    .into(),
+                format!(
+                    "Saved in the project as {}. Commit it so everyone works from the same board and statuses; tokens never go there.",
+                    ProjectIntegrations::shown_path(Some(Path::new(&self.selected_project)))
+                )
+                .into(),
             ),
             controls,
         )

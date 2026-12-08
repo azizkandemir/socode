@@ -67,7 +67,7 @@ impl DbKind {
 }
 
 /// What agents in SOCode sessions may do with a data source through the
-/// built-in `monocode_db` MCP server.
+/// built-in `socode_db` MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpAccess {

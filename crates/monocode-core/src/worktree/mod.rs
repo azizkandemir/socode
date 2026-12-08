@@ -29,7 +29,7 @@
 //! content::materialize(main: &Path, worktree: &Path, config: &Config) -> content::Report
 //! content::shared_directories(main: &Path, config: &Config, warnings: &mut Vec<String>) -> Vec<String>
 //!
-//! config::load(dir: &Path) -> Config                                  // monocode.yaml → orca.yaml
+//! config::load(dir: &Path) -> Config                                  // socode.yaml → monocode.yaml → orca.yaml
 //! config::parse(text: &str) -> Result<Config, String>
 //!
 //! setup::script(config: &Config) -> Option<&str>

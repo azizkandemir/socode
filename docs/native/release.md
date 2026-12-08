@@ -239,13 +239,14 @@ GitHub release:
 
 Before a launch upgrades the database's schema, the app copies it (and its
 settings sidecar) with `VACUUM INTO` into `<data>/backups/`, named
-`monocode-<version that last opened it>-<YYYYmmdd-HHMMSS>.db`, and keeps the
+`socode-<version that last opened it>-<YYYYmmdd-HHMMSS>.db` (`monocode-…`
+before 2026-12-08), and keeps the
 newest three. It knows a migration is pending from the schema
 revision the database records (`crates/monocode-core/src/store/backup.rs`):
 **a change that adds a migration must raise `SCHEMA_REVISION`**. A failed
 backup is logged and the app opens the database anyway. To restore, quit
-SOCode and copy both files of one backup over `monocode.db` and
-`monocode.db.gpui.sqlite3` in the data folder (remove their `-wal` and `-shm`
+SOCode and copy both files of one backup over `socode.db` and
+`socode.db.gpui.sqlite3` in the data folder (remove their `-wal` and `-shm`
 files first).
 
 ## Updates

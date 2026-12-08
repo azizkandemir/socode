@@ -296,7 +296,8 @@ fn legacy_data_dir(data: &std::path::Path) -> Option<PathBuf> {
 }
 
 /// The database the `plugin` commands and the plugin MCP server work on:
-/// `<--data-dir>/monocode.db`, else the one the app would open.
+/// `<--data-dir>/socode.db` (or `monocode.db` where it was not renamed yet),
+/// else the one the app would open.
 fn plugin_database(args: &[String]) -> PathBuf {
     if !args.iter().any(|a| a == "--data-dir") {
         move_data_dirs(bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)));
@@ -304,10 +305,11 @@ fn plugin_database(args: &[String]) -> PathBuf {
     match args.iter().position(|a| a == "--data-dir") {
         Some(i) => args
             .get(i + 1)
-            .map(|dir| PathBuf::from(dir).join("monocode.db"))
+            .map(|dir| monocode_core::app_dirs::database_in(std::path::Path::new(dir)))
             .unwrap_or_default(),
-        None => mode_data_dir(bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)))
-            .join("monocode.db"),
+        None => monocode_core::app_dirs::database_in(&mode_data_dir(
+            bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)),
+        )),
     }
 }
 
@@ -320,14 +322,18 @@ fn bundle_uses_monocode_data() -> Option<bool> {
     plist_data_mode(&plist)
 }
 fn plist_data_mode(plist: &str) -> Option<bool> {
-    let rest = plist.split("<key>MonocodeDataMode</key>").nth(1)?;
+    // `MonocodeDataMode` and `monocode-data`: bundles made before 2026-12-08.
+    let rest = plist
+        .split("<key>SOCodeDataMode</key>")
+        .nth(1)
+        .or_else(|| plist.split("<key>MonocodeDataMode</key>").nth(1))?;
     let mode = rest
         .trim_start()
         .strip_prefix("<string>")?
         .split('<')
         .next()?;
     match mode {
-        "monocode-data" => Some(true),
+        "installed-data" | "monocode-data" => Some(true),
         "dev-data" => Some(false),
         _ => None,
     }
@@ -424,7 +430,7 @@ fn main() {
         }
         return;
     }
-    // The plugin authoring MCP server agents get (`monocode_plugins`). The
+    // The plugin authoring MCP server agents get (`socode_plugins`). The
     // app passes its data folder; without one it finds the folder as
     // `plugin` does.
     if cli_args
@@ -471,10 +477,11 @@ fn main() {
             "--chat-fixture" => chat_fixture = true,
             "--visual-fixture" => visual_fixture = true,
             "--dev-data" => use_monocode = false,
-            "--monocode-data" => use_monocode = true,
-            "--monocode-db" => {
+            // `--monocode-data` and `--monocode-db`: the names before 2026-12-08.
+            "--installed-data" | "--monocode-data" => use_monocode = true,
+            "--db" | "--monocode-db" => {
                 use_monocode = true;
-                monocode_db = PathBuf::from(args.next().expect("--monocode-db needs a path"));
+                monocode_db = PathBuf::from(args.next().expect("--db needs a path"));
             }
             "--check-data" => check_data = true,
             "--cwd" => {
@@ -483,7 +490,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed SOCode database.\n--dev-data opens an isolated development database using SOCode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "SOCode [--cwd PATH] [--dev-data | --installed-data | --db PATH]\nDevelopment builds use a separate database; release builds use the installed SOCode database.\n--dev-data opens an isolated development database using SOCode's existing schema.\n--installed-data opens the installed SOCode database directly.\n--db PATH opens a specific SOCode database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }
@@ -506,17 +513,53 @@ fn main() {
     let custom_db = monocode_db != monocode_core::store::monocode_database();
     if !check_data {
         move_data_dirs(use_monocode && !custom_db);
-    } else if use_monocode
-        && !custom_db
-        && !monocode_db.exists()
-        && monocode_core::app_dirs::legacy_installed_data_dir().is_dir()
-    {
-        monocode_db = monocode_core::app_dirs::legacy_installed_data_dir().join("monocode.db");
     }
-    let database = if use_monocode {
-        monocode_db
+    // The app's own data folder; `None` for a database given with `--db`.
+    let folder = if !use_monocode {
+        Some(mode_data_dir(false))
+    } else if !custom_db {
+        Some(monocode_core::app_dirs::installed_data_dir())
     } else {
-        mode_data_dir(false).join("monocode.db")
+        None
+    };
+    if !use_monocode
+        && let Some(folder) = &folder
+        && folder
+            .canonicalize()
+            .ok()
+            .zip(
+                monocode_core::app_dirs::installed_data_dir()
+                    .canonicalize()
+                    .ok(),
+            )
+            .is_some_and(|(development, desktop)| development == desktop)
+    {
+        eprintln!(
+            "The isolated development directory points at the desktop database. Choose a separate MONOCODE_NATIVE_DATA_DIR."
+        );
+        std::process::exit(2);
+    }
+    let database = match &folder {
+        Some(folder) => {
+            // `monocode.db` becomes `socode.db` (2026-12-08), before anything
+            // opens it.
+            if !check_data {
+                monocode_core::app_dirs::rename_database_logged(folder);
+            }
+            let database = monocode_core::app_dirs::database_in(folder);
+            if check_data
+                && use_monocode
+                && !database.exists()
+                && monocode_core::app_dirs::legacy_installed_data_dir().is_dir()
+            {
+                monocode_core::app_dirs::database_in(
+                    &monocode_core::app_dirs::legacy_installed_data_dir(),
+                )
+            } else {
+                database
+            }
+        }
+        None => monocode_db,
     };
     if !check_data {
         if let Some(folder) = database.parent() {
@@ -535,24 +578,16 @@ fn main() {
             &monocode_core::app_dirs::OsSecrets,
             folder,
             legacy_data_dir(folder).as_deref(),
-            &monocode_core::app_dirs::Services::default(),
+            &monocode_core::app_dirs::Services {
+                // Development builds encrypt the browser's storage with a
+                // fixed key (`mock_keychain` in browser.rs) and leave the
+                // installed app's item alone.
+                browser_storage: monocode_core::app_dirs::Services::default()
+                    .browser_storage
+                    .filter(|_| !cfg!(debug_assertions)),
+                ..monocode_core::app_dirs::Services::default()
+            },
         );
-    }
-    if !use_monocode
-        && database
-            .canonicalize()
-            .ok()
-            .zip(
-                monocode_core::store::monocode_database()
-                    .canonicalize()
-                    .ok(),
-            )
-            .is_some_and(|(development, desktop)| development == desktop)
-    {
-        eprintln!(
-            "The isolated development directory points at the desktop database. Choose a separate MONOCODE_NATIVE_DATA_DIR."
-        );
-        std::process::exit(2);
     }
     let mut db = if check_data {
         Store::read_monocode(&database)
@@ -847,9 +882,16 @@ mod native_tests {
     #[test]
     fn bundle_plist_selects_the_data_mode() {
         let plist = |mode: &str| {
-            format!("<dict>\n<key>MonocodeDataMode</key><string>{mode}</string>\n</dict>")
+            format!("<dict>\n<key>SOCodeDataMode</key><string>{mode}</string>\n</dict>")
         };
+        assert_eq!(plist_data_mode(&plist("installed-data")), Some(true));
         assert_eq!(plist_data_mode(&plist("monocode-data")), Some(true));
+        assert_eq!(
+            plist_data_mode(
+                "<dict>\n<key>MonocodeDataMode</key><string>dev-data</string>\n</dict>"
+            ),
+            Some(false)
+        );
         assert_eq!(plist_data_mode(&plist("dev-data")), Some(false));
         assert_eq!(plist_data_mode(&plist("other")), None);
         assert_eq!(plist_data_mode("<dict></dict>"), None);

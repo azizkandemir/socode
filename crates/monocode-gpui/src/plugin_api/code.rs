@@ -1,6 +1,6 @@
 //! `code.*` host methods (docs/native/plugins/host-api.md §3): what the
 //! language servers say, through the same `lsp::Manager` the editor and the
-//! agents' `monocode_code` tools use. Like those tools these never start a
+//! agents' `socode_code` tools use. Like those tools these never start a
 //! language server (its program comes out of the project's own folders):
 //! they join the servers that already run for the file, the editor's or
 //! ones an agent started, and fail with `unavailable` when there are none.

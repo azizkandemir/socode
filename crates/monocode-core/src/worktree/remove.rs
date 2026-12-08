@@ -503,7 +503,7 @@ mod tests {
         std::fs::create_dir_all(main.join("cache")).unwrap();
         std::fs::write(main.join("cache/blob"), "b").unwrap();
         std::fs::write(
-            main.join("monocode.yaml"),
+            main.join("socode.yaml"),
             "worktree:\n  sharedDirectories: [cache]\n",
         )
         .unwrap();
@@ -559,7 +559,7 @@ mod tests {
         std::fs::create_dir_all(main.join("node_modules/pkg")).unwrap();
         std::fs::write(main.join("node_modules/pkg/index.js"), "keep me").unwrap();
         std::fs::write(
-            main.join("monocode.yaml"),
+            main.join("socode.yaml"),
             "worktree:\n  sharedDirectories: [node_modules]\n",
         )
         .unwrap();

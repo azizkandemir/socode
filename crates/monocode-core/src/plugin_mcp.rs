@@ -1,8 +1,8 @@
-//! `monocode_plugins`: the plugin authoring tools for agents
+//! `socode_plugins`: the plugin authoring tools for agents
 //! (docs/native/plugins/authoring.md §9–§10), an MCP stdio server run as
 //! `monocode-gpui plugins-mcp --data-dir <folder>`.
 //!
-//! Unlike the session bridges (`monocode_code`, `monocode_db`), it needs no
+//! Unlike the session bridges (`socode_code`, `socode_db`), it needs no
 //! session token: it works on the same data folder as the `plugin` CLI.
 //! Offline tools (create, validate, inspect, list, install, disable) run
 //! here with [`crate::plugins_cli`]; tools that need the running app (logs,
@@ -28,16 +28,16 @@ use crate::plugins::{self, AgentMcpServer, Plugin};
 use crate::plugins_cli;
 use crate::store::Store;
 
-pub const SERVER_NAME: &str = "monocode_plugins";
+pub const SERVER_NAME: &str = "socode_plugins";
 /// The app binary's subcommand that runs the server.
 pub const SUBCOMMAND: &str = "plugins-mcp";
 const MAX_WIRE_BYTES: usize = 1_048_576;
 
 /// Tools that only read are allowed up front; Claude asks the user before
 /// the others (create, load, install, enable, ...).
-pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__monocode_plugins__plugin_list,\
-mcp__monocode_plugins__plugin_validate,mcp__monocode_plugins__plugin_inspect,\
-mcp__monocode_plugins__plugin_logs,mcp__monocode_plugins__plugin_status";
+pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__socode_plugins__plugin_list,\
+mcp__socode_plugins__plugin_validate,mcp__socode_plugins__plugin_inspect,\
+mcp__socode_plugins__plugin_logs,mcp__socode_plugins__plugin_status";
 
 /// Said to the agent once, with the server.
 pub const INSTRUCTIONS: &str = "SOCode's plugin authoring tools: create a plugin folder from a \
@@ -583,7 +583,7 @@ mod tests {
         }
         // Only reading tools are allowed up front.
         for name in CLAUDE_ALLOWED_TOOLS.split(',') {
-            let bare = name.strip_prefix("mcp__monocode_plugins__").unwrap();
+            let bare = name.strip_prefix("mcp__socode_plugins__").unwrap();
             let definition = listed["result"]["tools"]
                 .as_array()
                 .unwrap()

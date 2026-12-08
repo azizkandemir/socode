@@ -21,10 +21,22 @@ their files in "SOCode" and development builds in "SOCode Development"; the
 first release run copies the files older release builds kept in the
 development directory.
 
+On 2026-12-08 the agents' MCP servers became `socode_browser`, `socode_code`,
+`socode_db`, `socode_plugins`, `socode_visual` and `socode_app` (were
+`monocode_*`; transcripts still recognize the old names), Chromium's Safe
+Storage keychain item moved to the account "SOCode" (was "Monocode"), and the
+bundle's data mode became `SOCodeDataMode` = `installed-data` (was
+`MonocodeDataMode` = `monocode-data`). The database became `socode.db` (was
+`monocode.db`; the app renames it with its companions at startup and leaves
+`monocode.db.threads` as a link, since conversations store absolute paths
+into it). In projects, settings go to `.socode/`
+and worktree setup to `socode.yaml`; the old `.monocode/` and
+`monocode.yaml` are still read and never moved
+(`crates/monocode-core/src/project_files.rs`).
+
 Other internal identifiers keep the earlier name on purpose: crate and binary
-names (`monocode-gpui`), `MONOCODE_*` environment variables and the agents'
-MCP server names (`monocode_browser`, …). Do not rename those, or any of the
-names above, without a migration.
+names (`monocode-gpui`) and `MONOCODE_*` environment variables. Do not rename
+those, or any of the names above, without a migration.
 
 ## Language
 

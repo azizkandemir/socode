@@ -1,6 +1,6 @@
 //! monday.com items in the Inbox, over [`crate::integrations::monday`].
 //! The Inbox lists the boards a user follows (Settings → Integrations) and
-//! the boards projects bind in `.monocode/integrations.json`.
+//! the boards projects bind in `.socode/integrations.json`.
 use super::{Comment, Details, Item, Label, OptionRow, Person, Status, Thread};
 use crate::integrations::{
     self, cache::Cache, monday::Monday, Account, BoardSnapshot, ItemDetail, ProjectIntegrations,

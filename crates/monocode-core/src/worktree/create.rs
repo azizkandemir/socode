@@ -470,7 +470,7 @@ mod tests {
         std::fs::write(main.join(".env"), "A=1").unwrap();
         std::fs::write(main.join(".worktreeinclude"), ".env\n").unwrap();
         std::fs::write(
-            main.join("monocode.yaml"),
+            main.join("socode.yaml"),
             "worktree:\n  sharedDirectories: [node_modules]\nscripts:\n  setup: npm ci\n",
         )
         .unwrap();

@@ -25,7 +25,7 @@ filesystem = "HFS+"
 
 files = [app]
 symlinks = {"Applications": "/Applications"}
-icon = os.path.join(app, "Contents", "Resources", "monocode.icns")
+icon = os.path.join(app, "Contents", "Resources", "socode.icns")
 
 background = os.path.join(here, "background.tiff")
 # ((left, bottom), (width, height)) of the window frame on screen, from the

@@ -236,6 +236,7 @@ pub(crate) fn seed() -> Seeded {
             )],
         ))
         .unwrap();
+    // A project set up before 2026-12-08: its settings stay in `.monocode/`.
     let settings = project.path().join(".monocode");
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::write(

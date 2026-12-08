@@ -30,7 +30,7 @@ reports return to the Mono chat.
 Contribution counts come from the Mono's sessions, including saved history:
 commits and pull requests opened, merged or reviewed through supported agent
 tools. Opened pull requests are checked for later merges through the GitHub CLI.
-Records are stored in `monocode.db.gpui.sqlite3` alongside native preferences
+Records are stored in `socode.db.gpui.sqlite3` alongside native preferences
 when using the installed desktop database.
 
 In the Mono's **Settings → General → Heartbeat** section, **Check in on its own**
@@ -75,8 +75,9 @@ Create worktree**, or the composer's "New worktree".
   dialog closes at once; creation runs in the background with a pending row
   in the rail and the switcher, and a failure keeps the row with **Retry** and
   **Dismiss**. The new worktree becomes the project's current one.
-- **`monocode.yaml`** at the repository root (or Orca's `orca.yaml`, same
-  schema, when there is no `monocode.yaml`) configures new worktrees:
+- **`socode.yaml`** at the repository root (or `monocode.yaml`, its name
+  before 2026-12-08, or Orca's `orca.yaml`, same schema, in that order)
+  configures new worktrees:
   `worktree.sharedDirectories` lists ignored folders (for example
   `node_modules`) linked from the main checkout instead of copied, and
   `scripts.setup` is a script run in a **Setup** terminal in the new worktree.
@@ -160,7 +161,7 @@ The **SOCode** GitHub Actions workflow runs checks and build verification.
 
 ## Data and configuration
 
-Development stores `monocode.db` under:
+Development stores `socode.db` under:
 
 | Platform | Development directory |
 | --- | --- |
@@ -170,13 +171,24 @@ Development stores `monocode.db` under:
 
 `MONOCODE_NATIVE_DATA_DIR` overrides this development directory.
 
-Release builds open `SOCode/monocode.db` under macOS Application
+Release builds open `SOCode/socode.db` under macOS Application
 Support, Linux's XDG data directory, or Windows' `%APPDATA%`. Every other file
 the app keeps (database connections in `db/`, API view state in `api/`,
 sounds, chat backgrounds, project images, the prompt history, the monday.com
 write-back ledger) sits in the same directory as the database it opened:
 `SOCode` for release builds, the development directory for development builds,
-and the folder of `--monocode-db PATH` for that database.
+and the folder of `--db PATH` for that database.
+
+The database was `monocode.db` until 2026-12-08. At startup, before anything
+opens it, the app renames `monocode.db` in its own data folder to `socode.db`
+together with its `-wal` and `-shm` files, the settings sidecar
+(`.gpui.sqlite3`, its journal, and the older `.gpui.json`) and the
+conversations' files (`.threads`), the database last, so a start that stops
+halfway is finished by the next one. It renames nothing while `socode.db`
+exists and never touches a database given with `--db`. Conversations store
+absolute paths to their pasted files, so `monocode.db.threads` stays behind
+as a link to `socode.db.threads` (`crates/monocode-core/src/app_dirs.rs`).
+Backups taken before the rename keep their `monocode-…` names.
 
 Before 2026-12-06 these directories were `Monocode Development` and
 `com.monocode.desktop` (the earlier desktop app's). At startup, before the
@@ -197,7 +209,7 @@ directory record it, and deleting one tries that step again. Old items are
 deleted only after the new ones read back; when both hold different values,
 both are kept. The app uses the
 existing desktop schema and session IDs. GPUI preferences are saved beside the
-database in `monocode.db.gpui.sqlite3`.
+database in `socode.db.gpui.sqlite3`.
 
 Supported desktop preferences and workspace state are read from the installed
 app's webview localStorage on macOS and Linux. The Windows WebView2 reader is

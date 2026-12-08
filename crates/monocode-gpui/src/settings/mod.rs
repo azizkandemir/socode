@@ -122,7 +122,7 @@ pub(crate) enum SettingsEvent {
     ManageInboxProvider(String),
     /// Settings → Integrations: the monday.com boards the Inbox follows.
     MondayBoards(Vec<String>),
-    /// A project's `.monocode/integrations.json` changed: the Inbox lists again.
+    /// A project's `.socode/integrations.json` changed: the Inbox lists again.
     IntegrationsChanged,
     Changed(Box<Preferences>),
     Section(Section),

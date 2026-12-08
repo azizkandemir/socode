@@ -1,5 +1,5 @@
 //! The browser's agent layer:
-//! the `monocode_browser` MCP tools and the external CDP endpoint.
+//! the `socode_browser` MCP tools and the external CDP endpoint.
 //!
 //! - [`cdp`]: a page's CDP multiplexer, shared by everyone who speaks CDP to it.
 //! - [`host`]: what the app gives: pages of a scope, opening, closing, timers.

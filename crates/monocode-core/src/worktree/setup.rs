@@ -126,7 +126,7 @@ mod tests {
         let script =
             "echo \"$MONOCODE_WORKSPACE_NAME|$ORCA_ROOT_PATH|$MONOCODE_WORKTREE_PATH\" > out.txt";
         std::fs::write(
-            wt.join("monocode.yaml"),
+            wt.join("socode.yaml"),
             format!("scripts:\n  setup: |\n    {script}\n"),
         )
         .unwrap();

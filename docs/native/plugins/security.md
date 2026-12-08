@@ -82,7 +82,7 @@ under the line.
 | `code:read` | — | diagnostics, symbols, definitions, references | See diagnostics, symbols and definitions from language servers |
 | `agent:read` | — | `agents.list`, session status (never the conversation) | See agent sessions and their status (not conversations) |
 | `agent:launch` | — | `agents.launch`, `agents.prompt` | Start agent sessions with a prompt |
-| `agent:tools` | — | `agentTools` contribution, served by `monocode_plugins` | Give agents tools of its own |
+| `agent:tools` | — | `agentTools` contribution, served by `socode_plugins` | Give agents tools of its own |
 | `agent:hooks` | — | `hooks` on agent prompts and tool calls | Inspect and block agent prompts and tool calls |
 | `editor:read` | — | open documents' text and selection; `editorProviders` | Read open editor documents |
 | `editor:write` | — | edits to open documents, `editor.save.before` | Change open editor documents |
@@ -309,7 +309,7 @@ and `socode.files.saveAs` (the page never learns the path); see
 [ui.md](ui.md).
 
 **Agents never approve.** `plugin_enable`, `plugin_install` and
-`plugin_dev_load` in the CLI and in `monocode_plugins` return
+`plugin_dev_load` in the CLI and in `socode_plugins` return
 `approval_required` with the fingerprint and the access list. The agent
 shows that to the user; the user approves in the app or by typing the
 command with `--approve spf1-…`. The MCP tools have no approve parameter.

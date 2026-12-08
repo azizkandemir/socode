@@ -1,4 +1,5 @@
-//! `monocode.yaml` (else `orca.yaml`) at a checkout's root; same schema as Orca:
+//! `socode.yaml` (else `monocode.yaml`, its name before 2026-12-08, else
+//! `orca.yaml`) at a checkout's root; same schema as Orca:
 //!
 //! ```yaml
 //! worktree:
@@ -10,12 +11,12 @@
 //! ```
 //!
 //! Unknown keys are ignored. A file larger than [`MAX_BYTES`], malformed YAML, or YAML
-//! using anchors/aliases yields an empty config with a warning. When `monocode.yaml`
-//! exists it is the only file read, even if it is malformed.
+//! using anchors/aliases yields an empty config with a warning. The first file
+//! that exists is the only one read, even if it is malformed.
 use std::path::{Path, PathBuf};
 use yaml_rust2::{parser::Event, parser::Parser, Yaml, YamlLoader};
 
-pub const FILES: [&str; 2] = ["monocode.yaml", "orca.yaml"];
+pub const FILES: [&str; 3] = ["socode.yaml", "monocode.yaml", "orca.yaml"];
 pub const MAX_BYTES: u64 = 256 * 1024;
 const MAX_DEPTH: usize = 64;
 
@@ -32,7 +33,7 @@ pub struct Config {
     pub warnings: Vec<String>,
 }
 
-/// Read `dir/monocode.yaml`, else `dir/orca.yaml`. Never fails.
+/// Read the first of [`FILES`] in `dir`. Never fails.
 pub fn load(dir: &Path) -> Config {
     for name in FILES {
         let path = dir.join(name);
@@ -189,18 +190,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(dir.path()).setup.as_deref(), Some("mono"));
-        // Malformed monocode.yaml → warning and empty config (orca.yaml is not consulted).
-        std::fs::write(dir.path().join("monocode.yaml"), "scripts: [unclosed\n").unwrap();
+        std::fs::write(
+            dir.path().join("socode.yaml"),
+            "scripts:\n  setup: socode\n",
+        )
+        .unwrap();
+        let c = load(dir.path());
+        assert_eq!(c.setup.as_deref(), Some("socode"));
+        assert!(c.source.unwrap().ends_with("socode.yaml"));
+        // Malformed socode.yaml → warning and empty config (the others are not consulted).
+        std::fs::write(dir.path().join("socode.yaml"), "scripts: [unclosed\n").unwrap();
         let c = load(dir.path());
         assert_eq!(c.setup, None);
         assert_eq!(c.warnings.len(), 1);
-        assert!(c.warnings[0].contains("monocode.yaml"));
+        assert!(c.warnings[0].contains("socode.yaml"));
         // Oversized file.
         let big = format!(
             "scripts:\n  setup: x\n#{}\n",
             "a".repeat(MAX_BYTES as usize)
         );
-        std::fs::write(dir.path().join("monocode.yaml"), big).unwrap();
+        std::fs::write(dir.path().join("socode.yaml"), big).unwrap();
         let c = load(dir.path());
         assert_eq!(c.setup, None);
         assert!(c.warnings[0].contains("256 KiB"));

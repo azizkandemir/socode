@@ -14,7 +14,8 @@
 //! [`copy_development_items`] copies the files release builds used to keep in
 //! the development folder into the installed one, and [`migrate_keychain`]
 //! moves the Keychain items of the old services (`dev.usemono.gpui.*`,
-//! `com.monocode.db`) to the new ones (`dev.socode.desktop.*`), once per data
+//! `com.monocode.db`) to the new ones (`dev.socode.desktop.*`), and Chromium's
+//! Safe Storage item from the account `Monocode` to `SOCode`, once per data
 //! folder.
 
 use std::path::{Path, PathBuf};
@@ -40,6 +41,17 @@ pub const KEYCHAIN_MARKER: &str = ".socode-keychain-migrated";
 /// marker of its own, so the step runs once also where [`KEYCHAIN_MARKER`]
 /// was written before it existed.
 pub const KEYCHAIN_DB_MARKER: &str = ".socode-keychain-db-migrated";
+
+/// Written into a data folder once Chromium's Safe Storage item was given
+/// its new account ([`Services::browser_storage`]).
+pub const KEYCHAIN_BROWSER_STORAGE_MARKER: &str = ".socode-keychain-browser-storage-migrated";
+
+/// The account of Chromium's Safe Storage item (the key its cookies and
+/// site storage are encrypted with) before 2026-12-08, and after. The
+/// service, `SOCode Browser Safe Storage`, did not change.
+pub const LEGACY_BROWSER_STORAGE_ACCOUNT: &str = "Monocode";
+pub const BROWSER_STORAGE_ACCOUNT: &str = "SOCode";
+pub const BROWSER_STORAGE_SERVICE: &str = "SOCode Browser Safe Storage";
 
 /// Written into the installed data folder once [`copy_development_items`] ran.
 pub const DEVELOPMENT_ITEMS_MARKER: &str = ".socode-dev-items-copied";
@@ -178,6 +190,120 @@ pub fn move_dir_logged(old: &Path, new: &Path) -> bool {
     }
 }
 
+/// The database's file name in a data folder.
+pub const DATABASE: &str = "socode.db";
+/// The database's file name before 2026-12-08.
+pub const LEGACY_DATABASE: &str = "monocode.db";
+
+/// What sits beside a database under its name plus a suffix, moved with it:
+/// SQLite's journal files, the settings sidecar (and its own journal, and the
+/// JSON file it replaced), and the conversations' files
+/// (`store/thread_files.rs`).
+pub const DATABASE_COMPANIONS: &[&str] = &[
+    "-wal",
+    "-shm",
+    ".gpui.sqlite3",
+    ".gpui.sqlite3-wal",
+    ".gpui.sqlite3-shm",
+    ".gpui.json",
+    ".threads",
+];
+
+/// The database in `dir`: `socode.db`, or `monocode.db` when only that one
+/// exists (a folder [`rename_database`] has not renamed, or could not).
+pub fn database_in(dir: &Path) -> PathBuf {
+    let current = dir.join(DATABASE);
+    let legacy = dir.join(LEGACY_DATABASE);
+    if !current.exists() && legacy.exists() {
+        legacy
+    } else {
+        current
+    }
+}
+
+/// What [`rename_database`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DatabaseRename {
+    /// `monocode.db` and its companions are now `socode.db` and its.
+    Renamed,
+    /// Nothing to do: `socode.db` exists, or there is no `monocode.db`.
+    Nothing,
+    /// A rename failed. Whatever was renamed stays renamed (the next start
+    /// goes on from there); the app opens `monocode.db` meanwhile.
+    Failed(String),
+}
+
+/// Renames `dir`'s `monocode.db` to `socode.db`, with every companion
+/// ([`DATABASE_COMPANIONS`]), before anything opens it. Only while
+/// `socode.db` does not exist; never merges, never deletes.
+///
+/// The database itself goes last: until it is renamed, the next start
+/// finds `monocode.db` and finishes the job, skipping what already moved.
+/// Conversations keep absolute paths to their files, so the old threads
+/// folder name stays as a link to the new one.
+pub fn rename_database(dir: &Path) -> DatabaseRename {
+    let old = dir.join(LEGACY_DATABASE);
+    let new = dir.join(DATABASE);
+    if new.exists() || !old.is_file() {
+        return DatabaseRename::Nothing;
+    }
+    let with = |path: &Path, suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    for suffix in DATABASE_COMPANIONS {
+        let (from, to) = (with(&old, suffix), with(&new, suffix));
+        // `symlink_metadata`: the threads link left by an earlier run is
+        // there, not missing.
+        if from.symlink_metadata().is_err() || to.symlink_metadata().is_ok() {
+            continue;
+        }
+        if from.is_symlink() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&from, &to) {
+            return DatabaseRename::Failed(format!("{}: {e}", from.display()));
+        }
+    }
+    let (old_threads, new_threads) = (with(&old, ".threads"), with(&new, ".threads"));
+    if old_threads.symlink_metadata().is_err() && new_threads.is_dir() {
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(format!("{DATABASE}.threads"), &old_threads);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&new_threads, &old_threads);
+        if let Err(e) = linked {
+            // Pasted images of older conversations would not show; the
+            // database is still worth renaming.
+            eprintln!(
+                "Cannot link {} to {}: {e}",
+                old_threads.display(),
+                new_threads.display()
+            );
+        }
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => DatabaseRename::Renamed,
+        Err(e) => DatabaseRename::Failed(format!("{}: {e}", old.display())),
+    }
+}
+
+/// [`rename_database`], reported on standard error.
+pub fn rename_database_logged(dir: &Path) {
+    match rename_database(dir) {
+        DatabaseRename::Renamed => eprintln!(
+            "Renamed {} to {}.",
+            dir.join(LEGACY_DATABASE).display(),
+            dir.join(DATABASE).display()
+        ),
+        DatabaseRename::Nothing => {}
+        DatabaseRename::Failed(why) => eprintln!(
+            "Cannot rename the database in {}: {why}. It is opened under its old name.",
+            dir.display()
+        ),
+    }
+}
+
 /// One Keychain item: service and account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -307,6 +433,11 @@ pub struct Services {
     pub new_browser_passwords: String,
     pub old_db: String,
     pub new_db: String,
+    /// Chromium's Safe Storage item, old → new. `None` where the browser
+    /// does not use the Keychain (development builds encrypt with a fixed
+    /// key), so they neither ask for the item nor move it from under the
+    /// installed app.
+    pub browser_storage: Option<(Item, Item)>,
 }
 
 impl Default for Services {
@@ -318,6 +449,10 @@ impl Default for Services {
             new_browser_passwords: crate::browser::passwords::keychain::KEYCHAIN_SERVICE.into(),
             old_db: LEGACY_DB_SERVICE.into(),
             new_db: crate::db::source::KEYRING_SERVICE.into(),
+            browser_storage: Some((
+                Item::new(BROWSER_STORAGE_SERVICE, LEGACY_BROWSER_STORAGE_ACCOUNT),
+                Item::new(BROWSER_STORAGE_SERVICE, BROWSER_STORAGE_ACCOUNT),
+            )),
         }
     }
 }
@@ -407,11 +542,12 @@ pub fn db_keychain_items(data_dir: &Path, services: &Services) -> Vec<(Item, Ite
 /// Moves `data_dir`'s Keychain items to the new services, once per step: a
 /// marker in the folder records that a step ran, failed items included
 /// ([`KEYCHAIN_MARKER`] for plugin secrets and the browser vault key,
-/// [`KEYCHAIN_DB_MARKER`] for data source passwords). Reading an item the
+/// [`KEYCHAIN_DB_MARKER`] for data source passwords,
+/// [`KEYCHAIN_BROWSER_STORAGE_MARKER`] for Chromium's Safe Storage item). Reading an item the
 /// earlier app made may make macOS ask once for access; a refused item stays
 /// where it was. Delete a marker to try its step again.
 ///
-/// Returns `false` when both markers were already there.
+/// Returns `false` when every step had already run.
 pub fn migrate_keychain(
     secrets: &dyn Secrets,
     data_dir: &Path,
@@ -432,6 +568,13 @@ pub fn migrate_keychain(
     if !marker.exists() {
         move_items_once(secrets, &marker, db_keychain_items(data_dir, services));
         ran = true;
+    }
+    if let Some((old, new)) = &services.browser_storage {
+        let marker = data_dir.join(KEYCHAIN_BROWSER_STORAGE_MARKER);
+        if !marker.exists() {
+            move_items_once(secrets, &marker, vec![(old.clone(), new.clone())]);
+            ran = true;
+        }
     }
     ran
 }
@@ -600,6 +743,120 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, collections::HashMap};
 
+    /// A data folder as an older build left it: the database with a write
+    /// still in its WAL (as after a crash), the settings sidecar, and a
+    /// pasted image under the threads folder.
+    fn legacy_database(dir: &Path) {
+        let path = dir.join(LEGACY_DATABASE);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('kept');",
+        )
+        .unwrap();
+        // Closing would fold the WAL into the database: copy the files
+        // while the connection is open, as a crash leaves them.
+        let snapshot = dir.join("snapshot");
+        std::fs::create_dir(&snapshot).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let name = format!("{LEGACY_DATABASE}{suffix}");
+            std::fs::copy(dir.join(&name), snapshot.join(&name)).unwrap();
+        }
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let name = format!("{LEGACY_DATABASE}{suffix}");
+            let _ = std::fs::remove_file(dir.join(&name));
+            std::fs::rename(snapshot.join(&name), dir.join(&name)).unwrap();
+        }
+        std::fs::remove_dir(&snapshot).unwrap();
+        assert!(dir.join("monocode.db-wal").metadata().unwrap().len() > 0);
+        std::fs::write(dir.join("monocode.db.gpui.sqlite3"), "settings").unwrap();
+        let attachments = dir.join("monocode.db.threads/session/attachments");
+        std::fs::create_dir_all(&attachments).unwrap();
+        std::fs::write(attachments.join("pasted.png"), "image").unwrap();
+    }
+
+    fn value(database: &Path) -> String {
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .query_row("SELECT v FROM t", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_database_is_renamed_with_its_journal_sidecar_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        legacy_database(d);
+        assert_eq!(database_in(d), d.join("monocode.db"));
+
+        assert_eq!(rename_database(d), DatabaseRename::Renamed);
+        assert!(!d.join("monocode.db").exists());
+        assert!(!d.join("monocode.db-wal").exists());
+        assert_eq!(database_in(d), d.join("socode.db"));
+        // The write that was only in the WAL came along.
+        assert_eq!(value(&d.join("socode.db")), "kept");
+        assert_eq!(
+            std::fs::read_to_string(d.join("socode.db.gpui.sqlite3")).unwrap(),
+            "settings"
+        );
+        assert!(d
+            .join("socode.db.threads/session/attachments/pasted.png")
+            .is_file());
+        // A path a conversation stored before still opens the file.
+        assert!(d.join("monocode.db.threads").is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(d.join("monocode.db.threads/session/attachments/pasted.png"))
+                .unwrap(),
+            "image"
+        );
+
+        assert_eq!(rename_database(d), DatabaseRename::Nothing);
+    }
+
+    #[test]
+    fn an_interrupted_rename_is_finished_by_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        legacy_database(d);
+        // The first start renamed the WAL and the threads folder, then stopped.
+        std::fs::rename(d.join("monocode.db-wal"), d.join("socode.db-wal")).unwrap();
+        std::fs::rename(d.join("monocode.db.threads"), d.join("socode.db.threads")).unwrap();
+
+        assert_eq!(rename_database(d), DatabaseRename::Renamed);
+        assert_eq!(value(&d.join("socode.db")), "kept");
+        assert!(d.join("socode.db.gpui.sqlite3").is_file());
+        assert!(d
+            .join("monocode.db.threads/session/attachments/pasted.png")
+            .is_file());
+    }
+
+    #[test]
+    fn an_existing_socode_database_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("monocode.db"), "old").unwrap();
+        std::fs::write(d.join("monocode.db.gpui.sqlite3"), "old settings").unwrap();
+        std::fs::write(d.join("socode.db"), "new").unwrap();
+
+        assert_eq!(rename_database(d), DatabaseRename::Nothing);
+        assert_eq!(
+            std::fs::read_to_string(d.join("monocode.db")).unwrap(),
+            "old"
+        );
+        assert_eq!(std::fs::read_to_string(d.join("socode.db")).unwrap(), "new");
+        assert!(d.join("monocode.db.gpui.sqlite3").is_file());
+        assert_eq!(database_in(d), d.join("socode.db"));
+    }
+
+    #[test]
+    fn a_fresh_folder_has_nothing_to_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(rename_database(dir.path()), DatabaseRename::Nothing);
+        assert_eq!(database_in(dir.path()), dir.path().join("socode.db"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[derive(Default)]
     struct Memory {
         items: RefCell<HashMap<(String, String), String>>,
@@ -655,7 +912,42 @@ mod tests {
             new_browser_passwords: "test.new.passwords".into(),
             old_db: "test.old.db".into(),
             new_db: "test.new.db".into(),
+            browser_storage: Some((
+                Item::new("test.storage", "Old"),
+                Item::new("test.storage", "New"),
+            )),
         }
+    }
+
+    #[test]
+    fn the_browser_storage_key_gets_its_new_account_once() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("SOCode");
+        let memory = Memory::default();
+        memory.put("test.storage", "Old", "key");
+        assert!(migrate_keychain(&memory, &data, None, &services()));
+        assert_eq!(memory.value("test.storage", "New").as_deref(), Some("key"));
+        assert_eq!(memory.value("test.storage", "Old"), None);
+        assert!(data.join(KEYCHAIN_BROWSER_STORAGE_MARKER).is_file());
+
+        memory.put("test.storage", "Old", "again");
+        assert!(!migrate_keychain(&memory, &data, None, &services()));
+        assert_eq!(memory.value("test.storage", "New").as_deref(), Some("key"));
+    }
+
+    #[test]
+    fn without_a_browser_storage_item_nothing_is_asked_for() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("SOCode Development");
+        let memory = Memory::default();
+        memory.put("test.storage", "Old", "key");
+        let services = Services {
+            browser_storage: None,
+            ..services()
+        };
+        migrate_keychain(&memory, &data, None, &services);
+        assert_eq!(memory.value("test.storage", "Old").as_deref(), Some("key"));
+        assert!(!data.join(KEYCHAIN_BROWSER_STORAGE_MARKER).exists());
     }
 
     #[test]

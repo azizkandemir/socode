@@ -1,5 +1,6 @@
 //! A project's tracker settings, kept in the repository at
-//! `.monocode/integrations.json` so a team shares one board and one status
+//! `.socode/integrations.json` (`.monocode/` in projects set up before
+//! 2026-12-08, see [`crate::project_files`]) so a team shares one board and one status
 //! mapping. Tokens never go here: each person signs in with their own.
 use super::{roles::BoardRoles, sprint::SprintSource, StatusKey};
 use serde::{Deserialize, Serialize};
@@ -88,9 +89,17 @@ impl MondayBinding {
     }
 }
 
+/// The settings file's name in the project's settings folder.
+const FILE: &str = "integrations.json";
+
 impl ProjectIntegrations {
     pub fn path(project: &Path) -> PathBuf {
-        project.join(".monocode").join("integrations.json")
+        crate::project_files::path(project, FILE)
+    }
+
+    /// [`Self::path`] as people see it: `.socode/integrations.json`.
+    pub fn shown_path(project: Option<&Path>) -> String {
+        crate::project_files::shown(project, FILE)
     }
 
     /// The project's settings; none when the file is missing or unreadable.

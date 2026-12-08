@@ -1,5 +1,5 @@
 //! Agents use the user's saved Database-view data sources (PostgreSQL and
-//! MongoDB) through an MCP server of SOCode's own, `monocode_db`, built as
+//! MongoDB) through an MCP server of SOCode's own, `socode_db`, built as
 //! a process-wide listener on the loopback, a capability per
 //! session, and a stdio subcommand (`db-mcp`) of the SOCode binary that the
 //! provider starts and that forwards each tool call here. No user MCP
@@ -47,13 +47,13 @@ const ENV_SESSION: &str = "MONOCODE_DB_SESSION";
 const ENV_EXECUTABLE: &str = "MONOCODE_DB_EXECUTABLE";
 const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
 
-pub const SERVER_NAME: &str = "monocode_db";
+pub const SERVER_NAME: &str = "socode_db";
 /// Read-only tools only. `db_execute` is deliberately left out, so the
 /// provider asks the user each time an agent wants to write.
-pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__monocode_db__db_list_sources,\
-mcp__monocode_db__db_list_databases,mcp__monocode_db__db_list_schemas,\
-mcp__monocode_db__db_list_tables,mcp__monocode_db__db_describe_table,\
-mcp__monocode_db__db_search,mcp__monocode_db__db_query,mcp__monocode_db__db_explain";
+pub const CLAUDE_ALLOWED_TOOLS: &str = "mcp__socode_db__db_list_sources,\
+mcp__socode_db__db_list_databases,mcp__socode_db__db_list_schemas,\
+mcp__socode_db__db_list_tables,mcp__socode_db__db_describe_table,\
+mcp__socode_db__db_search,mcp__socode_db__db_query,mcp__socode_db__db_explain";
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;

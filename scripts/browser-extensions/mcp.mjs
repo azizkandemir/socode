@@ -1,4 +1,4 @@
-// Calls one monocode_browser tool as an agent would, through the app's
+// Calls one socode_browser tool as an agent would, through the app's
 // `browser-mcp` subcommand (the env comes from MONOCODE_BROWSER_AGENT_DEV's
 // file): node mcp.mjs <agent.json> <tool> '<json arguments>'
 import { spawn } from "node:child_process";

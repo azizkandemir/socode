@@ -49,7 +49,7 @@ const SUBCOMMAND: &str = "browser-mcp";
 /// agent's process in its environment, never on a command line.
 pub const ENV_CDP: &str = "MONOCODE_BROWSER_CDP";
 
-pub const SERVER_NAME: &str = "monocode_browser";
+pub const SERVER_NAME: &str = "socode_browser";
 
 /// How long most tools may take on the main thread.
 const TOOL_LIMIT: Duration = Duration::from_secs(30);

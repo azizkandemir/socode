@@ -785,8 +785,8 @@ larger repository is its own checkout. It also applies the setting below and reg
 **The server.** `code::bridge`, built like `db_bridge.rs`: a listener on `127.0.0.1`,
 a random token per agent session, and the stdio subcommand `code-mcp` of the SOCode
 binary, which each provider is handed when a session starts (Claude `--mcp-config`, Codex
-`mcp_servers.monocode_code.*`, ACP `mcpServers`) and which forwards every `tools/call` as
-one JSON line `{session, token, tool, arguments}`. Server name `monocode_code`. A call
+`mcp_servers.socode_code.*`, ACP `mcpServers`) and which forwards every `tools/call` as
+one JSON line `{session, token, tool, arguments}`. Server name `socode_code`. A call
 needs no interface thread: it is answered on its connection's thread and
 may wait there for a program (at most 300 s; the stdio side waits a minute longer).
 

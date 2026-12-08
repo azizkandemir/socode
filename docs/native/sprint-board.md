@@ -97,7 +97,7 @@ on the next start, unselected.
 `crates/monocode-gpui/src/sprint_board/` draws it in Sprint mode and in its
 Dev tab (docs/native/modes.md).
 
-- **Source.** The project's binding (`.monocode/integrations.json`, found
+- **Source.** The project's binding (`.socode/integrations.json`, found
   with `writeback::find_config`). Without one, a picker lists the account's
   boards (sprint-like names first); the pick is kept per project in the
   workspace (`Workspace::sprint`, `SprintPrefs::boards`) and "Change board"
@@ -181,7 +181,7 @@ branches load on the background executor, with a skeleton header meanwhile.
 - **Header:** the item id, status (monday colour), sprint and title. A card
   some chat already works on shows a banner, "Already started on
   `<branch>`", whose **Continue there** opens that chat.
-- **Project:** the open project whose `.monocode/integrations.json` works
+- **Project:** the open project whose `.socode/integrations.json` works
   from the card's board (the bound board, its extra boards or a board of
   its sprint source), else the Inbox item's project, else the project in
   front. The project picker changes it.
@@ -296,4 +296,4 @@ the data folder and never in the project's file.
 Remembered start choices and the card-link store live in the data dir
 (`integrations/monday-state/start.json`, `integrations/monday-state/links.json`),
 outside the board cache (`integrations/monday/`), so signing out, which clears
-the cache, keeps them. Team settings stay in `.monocode/integrations.json`.
+the cache, keeps them. Team settings stay in `.socode/integrations.json`.

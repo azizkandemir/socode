@@ -75,7 +75,7 @@ The three plugins that define the first scope:
   `newFiles` with a small `window.orca.document` bridge. Orca workers are not
   supported.
 - **Agent surface**: plugins can give agents tools (`agentTools`, served
-  through one `monocode_plugins` MCP bridge) and ship standard MCP servers
+  through one `socode_plugins` MCP bridge) and ship standard MCP servers
   (`mcpServers`). Mutating tools ask the user on every call.
 - **Out of scope for now:** in-process plugins of any kind, WASM, plugin
   dependencies on other plugins, paid plugins, telemetry, HTML panels outside
@@ -95,7 +95,7 @@ existing rule in `CLAUDE.md`.
 | Plugin data | `<data>/Plugin Data/<key>/` |
 | Host process | `monocode-gpui plugin-host` (subcommand, like `code-mcp`) |
 | CLI | `monocode-gpui plugin <command>` |
-| MCP server for agents | `monocode_plugins` |
+| MCP server for agents | `socode_plugins` |
 | Environment variables | `MONOCODE_PLUGIN_*` |
 | Keychain service for plugin secrets | `dev.socode.desktop.plugins` (`dev.usemono.gpui.plugins` before 2026-12-06; moved at startup) |
 | Web tier scheme | `socode-plugin://<key>/<path>` |
@@ -233,7 +233,7 @@ table; a point missing from it does not compile.
 | `settings` | script | Settings → plugin page (drawn by the host) | P2 |
 | `modes` | script | `AppMode::Plugin(key)`, pinned by the user | P3 |
 | `panels` (`area`: right, dock, tab) | script | `panel_tabs`, `dock::add_tab`, plugin title tabs | P3 |
-| `agentTools` | script | `monocode_plugins` MCP bridge | P4 |
+| `agentTools` | script | `socode_plugins` MCP bridge | P4 |
 | `hooks` | script | agent tool/prompt, editor save, terminal send | P4 |
 | `editorProviders` | script | `code_editor::Providers` slots | P4 |
 | `languageServers` | native | `code/lsp/registry.rs` spec table | P4 |
@@ -364,7 +364,7 @@ See [packaging.md](packaging.md).
 - CLI: `monocode-gpui plugin create | validate | inspect | dev load | dev
   watch | dev reload | logs | test | check | shot | install | enable |
   disable | uninstall`.
-- MCP (`monocode_plugins`): the same authoring actions for agents, plus the
+- MCP (`socode_plugins`): the same authoring actions for agents, plus the
   tools plugins contribute.
 - `dev watch` prints NDJSON events (`loaded`, `reloaded`, `log`, `status`,
   `check`, `approval`) so an agent can follow it from a background terminal.
@@ -607,7 +607,7 @@ P2, done:
       app re-reads plugin settings from disk on each reload (its shared
       store kept them in memory, so CLI approvals never reached it).
       A save in a development folder restarts the worker (content hash).
-- [x] `monocode_plugins` MCP server (`monocode-gpui plugins-mcp`, given to
+- [x] `socode_plugins` MCP server (`monocode-gpui plugins-mcp`, given to
       Claude and Codex sessions): list, create, validate, inspect, dev
       load/reload/unload, logs, status, emit, install, enable (never
       approves), disable. CLI `plugin create --template

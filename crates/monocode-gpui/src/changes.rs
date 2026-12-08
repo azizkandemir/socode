@@ -503,11 +503,12 @@ impl Changes {
                     "Update monday.com item #{} when its pull requests open and merge?",
                     ask.item
                 )))
-                .child(
-                    div()
-                        .text_color(content(0.5))
-                        .child("Saved for the team in .monocode/integrations.json."),
-                )
+                .child(div().text_color(content(0.5)).child(format!(
+                    "Saved for the team in {}.",
+                    monocode_core::integrations::ProjectIntegrations::shown_path(Some(
+                        &ask.project
+                    ))
+                )))
                 .child(
                     div()
                         .flex()

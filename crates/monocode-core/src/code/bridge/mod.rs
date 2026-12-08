@@ -48,7 +48,7 @@ const ENV_EXECUTABLE: &str = "MONOCODE_CODE_EXECUTABLE";
 const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
 const SUBCOMMAND: &str = "code-mcp";
 
-pub const SERVER_NAME: &str = "monocode_code";
+pub const SERVER_NAME: &str = "socode_code";
 
 /// The longest a tool may be asked to wait for a program.
 const MAX_WAIT: Duration = Duration::from_secs(300);

@@ -30,9 +30,10 @@ pub use vars::Scope;
 pub const COLLECTION_SUFFIX: &str = ".postman_collection.json";
 pub const ENVIRONMENT_SUFFIX: &str = ".postman_environment.json";
 
-/// Where a project keeps its collections and environments.
+/// Where a project keeps its collections and environments: `.socode/api`
+/// (`.monocode/api` in projects set up before 2026-12-08).
 pub fn api_dir(project: &str) -> std::path::PathBuf {
-    std::path::Path::new(project).join(".monocode").join("api")
+    crate::project_files::path(std::path::Path::new(project), "api")
 }
 
 /// A message meant to be shown to the user as is.

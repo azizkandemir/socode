@@ -347,15 +347,20 @@ pub enum VisualStep {
 }
 
 /// Recognizes SOCode's visual tools however a provider names an MCP tool:
-/// `visual_show`, `monocode_visual:visual_show`,
-/// `mcp__monocode_visual__visual_show` or `monocode_visual.visual_show`.
+/// `visual_show`, `socode_visual:visual_show`,
+/// `mcp__socode_visual__visual_show` or `socode_visual.visual_show`. The
+/// server was `monocode_visual` before 2026-12-08, as stored transcripts
+/// still say.
 pub fn visual_tool(name: &str) -> Option<VisualStep> {
     let (server, tool) = name
         .rsplit_once("__")
         .or_else(|| name.rsplit_once(':'))
         .or_else(|| name.rsplit_once('.'))
         .unwrap_or(("", name));
-    if !server.is_empty() && !server.contains("monocode_visual") {
+    if !server.is_empty()
+        && !server.contains(crate::visual_bridge::SERVER_NAME)
+        && !server.contains(crate::visual_bridge::LEGACY_SERVER_NAME)
+    {
         return None;
     }
     match tool {
@@ -366,13 +371,17 @@ pub fn visual_tool(name: &str) -> Option<VisualStep> {
     }
 }
 
-/// A Mono's app tool however a provider names it: `mcp__monocode_app__app`,
-/// `monocode_app.app` or `monocode_app:app`.
+/// A Mono's app tool however a provider names it: `mcp__socode_app__app`,
+/// `socode_app.app` or `socode_app:app` (`monocode_app` before 2026-12-08).
 pub fn app_tool(name: &str) -> bool {
     name.rsplit_once("__")
         .or_else(|| name.rsplit_once(':'))
         .or_else(|| name.rsplit_once('.'))
-        .is_some_and(|(server, tool)| server.contains("monocode_app") && tool == "app")
+        .is_some_and(|(server, tool)| {
+            (server.contains(crate::mono::bridge::MCP_SERVER)
+                || server.contains(crate::mono::bridge::LEGACY_MCP_SERVER))
+                && tool == "app"
+        })
 }
 
 /// The action of a Mono's app CLI call in a shell command:
@@ -846,10 +855,13 @@ mod tests {
 
     #[test]
     fn mono_app_calls_read_as_what_they_do() {
+        assert!(app_tool("mcp__socode_app__app"));
+        assert!(app_tool("socode_app.app"));
+        // Transcripts stored before the server was renamed.
         assert!(app_tool("mcp__monocode_app__app"));
-        assert!(app_tool("monocode_app.app"));
+        assert!(app_tool("monocode_app:app"));
         assert!(!app_tool("mcp__other__app"));
-        assert!(!app_tool("mcp__monocode_visual__visual_show"));
+        assert!(!app_tool("mcp__socode_visual__visual_show"));
         assert_eq!(
             app_cli_action(
                 r#"'/Applications/SOCode.app/Contents/MacOS/monocode-gpui' app memory.add --json '{"fact":"x"}'"#
@@ -860,7 +872,7 @@ mod tests {
         assert_eq!(app_cli_action("monocode-gpui app help"), None);
 
         let running = call(
-            "mcp__monocode_app__app",
+            "mcp__socode_app__app",
             json!({"action":"sessions.start","input":{"prompt":"x"}}),
         );
         let shown = running.presentation();
@@ -1085,15 +1097,18 @@ mod visual_tests {
     fn visual_tools_read_as_chart_steps_under_every_provider_name() {
         for name in [
             "visual_show",
+            "socode_visual:visual_show",
+            "mcp__socode_visual__visual_show",
+            "socode_visual.visual_show",
+            // Transcripts stored before the server was renamed.
             "monocode_visual:visual_show",
             "mcp__monocode_visual__visual_show",
-            "monocode_visual.visual_show",
         ] {
             assert_eq!(visual_tool(name), Some(VisualStep::Show), "{name}");
         }
         assert_eq!(visual_tool("other_server:visual_show"), None);
         assert_eq!(visual_tool("visual_publish"), None);
-        let mut call = ToolCall::new("1", "monocode_visual:visual_show");
+        let mut call = ToolCall::new("1", "socode_visual:visual_show");
         call.input = r#"{"title":"Stars per week","source":"return () => null"}"#.into();
         call.state = ToolState::Completed;
         let shown = call.presentation();

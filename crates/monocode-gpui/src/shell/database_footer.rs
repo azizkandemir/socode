@@ -1,6 +1,6 @@
 //! The footer's Databases button: the project's data sources at a glance,
 //! which are connected, whose tunnel is open, and what agents may do with
-//! each through the built-in `monocode_db` MCP server. Its menu connects,
+//! each through the built-in `socode_db` MCP server. Its menu connects,
 //! opens tunnels, changes agent access, and finds connections that already
 //! exist elsewhere (the shell's aliases, running proxies).
 //!
@@ -496,7 +496,7 @@ impl Shell {
         if !sources.is_empty() {
             items.push(MenuItem::Note(
                 format!(
-                    "Agents (monocode_db): {visible} of {} source{} visible, {writable} writable · \
+                    "Agents (socode_db): {visible} of {} source{} visible, {writable} writable · \
                      {calls} call{} this run.",
                     sources.len(),
                     if sources.len() == 1 { "" } else { "s" },

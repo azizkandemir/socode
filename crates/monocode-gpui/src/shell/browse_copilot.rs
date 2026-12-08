@@ -1,6 +1,6 @@
 //! Browser mode's Copilot: a
 //! chat beside the page, toggled by the header's button or ⌘E, whose agent
-//! works the user's own tabs through the `monocode_browser` tools.
+//! works the user's own tabs through the `socode_browser` tools.
 //!
 //! The chat is an ordinary session of the window's project, named
 //! from its first message like any chat; the panel shows it narrow, with

@@ -10,7 +10,8 @@
 //! below saying what it adds), or that release takes no backup.
 //!
 //! The copies are `VACUUM INTO` snapshots (consistent even with a WAL), in
-//! `<data>/backups/monocode-<from version>-<YYYYmmdd-HHMMSS>.db`, with the
+//! `<data>/backups/socode-<from version>-<YYYYmmdd-HHMMSS>.db` (named after the
+//! database file, so `monocode-…` before 2026-12-08), with the
 //! settings sidecar beside it under the same name plus `.gpui.sqlite3`. The
 //! newest [`KEEP`] are kept. A failed copy is logged and the app opens the
 //! database anyway.

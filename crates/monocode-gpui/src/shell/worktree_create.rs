@@ -655,15 +655,15 @@ mod tests {
         let main_path = Path::new(&main);
         // main's script is what the dialog shows; the `other` branch has its own.
         std::fs::write(
-            main_path.join("monocode.yaml"),
+            main_path.join("socode.yaml"),
             "scripts:\n  setup: echo main\n",
         )
         .unwrap();
-        git(main_path, &["add", "monocode.yaml"]);
+        git(main_path, &["add", "socode.yaml"]);
         git(main_path, &["commit", "-q", "-m", "Setup"]);
         git(main_path, &["switch", "-q", "-c", "other"]);
         std::fs::write(
-            main_path.join("monocode.yaml"),
+            main_path.join("socode.yaml"),
             "scripts:\n  setup: echo other\n",
         )
         .unwrap();
@@ -739,7 +739,7 @@ mod tests {
     fn setup_runs_in_a_setup_terminal_and_approves_the_script(cx: &mut TestAppContext) {
         let (_temp, main, root) = repo();
         std::fs::write(
-            std::path::Path::new(&main).join("monocode.yaml"),
+            std::path::Path::new(&main).join("socode.yaml"),
             "scripts:\n  setup: echo ready\n",
         )
         .unwrap();

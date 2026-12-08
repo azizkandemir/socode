@@ -1,4 +1,4 @@
-//! The `monocode_browser` tools.
+//! The `socode_browser` tools.
 //!
 //! [`run`] answers one call on the main thread. A call on a page waits its
 //! turn in the page's queue, holds [`Page::keep_drawn`] while it runs,

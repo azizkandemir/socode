@@ -16,7 +16,7 @@ agree with it.
 | Native runner | `PluginService`, using `monocode_core::process` | Starts a `native` plugin's executable with `posix_spawn` (never `fork`, the process hosts Chromium), environment allowlist, stdio protocol. |
 | Web tier | `monocode-cef` + GPUI file pane | One CEF page per open custom editor on `socode-plugin://<key>/`, own request context per plugin, network blocked, document bridge. |
 | CLI | `monocode-gpui plugin <command>` | Authoring and management commands; talks to a running app over the same loopback pattern as the MCP bridges, or works offline for `validate`, `inspect`, `create`. |
-| `monocode_plugins` MCP bridge | `monocode-core` | Authoring tools for agents and the tools plugins contribute (`agentTools`). Same loopback-plus-token pattern as `monocode_code`. |
+| `socode_plugins` MCP bridge | `monocode-core` | Authoring tools for agents and the tools plugins contribute (`agentTools`). Same loopback-plus-token pattern as `socode_code`. |
 
 The split follows the existing rule in [code.md](../code.md): new code lives in
 its own modules; `shell.rs`, `file_editor.rs` and `settings` get thin hooks.
