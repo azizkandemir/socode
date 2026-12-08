@@ -53,11 +53,40 @@ fn a_suggestion_fills_the_form_and_a_server_joins_its_group(cx: &mut TestAppCont
         id
     });
     let dialog = fx.open_dialog(Opening::NewAction);
-    // The technologies are tabs, with their file icons; the first is shown.
+    // The left bar starts on Blank, an empty form, and lists every
+    // technology over its suggestions, one per row.
+    let bar = fx
+        .visual
+        .debug_bounds("action-found")
+        .expect("the left bar");
+    let form = fx.visual.debug_bounds("action-dialog").unwrap();
+    assert!(bar.right() <= form.left(), "the bar is left of the form");
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_eq!(dialog.used, None);
+        assert_eq!(dialog.field_text(Field::Name, cx), "");
+    });
+    assert!(fx.visual.debug_bounds("action-blank").is_some());
     assert!(fx.visual.debug_bounds("action-tech-vue").is_some());
     assert!(fx.visual.debug_bounds("action-tech-flask").is_some());
-    assert!(fx.visual.debug_bounds("action-suggestion-vue-0").is_some());
-    fx.click("action-tech-flask");
+    let vue = fx.visual.debug_bounds("action-suggestion-vue-0").unwrap();
+    let flask = fx.visual.debug_bounds("action-suggestion-flask-0").unwrap();
+    assert!(
+        vue.bottom() <= flask.top(),
+        "suggestions are rows of one list"
+    );
+    // Another suggestion switches the form, and Blank empties it again.
+    fx.click("action-suggestion-vue-0");
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_ne!(dialog.field_text(Field::Name, cx), "");
+        assert_eq!(dialog.used, Some(("vue".into(), 0)));
+    });
+    fx.click("action-blank");
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_eq!(dialog.used, None);
+        assert_eq!(dialog.field_text(Field::Name, cx), "");
+        assert_eq!(dialog.field_text(Field::Command, cx), "");
+        assert_eq!(dialog.ready, ReadyKind::Nothing);
+    });
     fx.click("action-suggestion-flask-0");
     dialog.read_with(&fx.visual, |dialog, cx| {
         assert_eq!(dialog.field_text(Field::Name, cx), "API");

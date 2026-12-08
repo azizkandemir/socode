@@ -1,8 +1,9 @@
 //! The action dialog: one card for a new action, an edited one, a new group
 //! and an edited one, switched with its Action | Group control. The Action
-//! side lists what the project scan found, by technology; a click on a
-//! suggestion fills the form (icon, name, command, folder, environment,
-//! ready check and, for a server, the group). The Group side ticks actions
+//! side lists what the project scan found in a bar on its left: Blank (an
+//! empty form, chosen at first), then each technology with its suggestions
+//! one per row; a click on a suggestion fills the form (icon, name, command,
+//! folder, environment, ready check and, for a server, the group). The Group side ticks actions
 //! into a group, numbered in start order, with what each waits for. What it
 //! saves is the project's `ProjectRuns`, through `settings::save_runs`.
 use super::{actions, scan};
@@ -21,8 +22,14 @@ use socode_core::{
     code::run::{
         GroupMember, OnMemberExit, ProjectRuns, RunConfig, RunGroup, StartOrder, TestRunner, Wait,
     },
-    project_scan::{Scan, Suggestion},
+    project_scan::{Scan, Suggestion, Technology},
 };
+
+/// The width of the left bar of what the scan found.
+const FOUND_BAR_WIDTH: f32 = 230.;
+/// The dialog's width with the left bar, and without it.
+const WIDE_WIDTH: f32 = 780.;
+const NARROW_WIDTH: f32 = 500.;
 
 /// Asks the shell to take the dialog away.
 pub(crate) struct DialogClosed;
@@ -118,10 +125,9 @@ pub(crate) struct ActionDialog {
     /// The groups the edited action was in when the dialog opened.
     was_in: Vec<String>,
     more: bool,
-    /// The technology whose suggestions are listed, by id.
-    tech: Option<String>,
-    /// The suggestion the form was last filled from.
-    used: Option<(String, usize)>,
+    /// The suggestion of the left bar the form was last filled from, as its
+    /// technology's id and index; `None` is Blank.
+    pub(crate) used: Option<(String, usize)>,
     error: Option<SharedString>,
     // The Group side.
     editing_group: Option<String>,
@@ -213,7 +219,6 @@ impl ActionDialog {
             group: GroupChoice::None,
             was_in: Vec::new(),
             more: false,
-            tech: None,
             used: None,
             error: None,
             editing_group: None,
@@ -245,7 +250,6 @@ impl ActionDialog {
                 dialog.load_group(group.as_ref(), &runs, cx);
             }
             Opening::Suggestion(tech, index) => {
-                dialog.tech = Some(tech.clone());
                 dialog.fill(&tech, index, cx);
             }
         }
@@ -362,6 +366,20 @@ impl ActionDialog {
             self.group = GroupChoice::Group(group);
         }
         self.used = Some((tech.to_owned(), index));
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Blank of the left bar: the empty form of a new action.
+    pub(crate) fn blank(&mut self, cx: &mut Context<Self>) {
+        self.icon = actions::ACTION_ICONS[0];
+        for field in [&self.name, &self.command, &self.folder, &self.environment] {
+            Self::set(field, "", cx);
+        }
+        self.set_ready(Wait::None, cx);
+        self.group = GroupChoice::None;
+        self.more = false;
+        self.used = None;
         self.error = None;
         cx.notify();
     }
@@ -1021,124 +1039,166 @@ fn error_line(id: &'static str, error: &SharedString) -> gpui::Stateful<gpui::Di
 }
 
 impl ActionDialog {
-    fn found_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.editing.is_some() {
+    /// The technologies of the scan that have suggestions, for the left
+    /// bar of a new action; `None` when there is no bar to show.
+    fn found_techs(&self, cx: &App) -> Option<Vec<Technology>> {
+        if self.tab != Tab::Action || self.editing.is_some() {
             return None;
         }
         let found = scan::found(&self.project, cx)?;
-        let scan = found.scan.clone();
-        let techs = &scan.technologies;
-        if techs.iter().all(|tech| tech.suggestions.is_empty()) {
-            return None;
-        }
-        let current = (self.tech.as_ref())
-            .and_then(|id| techs.iter().find(|tech| tech.id == *id))
-            .or_else(|| techs.iter().find(|tech| !tech.suggestions.is_empty()))?
-            .clone();
-        let tabs = div().flex().flex_wrap().gap(px(6.)).children(
-            techs
-                .iter()
-                .filter(|tech| !tech.suggestions.is_empty())
-                .enumerate()
-                .map(|(ix, tech)| {
-                    let on = tech.id == current.id;
-                    let id = tech.id.clone();
-                    div()
-                        .id(("action-tech", ix))
-                        .debug_selector({
-                            let id = tech.id.clone();
-                            move || format!("action-tech-{id}")
-                        })
-                        .role(Role::Tab)
-                        .aria_label(tech.name.clone())
-                        .aria_selected(on)
-                        .h(px(28.))
-                        .pl(px(8.))
-                        .pr(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .map(|d| {
-                            if on {
-                                d.border_color(content(0.35))
-                                    .bg(content(0.06))
-                                    .text_color(content(1.))
-                            } else {
-                                d.border_color(content(0.1))
-                                    .text_color(content(0.75))
-                                    .hover(|s| s.border_color(content(0.2)).text_color(content(1.)))
-                            }
-                        })
-                        .child(tech_icon(&tech.icon, 14.))
-                        .child(tech.name.clone())
-                        .when(!tech.folder.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.45))
-                                    .child(format!("{}/", tech.folder)),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tech = Some(id.clone());
-                            cx.notify();
-                        }))
-                }),
+        let techs: Vec<Technology> = (found.scan.technologies.iter())
+            .filter(|tech| !tech.suggestions.is_empty())
+            .cloned()
+            .collect();
+        (!techs.is_empty()).then_some(techs)
+    }
+
+    /// The left bar: Blank, then each technology over its suggestions, one
+    /// per row; the chosen row fills the form.
+    fn found_bar(&self, techs: Vec<Technology>, cx: &mut Context<Self>) -> AnyElement {
+        let row = |on: bool| {
+            div()
+                .w_full()
+                .px(px(8.))
+                .py(px(5.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .map(move |d| {
+                    if on {
+                        d.bg(content(0.08)).text_color(content(1.))
+                    } else {
+                        d.text_color(content(0.75))
+                            .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
+                    }
+                })
+        };
+        let blank_on = self.used.is_none();
+        let blank = row(blank_on)
+            .id("action-blank")
+            .debug_selector(|| "action-blank".into())
+            .role(Role::RadioButton)
+            .aria_label("Blank")
+            .aria_selected(blank_on)
+            .min_h(px(32.))
+            .text_size(px(13.))
+            .child(icon("plus", 14.).text_color(content(if blank_on { 1. } else { 0.6 })))
+            .child("Blank")
+            .on_click(cx.listener(|this, _, _, cx| this.blank(cx)));
+        let mut list = div().flex().flex_col().gap(px(2.)).child(blank).child(
+            div()
+                .mt(px(12.))
+                .mb(px(2.))
+                .px(px(8.))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.45))
+                .child("Found in this project"),
         );
-        let used = self.used.clone();
-        let rows = (current.suggestions.iter().enumerate()).map(|(ix, suggestion)| {
-            let tech = current.id.clone();
-            let was_used = used.as_ref() == Some(&(tech.clone(), ix));
-            list_row(
-                None,
-                icon(actions::icon_of(&suggestion.icon), 15.)
-                    .text_color(content(0.7))
-                    .into_any_element(),
-                suggestion.name.clone(),
-                &suggestion.command,
-            )
-            .id(("action-suggestion", ix))
-            .debug_selector({
-                let tech = tech.clone();
-                move || format!("action-suggestion-{tech}-{ix}")
-            })
-            .role(Role::Button)
-            .aria_label(format!("Fill in {}", suggestion.name))
-            .group("action-suggestion")
-            .cursor_pointer()
-            .when(was_used, |d| d.opacity(0.5))
-            .hover(|s| s.bg(content(0.06)))
-            .when(!suggestion.folder.is_empty(), |d| {
-                d.child(tag(format!("{}/", actions::folder(&suggestion.folder))))
-            })
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(content(0.))
-                    .group_hover("action-suggestion", |s| s.text_color(content(0.6)))
-                    .child("Fill"),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.fill(&tech, ix, cx)))
-        });
-        Some(
-            field(
-                label_with("Found in this project", "click one to fill the form"),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(tabs)
-                    .child(list_frame().children(rows))
-                    .when(!current.source.is_empty(), |d| {
-                        d.child(help(format!("From {}", current.source)))
-                    }),
-            )
-            .into_any_element(),
-        )
+        let mut row_ix = 0usize;
+        for tech in techs {
+            let header = div()
+                .id(SharedString::from(format!("action-tech-{}", tech.id)))
+                .debug_selector({
+                    let id = tech.id.clone();
+                    move || format!("action-tech-{id}")
+                })
+                .mt(px(8.))
+                .px(px(8.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(content(0.6))
+                .child(tech_icon(&tech.icon, 13.))
+                .child(div().flex_shrink_0().child(tech.name.clone()))
+                .when(!tech.folder.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(content(0.4))
+                            .child(format!("{}/", tech.folder)),
+                    )
+                });
+            list = list.child(header);
+            for (ix, suggestion) in tech.suggestions.iter().enumerate() {
+                let on = self
+                    .used
+                    .as_ref()
+                    .is_some_and(|(t, i)| *t == tech.id && *i == ix);
+                let id = tech.id.clone();
+                row_ix += 1;
+                list = list.child(
+                    row(on)
+                        .id(("action-suggestion", row_ix))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("action-suggestion-{id}-{ix}")
+                        })
+                        .role(Role::RadioButton)
+                        .aria_label(format!("Fill in {}", suggestion.name))
+                        .aria_selected(on)
+                        .pl(px(14.))
+                        .child(
+                            icon(actions::icon_of(&suggestion.icon), 13.)
+                                .text_color(content(if on { 1. } else { 0.55 })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .child(suggestion.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .line_height(px(14.))
+                                        .text_color(content(0.45))
+                                        .font_family(crate::fonts::mono())
+                                        .truncate()
+                                        .child(suggestion.command.clone()),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.fill(&id, ix, cx))),
+                );
+            }
+        }
+        div()
+            .id("action-found")
+            .debug_selector(|| "action-found".into())
+            .role(Role::RadioGroup)
+            .aria_label("Found in this project")
+            .w(px(FOUND_BAR_WIDTH))
+            .flex_shrink_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(10.))
+            .border_r_1()
+            .border_color(content(0.08))
+            .child(list)
+            .into_any_element()
+    }
+
+    /// The files the technology of the chosen suggestion was recognized by.
+    fn used_source(&self, cx: &App) -> Option<String> {
+        let (tech, _) = self.used.as_ref()?;
+        let found = scan::found(&self.project, cx)?;
+        (found.scan.technologies.iter())
+            .find(|known| known.id == *tech)
+            .map(|known| known.source.clone())
+            .filter(|source| !source.is_empty())
     }
 
     fn action_side(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1296,7 +1356,6 @@ impl ActionDialog {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .children(self.found_section(cx))
             .child(field(label("Icon"), icons))
             .child(field(label("Name"), boxed(&self.name, false)))
             .child(field(
@@ -1325,6 +1384,7 @@ impl ActionDialog {
                         )),
                     ),
             )
+            .children(self.used_source(cx).map(|source| help(format!("From {source}"))))
             .child(more_toggle)
             .when(self.more, |d| d.child(more))
             .children(self.error.as_ref().map(|error| error_line("action-error", error)))
@@ -1564,13 +1624,21 @@ impl Render for ActionDialog {
             (true, false) => "Add group",
         };
         let height = window.viewport_size().height.as_f32();
-        let width = 500f32.min(window.viewport_size().width.as_f32() - 24.);
+        let techs = self.found_techs(cx);
+        let wanted = if techs.is_some() {
+            WIDE_WIDTH
+        } else {
+            NARROW_WIDTH
+        };
+        let width = wanted.min(window.viewport_size().width.as_f32() - 24.);
+        let bar = techs.map(|techs| self.found_bar(techs, cx));
         let weak = cx.weak_entity();
-        let card = modal::card()
-            .w(px(width))
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .flex()
             .flex_col()
-            .max_h(px(height - 48.))
             .child(
                 div()
                     .id("action-dialog")
@@ -1646,6 +1714,12 @@ impl Render for ActionDialog {
                             .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
             );
+        let card = modal::card()
+            .w(px(width))
+            .max_h(px(height - 48.))
+            .flex()
+            .children(bar)
+            .child(main);
         div()
             .size_full()
             .child(modal::overlay("action", card, move |_, cx| {
