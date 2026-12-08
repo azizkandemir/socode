@@ -58,6 +58,7 @@ mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
 mod notifications;
+mod onboard;
 mod orchestration;
 mod overlay_window;
 mod picker_preferences;
@@ -800,14 +801,14 @@ pub(crate) struct Shell {
     link_dialog: Option<session_groups::LinkDialog>,
     folder_dialog: Option<chats::FolderDialog>,
     action_dialog: Option<actions::ActionDialog>,
+    /// The onboarding, while it covers the window (`shell/onboard.rs`).
+    onboarding: Option<onboard::OnboardingOpen>,
     actions_anchor: AnchorSlot,
     databases_anchor: AnchorSlot,
     keep_awake_anchor: AnchorSlot,
     harness_updates_anchor: AnchorSlot,
     db_footer: database_footer::DbFooter,
     git_anchor: AnchorSlot,
-    /// The dock terminal each action last ran in, by project and action id.
-    action_terminals: HashMap<(String, String), gpui::WeakEntity<Terminal>>,
     deleting: HashSet<i64>,
     group_writes: Option<gpui::Task<()>>,
     selected_sessions: HashSet<i64>,
@@ -1234,13 +1235,13 @@ impl Shell {
             link_dialog: None,
             folder_dialog: None,
             action_dialog: None,
+            onboarding: None,
             actions_anchor: AnchorSlot::default(),
             databases_anchor: AnchorSlot::default(),
             keep_awake_anchor: AnchorSlot::default(),
             harness_updates_anchor: AnchorSlot::default(),
             db_footer: Default::default(),
             git_anchor: AnchorSlot::default(),
-            action_terminals: HashMap::new(),
             deleting: HashSet::new(),
             group_writes: None,
             selected_sessions: HashSet::new(),
@@ -1507,6 +1508,10 @@ impl Shell {
         this.publish_terminal_setups(cx);
         this.poll_reminders(cx);
         this.initialize_automations(cx);
+        // A fresh install asks which projects to list instead of listing one.
+        if crate::onboarding::first_launch(&this.workspace, &metadata) {
+            this.open_onboarding(crate::onboarding::Mode::First, cx);
+        }
         if this.workspace.active.is_none() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -4843,6 +4848,7 @@ impl Shell {
         // no chat anywhere, a first launch, starts on a blank one. Chats is
         // for asking: it always opens on a composer.
         if self.workspace.active.is_some()
+            || self.onboarding.is_some()
             || self.project_asleep(&self.workspace.project)
             || (!self.order.is_empty() && !self.workspace.in_chats())
         {
@@ -8849,6 +8855,8 @@ impl Render for Shell {
             .children(self.link_modal(window, cx))
             .children(self.folder_modal(window, cx))
             .children(self.action_modal(window, cx))
+            // The onboarding floats over the app it sets up.
+            .children(self.onboarding_modal(window))
             .children(self.resource_modal(window, cx))
             .children(self.everywhere_modal(window, cx))
             .children(self.palette_modal(window, cx))

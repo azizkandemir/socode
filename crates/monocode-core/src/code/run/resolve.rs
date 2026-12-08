@@ -53,6 +53,9 @@ pub fn resolve(
     toolchain: &Toolchain,
 ) -> Result<Spawn, Unresolved> {
     let values = Values::new(context, toolchain);
+    if config.shell {
+        return resolve_in_shell(config, context, &values);
+    }
     let mut typed = split(&config.command)?;
     typed.extend(split(&config.args)?);
     let mut words = Vec::with_capacity(typed.len());
@@ -85,11 +88,64 @@ pub fn resolve(
     })
 }
 
+/// The shell a shell configuration runs in: the user's login shell, so the
+/// command sees the PATH a terminal would.
+fn user_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.trim().is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_owned())
+}
+
+/// A configuration run as `$SHELL -lc '<command> <args>'`. The command line
+/// is left as typed; the variables it uses become environment variables of
+/// the same names for the shell to expand.
+fn resolve_in_shell(
+    config: &RunConfig,
+    context: &RunContext,
+    values: &Values,
+) -> Result<Spawn, Unresolved> {
+    let line = [config.command.trim(), config.args.trim()]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        return Err(Unresolved::Empty);
+    }
+    let mut env = Vec::new();
+    for variable in variables_used(config) {
+        let value = values.substitute(&format!("${{{}}}", variable.name()))?;
+        env.push((variable.name().to_owned(), value));
+    }
+    let cwd = values.substitute(config.cwd.trim())?;
+    let cwd = match cwd.is_empty() {
+        true => context.checkout.clone(),
+        false if Path::new(&cwd).is_absolute() => PathBuf::from(cwd),
+        false => context.checkout.join(cwd),
+    };
+    for (key, value) in parse_environment(&config.env) {
+        env.push((key, values.substitute(&value)?));
+    }
+    Ok(Spawn {
+        label: config.label(),
+        command: user_shell(),
+        args: vec!["-lc".to_owned(), line],
+        cwd,
+        env,
+    })
+}
+
 /// The variables `config` uses anywhere, in the order they first appear,
 /// for a settings pane that wants to say what a configuration depends on.
 pub fn variables_used(config: &RunConfig) -> Vec<Variable> {
     let mut found = Vec::new();
     for line in [&config.command, &config.args] {
+        if config.shell {
+            used(line, &mut found);
+            continue;
+        }
         for word in shlex::split(line).unwrap_or_default() {
             used(&word, &mut found);
         }
@@ -131,6 +187,43 @@ mod tests {
             words.extend(spawn.args);
             words
         })
+    }
+
+    #[test]
+    fn a_shell_configuration_runs_in_the_shell_with_its_variables_in_the_environment() {
+        let piped = RunConfig {
+            command: "pytest -k \"$SYMBOL\" | tee out.log".into(),
+            cwd: "backend".into(),
+            env: "DEBUG=1".into(),
+            shell: true,
+            ..config("")
+        };
+        let spawn = resolve(&piped, &context(), &Toolchain::default()).unwrap();
+        assert_eq!(spawn.args[0], "-lc");
+        assert_eq!(spawn.args[1], "pytest -k \"$SYMBOL\" | tee out.log");
+        assert_eq!(spawn.cwd, PathBuf::from("/work/tree/backend"));
+        assert_eq!(
+            spawn.env,
+            [
+                ("SYMBOL".to_owned(), "TestOrders::test_post".to_owned()),
+                ("DEBUG".to_owned(), "1".to_owned()),
+            ]
+        );
+        let empty = RunConfig {
+            shell: true,
+            ..config("  ")
+        };
+        assert_eq!(
+            resolve(&empty, &context(), &Toolchain::default()).unwrap_err(),
+            Unresolved::Empty
+        );
+        // Shell variables the app does not know are left to the shell.
+        let home = RunConfig {
+            shell: true,
+            ..config("ls $HOME")
+        };
+        let spawn = resolve(&home, &context(), &Toolchain::default()).unwrap();
+        assert!(spawn.env.is_empty());
     }
 
     #[test]

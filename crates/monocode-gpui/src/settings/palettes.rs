@@ -9,24 +9,6 @@ pub(crate) struct Palette {
 }
 pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
     (
-        "default",
-        "Default",
-        Palette {
-            surface: 0x0d0d0d,
-            panel: 0x060606,
-            solid: 0x141414,
-            content: 0xebebeb,
-            accent: 0x4da3f5,
-        },
-        Palette {
-            surface: 0xf5f5f5,
-            panel: 0xffffff,
-            solid: 0xffffff,
-            content: 0x2e2e2e,
-            accent: 0x4da3f5,
-        },
-    ),
-    (
         "harbor",
         "Harbor",
         Palette {
@@ -42,6 +24,24 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
             solid: 0xffffff,
             content: 0x1b2533,
             accent: 0x2f6fd0,
+        },
+    ),
+    (
+        "default",
+        "Graphite",
+        Palette {
+            surface: 0x0d0d0d,
+            panel: 0x060606,
+            solid: 0x141414,
+            content: 0xebebeb,
+            accent: 0x4da3f5,
+        },
+        Palette {
+            surface: 0xf5f5f5,
+            panel: 0xffffff,
+            solid: 0xffffff,
+            content: 0x2e2e2e,
+            accent: 0x4da3f5,
         },
     ),
     (
@@ -207,11 +207,22 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
         },
     ),
 ];
+/// The palette an unknown id falls back to: "default" (shown as Graphite),
+/// whatever order the presets are listed in.
+fn fallback_row() -> &'static (&'static str, &'static str, Palette, Palette) {
+    PALETTES
+        .iter()
+        .find(|r| r.0 == "default")
+        .unwrap_or(&PALETTES[0])
+}
 pub(crate) fn palette(id: &str, light: bool) -> Palette {
     if let Some(palette) = plugin_theme(id, |theme| theme.palette(light)) {
         return palette;
     }
-    let row = PALETTES.iter().find(|r| r.0 == id).unwrap_or(&PALETTES[0]);
+    let row = PALETTES
+        .iter()
+        .find(|r| r.0 == id)
+        .unwrap_or_else(|| fallback_row());
     if light { row.3 } else { row.2 }
 }
 
@@ -243,7 +254,7 @@ impl PluginTheme {
     fn palette(&self, light: bool) -> Palette {
         self.variant(light).map_or_else(
             || {
-                let row = &PALETTES[0];
+                let row = fallback_row();
                 if light { row.3 } else { row.2 }
             },
             |v| v.palette,

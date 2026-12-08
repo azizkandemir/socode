@@ -65,6 +65,12 @@ pub(super) enum ProjectRailRow {
         id: u64,
         last: bool,
     },
+    /// "New session" under an open project that lists nothing else, so an
+    /// empty project still opens to something.
+    NewSession {
+        project: String,
+        last: bool,
+    },
     /// A running subagent under the session that spawned it, while that
     /// session's child list is open. `nested` follows a worktree session.
     Subagent {
@@ -731,6 +737,7 @@ impl Shell {
                         | ProjectRailRow::WorktreeSession { .. }
                         | ProjectRailRow::Folder { .. }
                         | ProjectRailRow::PendingWorktree { .. }
+                        | ProjectRailRow::NewSession { .. }
                         | ProjectRailRow::Subagent { .. }
                 )
             )
@@ -765,6 +772,7 @@ impl Shell {
             | ProjectRailRow::WorktreeSession { .. }
             | ProjectRailRow::Folder { .. }
             | ProjectRailRow::PendingWorktree { .. }
+            | ProjectRailRow::NewSession { .. }
             | ProjectRailRow::Subagent { .. }) => self.project_rail_child_row(row, cx),
             ProjectRailRow::Gap => div().h(px(8.)).into_any(),
             ProjectRailRow::Empty => div()

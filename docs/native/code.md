@@ -509,8 +509,8 @@ has configurations, and a Debug button beside it while a debugger is installed. 
 starts the project's last run if it is offered here, else the first built-in task for the
 file, else the first configuration; a built-in task counts as offered only in the file it
 was made for, so the button follows the file while a user's configuration sticks. The
-dropdown lists the offered configurations, the file's tasks (the default ticked) and
-"Edit configurations…". Clicks get the caret and selection from the editor; the dropdown is
+dropdown lists the offered actions, the file's tasks (the default ticked) and
+"New action…". Clicks get the caret and selection from the editor; the dropdown is
 listed from the document and the caret of the last draw, so a configuration that needs
 `$SELECTED_TEXT` shows in quick open but not there.
 
@@ -520,22 +520,34 @@ listed from the document and the caret of the last draw, so a configuration that
 | Alt+Shift+D | Debug it | file editor |
 | Ctrl+Alt+R | Run the last run again | anywhere |
 
-**Footer** (`footer.rs`). The Actions button at the foot of the window is the place to start
-work in the project in front, with or without a file open. Its menu lists, with captions,
-"This file" (the focused file's built-in tasks), "Run configurations" (the project's, as
-offered for what is focused), a Debug submenu of the same targets while a debugger is
-installed, "Rerun last" for this project and a "Stop" for each of its running runs, then
-the saved actions, "Edit run configurations…", "Edit action" and "Add action". The main part
-shows and repeats the most recent start of either kind: a saved action keeps its icon, a run
-target shows the play icon and its name. Every user start (header, gutter, quick open, key,
-footer) counts, through `workspace.last_actions` holding the reserved `@last-run` for the
-project, while the run itself is `ProjectRuns::last_used`. Before anything was started it
-offers the default target of the focused file, else the first saved action, else the word
-"Actions", whose click opens the menu if it has something to show and the Add action dialog
-otherwise. The button is drawn and its menu built inside the shell's update, so `footer.rs`
-reads only globals and the quick open cache (never `with_shell`), and a pick or click starts
-after the update (`window.defer`). A configuration can therefore be started from the file
-header's dropdown, the footer, quick open, a gutter marker or a key.
+**Footer** (`footer.rs`, `dialog.rs`, `find.rs`, `scan.rs`, `actions.rs`). Actions and run
+configurations are one thing: an action is a `RunConfig` of the project's `ProjectRuns` with an
+icon, run through the user's shell (`shell`) when it was made in the action dialog, and a ready
+check (`ready`: a port, seconds or nothing) that a sequential group waits for and whose port the
+menu links to. The Actions button at the foot of the window shows "Actions", plus a green dot
+and a count while something of the project runs; a press opens its menu: "Running" (a group is
+one row with its running members indented under it, each with its port), "Groups" (a click
+starts one), "Actions" (a click runs one, its tab shown only with "Show terminal for actions"
+on), the focused file's built-in tasks under the file's name, "Ended" (the last runs that
+ended, a failure with a red dot), then "New action…" and "Find actions in project…" with how
+many new suggestions the project scan has. Rows carry buttons shown under the pointer (each
+with a tooltip): edit, debug (a Python command line without shell operators is debugged as its
+plain words), run, show output, restart, stop, open `localhost:port`. A project without
+actions or groups lists up to four of the scan's suggestions with Add, and "All N found…".
+The New/Edit action dialog has an Action | Group switch: on the Action side the scan's
+technologies (Material file icons) and their suggestions, a click on one filling icon, name,
+command, folder, environment, ready check and, for a server, the group; then the form, with
+a Group select whose "New group…" goes to the Group side with the action ticked, and a folded
+"Environment and ready check" section, which also holds the project's "Python tests run with"
+choice when the project is a Python one. The Group side ticks actions in start order with what
+each waits for and "If one stops". "Find actions in project…" lists every new suggestion by
+technology (the sure ones ticked) and the groups the scan suggests for them. The scan
+(`project_scan::scan`) runs off the UI thread when a project opens, when the footer first
+draws it and when a dialog opens, and is kept per project in a global. Actions an earlier
+build saved in `workspace.actions` (typed into a dock terminal) are moved into the project's
+`ProjectRuns` once, at load (`Workspace::migrate_actions`). The button is drawn and its menu
+built inside the shell's update, so `footer.rs` reads only globals and the quick open cache
+(never `with_shell`), and a pick starts after the update (`window.defer`).
 
 **Gutter** (`gutter.rs`). Python documents are searched off the UI thread on every open
 and change (`symbols::python_runnables`), mapped to the core's `Runnable`s (tests only in
@@ -570,22 +582,16 @@ connect retried every 250 ms on the background executor, counted in tries agains
 timeout. The registry's `Changed` events tell the sequence when a member ends: `Exited`
 (failure or "later exit" by the group's settings) or `Stopped` (by hand). One `Active` is kept
 per checkout and group while it starts or any member runs; a press during the start is
-refused with a notice. The footer's "Groups" section (between "This file" and "Run
-configurations") lists the project's groups; a group that is starting or has members running
-is one row in "Running", "Dev environment · 2 of 3 running" or "· waiting for Backend", with a
-submenu of "Stop all" and a Stop row per running member, and its members are not listed again
-at the top; the button's count still counts each member as a run. Notices (a failed start, a
-stopped group) use `start::notice`. The settings page has a "Groups" section below the
-configurations: the list (add, duplicate, remove, move), then for the selected group its name
-(typed, saved with Save), choices for the start order and the two failure settings (saved at
-once) and the ordered members (add from the project's configurations, remove, move, and per
-member the wait with its seconds or port and timeout; hidden when the order is parallel).
-Like the rest of the footer, the group rows only read globals; a pick is deferred out of the
-shell's update.
+refused with a notice. The footer lists the project's groups, and a group that is starting or
+has members running as one row in "Running" ("2 of 3 running", "waiting for Backend") with
+Show output, Restart and Stop, its running members under it; the button's count still counts
+each member as a run. Notices (a failed start, a stopped group) use `start::notice`. Groups
+are made and edited on the Group side of the action dialog. Like the rest of the footer, the
+group rows only read globals; a pick is deferred out of the shell's update.
 
 **Quick open** (`commands.rs`). `Run: <name>` for every offered configuration and task,
 `Run: <group>` for every group, `Run: Rerun last`, `Run: Stop <label>` per running run (a
-group is one: `Run: Stop <group>`), `Run: Edit configurations`.
+group is one: `Run: Stop <group>`), `Run: New action…` and `Run: Find actions in project…`.
 
 Not there: dragging to reorder configurations, a "running" state on the header button, an
 "Open in browser" control on the run tab's own header (it is on the chip's row), and

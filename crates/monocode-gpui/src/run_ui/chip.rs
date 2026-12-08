@@ -141,6 +141,7 @@ pub(crate) fn pick(id: &str, window: &mut Window, cx: &mut App) {
                     checkout: checkout_of(&info, cx),
                     by: StartedBy::User,
                     debug: false,
+                    reveal: true,
                 },
                 cx,
             );

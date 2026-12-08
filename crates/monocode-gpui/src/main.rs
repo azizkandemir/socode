@@ -82,6 +82,7 @@ mod monday_color;
 mod monos;
 mod notes;
 mod notifications;
+mod onboarding;
 mod open_projects;
 mod pane_layout;
 mod pane_motion;
@@ -660,7 +661,9 @@ fn main() {
         }
     });
     let mut sessions = db.sessions().expect("read native sessions");
-    if sessions.is_empty() {
+    // A first launch opens the onboarding instead of a chat in a folder
+    // picked for the user.
+    if sessions.is_empty() && !onboarding::first_launch_saved(saved.as_deref()) {
         sessions.push(db.create("codex", &cwd).expect("create initial session"));
     }
     // Gather compact sidebar state before entering the platform event loop.

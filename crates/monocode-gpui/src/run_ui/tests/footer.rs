@@ -1,20 +1,28 @@
-//! The footer's Actions button as the run part of it works: what its menu
-//! offers with and without a file, which start the project remembers as
-//! its latest, that a press on it opens the menu, and what the rows do.
+//! The footer's Actions button and its menu: the sections it lists with and
+//! without a file, a group or a run, what the scan found in a project
+//! without actions, the rows' own buttons, and what a pick does.
 use super::*;
-use crate::{run_ui::footer, workspace::ProjectAction};
+use crate::run_ui::{dialog::ActionDialog, footer, scan};
 use gpui::Modifiers;
+use monocode_core::{
+    code::run::{RunGroup, Wait},
+    project_scan::{Scan, SuggestedGroup, Suggestion, Technology},
+};
 
 const TOOL: [(&str, &str); 2] = [("pkg/__init__.py", ""), ("pkg/tool.py", "print('tool')\n")];
 
 /// A menu as lines: captions in brackets, separators as dashes, a row as its
-/// label, and a row with a submenu followed by what the submenu lists.
+/// label followed by the tooltips of its buttons, or by its submenu.
 pub(super) fn shape(items: &[MenuItem]) -> Vec<String> {
     items
         .iter()
         .map(|item| match item {
             MenuItem::Header(title) => format!("[{title}]"),
             MenuItem::Separator => "-".to_owned(),
+            MenuItem::Action(action) if !action.buttons.is_empty() => {
+                let inside: Vec<&str> = action.buttons.iter().map(|b| &*b.label).collect();
+                format!("{} > {}", action.label, inside.join(", "))
+            }
             MenuItem::Action(action) if action.submenu.is_empty() => action.label.to_string(),
             MenuItem::Action(action) => {
                 let inside: Vec<&str> = action.submenu.iter().map(|a| &*a.label).collect();
@@ -25,13 +33,83 @@ pub(super) fn shape(items: &[MenuItem]) -> Vec<String> {
         .collect()
 }
 
+/// The value a row shows on its right, by its label.
+pub(super) fn value_of(items: &[MenuItem], label: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        MenuItem::Action(action) if action.label.as_ref() == label => {
+            action.value.as_ref().map(|value| value.to_string())
+        }
+        _ => None,
+    })
+}
+
+const ADD: [&str; 2] = ["New action\u{2026}", "Find actions in project\u{2026}"];
+
+pub(super) fn suggestion(name: &str, icon: &str, command: &str, folder: &str) -> Suggestion {
+    Suggestion {
+        name: name.into(),
+        icon: icon.into(),
+        command: command.into(),
+        folder: folder.into(),
+        why: format!("{name} found"),
+        sure: true,
+        ..Suggestion::default()
+    }
+}
+
+/// What a scan of a Vue frontend and a Flask API finds.
+pub(super) fn found() -> Scan {
+    Scan {
+        technologies: vec![
+            Technology {
+                id: "vue".into(),
+                name: "Vue".into(),
+                icon: "vue".into(),
+                folder: "frontend".into(),
+                source: "frontend/package.json \u{00b7} bun.lockb".into(),
+                suggestions: vec![
+                    Suggestion {
+                        ready: Wait::Port(5173),
+                        ..suggestion("Frontend", "globe", "bun run dev", "frontend")
+                    },
+                    suggestion("Build frontend", "hammer", "bun run build", "frontend"),
+                    Suggestion {
+                        sure: false,
+                        ..suggestion("Lint frontend", "wand", "bun run lint", "frontend")
+                    },
+                ],
+            },
+            Technology {
+                id: "flask".into(),
+                name: "Flask".into(),
+                icon: "python".into(),
+                folder: "api".into(),
+                source: "api/app.py".into(),
+                suggestions: vec![
+                    Suggestion {
+                        env: "FLASK_RUN_PORT=5001".into(),
+                        ready: Wait::Port(5001),
+                        ..suggestion("API", "play", "$PYTHON -m flask --app app run", "api")
+                    },
+                    suggestion("API tests", "test-tube", "$PYTHON -m pytest", "api"),
+                ],
+            },
+        ],
+        groups: vec![SuggestedGroup {
+            name: "Full stack".into(),
+            members: vec!["API".into(), "Frontend".into()],
+        }],
+        ..Scan::default()
+    }
+}
+
 impl Fixture {
     pub(super) fn menu(&mut self) -> Vec<MenuItem> {
         let project = self.project.clone();
         self.visual.update(|_, cx| footer::menu_items(&project, cx))
     }
 
-    /// The whole menu the button opens, saved actions and all.
+    /// The menu the button opens, as the shell builds it.
     pub(super) fn button_menu(&mut self) -> Vec<MenuItem> {
         (self.window)
             .update(&mut self.visual, |shell, _, cx| shell.actions_menu(cx))
@@ -52,36 +130,27 @@ impl Fixture {
         ids
     }
 
-    /// The project's latest start, as `run:Name`, `action:Name` or `empty`.
-    pub(super) fn shown(&mut self) -> String {
+    /// Puts a hand-made scan in place of the project's.
+    pub(super) fn scanned(&mut self, scan: Scan, python: bool) {
         let project = self.project.clone();
-        (self.window)
-            .update(&mut self.visual, |shell, _, cx| {
-                let actions = shell.workspace.actions.get(&project);
-                let actions = actions.map_or(&[][..], Vec::as_slice);
-                match shell
-                    .workspace
-                    .last_actions
-                    .get(&project)
-                    .map(String::as_str)
-                {
-                    Some(footer::LAST_RUN) => {
-                        let runs = crate::code_shell::settings::runs(&project, cx);
-                        let used = runs.last_used().map(|config| config.label());
-                        used.map_or("empty".to_owned(), |label| format!("run:{label}"))
-                    }
-                    Some(id) => (actions.iter().find(|a| a.id == id))
-                        .map_or("empty".to_owned(), |a| format!("action:{}", a.name)),
-                    None => "empty".to_owned(),
-                }
-            })
-            .unwrap()
+        self.visual
+            .update(|_, cx| scan::set(&project, scan, python, cx));
+        self.visual.run_until_parked();
     }
 
     pub(super) fn click(&mut self, selector: &'static str) {
         let bounds = (self.visual.debug_bounds(selector)).unwrap_or_else(|| panic!("{selector}"));
         self.visual
             .simulate_click(bounds.center(), Modifiers::default());
+        self.visual.run_until_parked();
+    }
+
+    /// Puts the pointer over what `selector` names, which shows a menu
+    /// row's buttons.
+    pub(super) fn hover(&mut self, selector: &'static str) {
+        let bounds = (self.visual.debug_bounds(selector)).unwrap_or_else(|| panic!("{selector}"));
+        self.visual
+            .simulate_mouse_move(bounds.center(), None, Modifiers::default());
         self.visual.run_until_parked();
     }
 
@@ -92,116 +161,160 @@ impl Fixture {
         self.click(Box::leak(format!("menu-action-{row}").into_boxed_str()));
     }
 
+    /// Opens the button's menu and presses one of a row's buttons.
+    pub(super) fn press(&mut self, row: &str, button: &str) {
+        self.click("footer-action-menu");
+        self.hover(Box::leak(format!("menu-action-{row}").into_boxed_str()));
+        self.click(Box::leak(format!("menu-button-{button}").into_boxed_str()));
+    }
+
     pub(super) fn started(&mut self, count: usize) {
         let root = self.root.clone();
         self.wait("the run to start", |_| fx_runs(&root).len() >= count);
     }
 
-    pub(super) fn add_action(&mut self, name: &str, command: &str) {
-        let project = self.project.clone();
-        let action = ProjectAction {
-            id: "a1".into(),
-            name: name.into(),
-            command: command.into(),
-            icon: "rocket".into(),
-        };
+    /// The action dialog the shell shows, if it shows one.
+    pub(super) fn dialog(&mut self) -> Option<gpui::Entity<ActionDialog>> {
         (self.window)
-            .update(&mut self.visual, |shell, window, cx| {
-                (shell.workspace.actions.entry(project).or_default()).push(action.clone());
-                shell.run_action(&action.id, window, cx);
-            })
-            .unwrap();
-        self.visual.run_until_parked();
+            .update(&mut self.visual, |shell, _, _| shell.action_dialog_view())
+            .unwrap()
+            .and_then(|view| view.downcast::<ActionDialog>().ok())
     }
 }
 
 #[gpui::test]
-fn without_a_file_the_menu_offers_the_configurations_that_need_none(cx: &mut TestAppContext) {
+fn the_menu_lists_every_action_and_the_ways_to_add_one(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&TOOL, cx);
-    assert!(fx.menu().is_empty(), "nothing is set up yet");
+    fx.scanned(Scan::default(), false);
+    assert_eq!(shape(&fx.menu()), ADD, "nothing is set up yet");
     fx.configure(&[
         ("Plain", "sh -c 'echo plain'"),
         ("Named", "sh -c 'echo $FILE_NAME'"),
+        ("Py", "$PYTHON -m pkg.tool"),
     ]);
-    // No file is focused: the one that needs a file is not offered, there
-    // is no "This file" and, without a debugger, no Debug.
-    assert_eq!(shape(&fx.menu()), ["[Run configurations]", "Plain"]);
-    fx.visual.update(|_, cx| {
-        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
-    });
+    // No file is focused: every action is listed with its command, and no
+    // file's tasks; without a debugger nothing has a Debug button.
+    let menu = fx.menu();
     assert_eq!(
-        shape(&fx.menu()),
-        ["[Run configurations]", "Plain", "-", "Debug > Plain"]
-    );
-}
-
-#[gpui::test]
-fn with_a_python_file_the_menu_adds_its_tasks_and_debug_lists_every_target(
-    cx: &mut TestAppContext,
-) {
-    let mut fx = Fixture::new(&TOOL, cx);
-    fx.configure(&[
-        ("Plain", "sh -c 'echo plain'"),
-        ("Named", "sh -c 'echo $FILE_NAME'"),
-    ]);
-    fx.open("pkg/tool.py");
-    let both = [
-        "[This file]",
-        "Run tool.py",
-        "Run module pkg.tool",
-        "[Run configurations]",
-        "Plain",
-        "Named",
-    ];
-    assert_eq!(shape(&fx.menu()), both, "no debugger yet");
-    fx.visual.update(|_, cx| {
-        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
-    });
-    let mut with_debug: Vec<String> = both.iter().map(|row| row.to_string()).collect();
-    with_debug.push("-".into());
-    with_debug.push("Debug > Run tool.py, Run module pkg.tool, Plain, Named".into());
-    assert_eq!(shape(&fx.menu()), with_debug);
-}
-
-#[gpui::test]
-fn the_whole_menu_keeps_the_saved_actions_between_the_run_part_and_the_settings(
-    cx: &mut TestAppContext,
-) {
-    let mut fx = Fixture::new(&[], cx);
-    // Nothing to run: the menu is what it was, plus the way to the settings.
-    assert_eq!(
-        shape(&fx.button_menu()),
-        ["Edit run configurations\u{2026}", "Add action"]
-    );
-    fx.configure(&[("Plain", "sh -c 'echo plain'")]);
-    fx.add_action("Deploy", "echo deployed");
-    assert_eq!(
-        shape(&fx.button_menu()),
+        shape(&menu),
         [
-            "[Run configurations]",
-            "Plain",
+            "[Actions]",
+            "Plain > Edit action, Run",
+            "Named > Edit action, Run",
+            "Py > Edit action, Run",
             "-",
-            "Deploy",
-            "-",
-            "Edit run configurations\u{2026}",
-            "Edit action > Deploy",
-            "Add action",
+            ADD[0],
+            ADD[1],
         ]
     );
-    assert_eq!(fx.shown(), "action:Deploy");
+    assert_eq!(
+        value_of(&menu, "Plain").as_deref(),
+        Some("sh -c 'echo plain'")
+    );
+    // A Python command can be debugged once there is a debugger.
+    fx.visual.update(|_, cx| {
+        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
+    });
+    assert_eq!(shape(&fx.menu())[3], "Py > Edit action, Debug, Run");
+    // The shell's menu is this one.
+    assert_eq!(shape(&fx.button_menu()), shape(&fx.menu()));
 }
 
 #[gpui::test]
-fn picking_a_configuration_runs_it_and_the_button_then_shows_it_until_something_else_starts(
-    cx: &mut TestAppContext,
-) {
+fn with_a_python_file_the_menu_adds_its_tasks_under_its_name(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&TOOL, cx);
-    let root = fx.root.clone();
-    let ids = fx.configure(&[("Plain", "sh -c 'echo plain'")]);
-    // Nothing has been started yet.
-    assert_eq!(fx.shown(), "empty");
-    assert!(fx.visual.debug_bounds("footer-action-run").is_some());
+    fx.scanned(Scan::default(), true);
+    fx.configure(&[("Plain", "sh -c 'echo plain'")]);
+    fx.open("pkg/tool.py");
+    assert_eq!(
+        shape(&fx.menu()),
+        [
+            "[Actions]",
+            "Plain > Edit action, Run",
+            "[tool.py]",
+            "Run tool.py > Run",
+            "Run module pkg.tool > Run",
+            "-",
+            ADD[0],
+            ADD[1],
+        ]
+    );
+    fx.visual.update(|_, cx| {
+        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
+    });
+    assert_eq!(shape(&fx.menu())[3], "Run tool.py > Debug, Run");
+}
 
+#[gpui::test]
+fn groups_come_before_actions_and_the_scan_counts_what_is_new(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(found(), false);
+    let ids = fx.configure(&[("Frontend", "bun run dev")]);
+    let project = fx.project.clone();
+    fx.feature(move |window, cx| {
+        let mut runs = settings::runs(&project, cx);
+        let mut group = RunGroup::named("Full stack");
+        group.add_member(&ids[0], "Frontend");
+        runs.add_group(group);
+        settings::save_runs(&project, runs, window, cx);
+    });
+    fx.visual.run_until_parked();
+    let menu = fx.menu();
+    assert_eq!(
+        shape(&menu),
+        [
+            "[Groups]",
+            "Full stack > Edit group, Start group",
+            "[Actions]",
+            "Frontend > Edit action, Run",
+            "-",
+            ADD[0],
+            ADD[1],
+        ]
+    );
+    assert_eq!(value_of(&menu, "Full stack").as_deref(), Some("1 action"));
+    // "bun run dev" is saved, but in the project's root, not in frontend/.
+    assert_eq!(value_of(&menu, ADD[1]).as_deref(), Some("5 new"));
+}
+
+#[gpui::test]
+fn a_project_without_actions_lists_what_the_scan_found(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(found(), false);
+    let menu = fx.menu();
+    assert_eq!(
+        shape(&menu),
+        [
+            "[Found in this project]",
+            "Frontend > Add",
+            "Build frontend > Add",
+            "Lint frontend > Add",
+            "API > Add",
+            "All 5 found\u{2026}",
+            "-",
+            ADD[0],
+        ]
+    );
+    assert_eq!(
+        value_of(&menu, "API").as_deref(),
+        Some("$PYTHON -m flask --app app run")
+    );
+    // Add opens New action filled in from the suggestion.
+    fx.press("suggest:0:flask", "suggest:0:flask");
+    let dialog = fx.dialog().expect("the dialog opens");
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        use crate::run_ui::dialog::Field;
+        assert_eq!(dialog.field_text(Field::Name, cx), "API");
+        assert_eq!(dialog.field_text(Field::Folder, cx), "api");
+    });
+}
+
+#[gpui::test]
+fn picking_an_action_runs_it_in_a_tab(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&TOOL, cx);
+    fx.scanned(Scan::default(), false);
+    let ids = fx.configure(&[("Plain", "sh -c 'echo plain'")]);
+    assert!(fx.visual.debug_bounds("footer-action-menu").is_some());
     fx.pick(&format!("go:{}", ids[0]));
     fx.started(1);
     let info = fx.runs().remove(0);
@@ -210,43 +323,25 @@ fn picking_a_configuration_runs_it_and_the_button_then_shows_it_until_something_
     assert_eq!(info.spawn.args, ["-c", "echo plain"]);
     fx.wait_for_end(info.id);
     assert_eq!(fx.output_of(info.id).trim(), "plain");
-    assert_eq!(fx.shown(), "run:Plain");
+    assert_eq!(fx.tabs(), 1);
 
-    // A saved action started afterwards is what the button shows.
-    fx.add_action("Deploy", "echo deployed");
-    assert_eq!(fx.shown(), "action:Deploy");
-
-    // So is a run started anywhere else: here, the file header's button.
-    fx.open("pkg/tool.py");
-    let doc = fx.doc("pkg/tool.py");
-    let click = HeaderClick {
-        doc: Rc::new(doc.clone()),
-        position: gpui::point(gpui::px(0.), gpui::px(0.)),
-        offset: 0,
-        row: 0,
-    };
-    fx.feature(|window, cx| {
-        let run = super::super::test_header(cx).actions(&doc, cx).remove(0);
-        (run.on_click)(&click, window, cx)
-    });
+    // Its row's Run button runs it again; it ended, so it is listed.
+    fx.press(&format!("go:{}", ids[0]), &format!("go:{}", ids[0]));
     fx.started(2);
-    assert_eq!(fx.shown(), "run:Plain");
-    let second = fx.runs()[1].id;
-    fx.wait_for_end(second);
-
-    // A press on the main part opens the menu; Rerun last repeats it.
-    fx.click("footer-action-run");
-    fx.click("menu-action-rerun");
-    fx.started(3);
-    assert_eq!(fx.runs()[2].label, "Plain");
-    assert_eq!(fx_runs(&root).len(), 3);
+    let again = fx.runs()[1].id;
+    fx.wait_for_end(again);
+    let menu = fx.menu();
+    let ended = shape(&menu);
+    assert_eq!(ended[2], "[Ended]", "{ended:?}");
+    assert_eq!(ended[3], "Plain > Show output, Run again");
+    let value = value_of(&menu, "Plain").unwrap();
+    assert!(value.starts_with("sh -c"), "the action's row: {value}");
 }
 
 #[gpui::test]
-fn a_built_in_task_picked_from_this_file_runs_and_is_debugged_from_the_submenu(
-    cx: &mut TestAppContext,
-) {
+fn a_built_in_task_is_debugged_from_its_rows_button(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&TOOL, cx);
+    fx.scanned(Scan::default(), true);
     let debugged: Rc<RefCell<Vec<Spawn>>> = Rc::default();
     fx.visual.update(|_, cx| {
         let sink = debugged.clone();
@@ -261,13 +356,10 @@ fn a_built_in_task_picked_from_this_file_runs_and_is_debugged_from_the_submenu(
     let info = fx.runs().remove(0);
     assert_eq!(info.label, "Run module pkg.tool");
     assert_eq!(info.spawn.args, ["-m", "pkg.tool"]);
-    assert_eq!(fx.shown(), "run:Run module pkg.tool");
 
-    // Debug has a submenu: opening the row lists the targets, a click on
-    // one hands that target to the debugger.
-    fx.click("footer-action-menu");
-    fx.click("menu-action-debug");
-    fx.click("menu-action-debug:builtin:python:file:pkg/tool.py");
+    // The row's buttons show under the pointer; Debug hands it over.
+    let row = "go:builtin:python:file:pkg/tool.py";
+    fx.press(row, "debug:builtin:python:file:pkg/tool.py");
     fx.wait("the debugger to be handed the file", |_| {
         !debugged.borrow().is_empty()
     });
@@ -275,10 +367,9 @@ fn a_built_in_task_picked_from_this_file_runs_and_is_debugged_from_the_submenu(
 }
 
 #[gpui::test]
-fn a_run_in_progress_has_a_stop_and_the_last_run_can_be_rerun(cx: &mut TestAppContext) {
+fn a_run_in_progress_has_its_buttons_and_the_button_its_count(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&[], cx);
-    let root = fx.root.clone();
-    assert!(!shape(&fx.menu()).contains(&"Rerun last".to_owned()));
+    fx.scanned(Scan::default(), false);
     let ids = fx.configure(&[("Sleeper", "sleep 30")]);
     fx.pick(&format!("go:{}", ids[0]));
     fx.started(1);
@@ -286,44 +377,58 @@ fn a_run_in_progress_has_a_stop_and_the_last_run_can_be_rerun(cx: &mut TestAppCo
     fx.wait("the run to be running", |_| {
         (services().runs().get(first)).is_some_and(|info| info.state.is_running())
     });
-    let menu = shape(&fx.menu());
+    fx.visual.run_until_parked();
     assert_eq!(
-        menu,
+        shape(&fx.menu())[..4],
         [
             "[Running]",
-            "Sleeper > Show its tab, Stop, Run again",
-            "[Run configurations]",
-            "Sleeper",
-            "-",
-            "Rerun last"
+            "Sleeper > Show output, Restart, Stop",
+            "[Actions]",
+            "Sleeper > Edit action, Run",
         ]
     );
+    // The button counts what runs.
+    let project = fx.project.clone();
+    assert_eq!(
+        fx.visual
+            .update(|_, cx| footer::running_count(&project, cx)),
+        1
+    );
 
-    // Rerun last starts the same process again, in its tab.
-    fx.pick("rerun");
-    fx.wait("the rerun", |_| fx_runs(&root).len() == 2);
-
-    // Stop, in the run's own submenu, ends what runs.
+    // Restart starts it again in its tab; Stop ends it.
+    fx.press(
+        &format!("run:show:{}", first.0),
+        &format!("run:rerun:{}", first.0),
+    );
+    fx.started(2);
     let running = fx.runs().last().map(|info| info.id).unwrap();
-    fx.pick(&format!("run-row:{}", running.0));
-    fx.click(Box::leak(
-        format!("menu-action-run:stop:{}", running.0).into_boxed_str(),
-    ));
+    fx.wait("the restart to run", |_| {
+        (services().runs().get(running)).is_some_and(|info| info.state.is_running())
+    });
+    fx.visual.run_until_parked();
+    fx.press(
+        &format!("run:show:{}", running.0),
+        &format!("run:stop:{}", running.0),
+    );
     fx.wait("the stop", |_| {
         (services().runs().get(running)).is_some_and(|info| !info.state.is_running())
     });
-    assert!(!shape(&fx.menu()).iter().any(|row| row.starts_with("Stop")));
+    fx.visual.run_until_parked();
+    assert!(!shape(&fx.menu()).contains(&"[Running]".to_owned()));
 }
 
 #[gpui::test]
-fn an_empty_project_opens_the_add_action_dialog(cx: &mut TestAppContext) {
+fn the_button_opens_the_menu_and_new_action_its_dialog(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&[], cx);
-    assert_eq!(fx.shown(), "empty");
-    fx.click("footer-action-run");
+    fx.scanned(Scan::default(), false);
+    fx.pick("new-action");
     assert!(
         (fx.window)
             .update(&mut fx.visual, |shell, _, _| shell.action_dialog_open())
             .unwrap(),
         "the dialog opens"
     );
+    assert!(fx.visual.debug_bounds("action-dialog").is_some());
+    fx.click("action-cancel");
+    assert!(fx.dialog().is_none());
 }

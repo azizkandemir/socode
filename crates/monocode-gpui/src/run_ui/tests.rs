@@ -1,18 +1,14 @@
 //! Run through a real shell: a temporary project with a stand-in interpreter
 //! (a shell script that says what it was asked to run), so the whole path is
 //! exercised without Python: the dock tab, the registry, the last run, the
-//! header's menu, the gutter's markers, the settings page, the chip and
-//! quick open. One test, gated on `MONOCODE_TEST_PYTHON`, runs real pytest.
+//! header's menu, the gutter's markers, the footer's Actions menu and its
+//! dialogs, the chip and quick open. One test, gated on
+//! `MONOCODE_TEST_PYTHON`, runs real pytest.
+mod dialog;
 mod footer;
 mod groups;
 
-use super::{
-    chip, gutter,
-    header::{self, PAGE},
-    output,
-    settings_page::{Field, MemberField, RunsPage, WaitKind},
-    start, targets,
-};
+use super::{chip, gutter, header, output, start, targets};
 use crate::{
     code_editor::{self, DocumentInfo, GutterSlot, HeaderClick, HeaderProvider},
     code_shell::{
@@ -640,7 +636,7 @@ fn the_header_offers_what_can_run_in_the_file_and_its_button_runs_the_default(
                     "Run module pkg.tool".into(),
                     false
                 ),
-                ("edit".into(), "Edit configurations\u{2026}".into(), false),
+                ("new-action".into(), "New action\u{2026}".into(), false),
             ]
         );
         assert_eq!(
@@ -651,7 +647,7 @@ fn the_header_offers_what_can_run_in_the_file_and_its_button_runs_the_default(
                     "Run script.py".into(),
                     true
                 ),
-                ("edit".into(), "Edit configurations\u{2026}".into(), false),
+                ("new-action".into(), "New action\u{2026}".into(), false),
             ]
         );
         assert_eq!(actions(&header::menu(&notes, None, cx)).len(), 1);
@@ -680,7 +676,7 @@ fn the_header_offers_what_can_run_in_the_file_and_its_button_runs_the_default(
             actions(&header::menu(&notes, None, cx)),
             [
                 (format!("run:{serve}"), "Serve".into(), true),
-                ("edit".into(), "Edit configurations\u{2026}".into(), false),
+                ("new-action".into(), "New action\u{2026}".into(), false),
             ]
         );
         let listed = actions(&header::menu(&inside, None, cx));
@@ -737,136 +733,6 @@ fn the_header_offers_what_can_run_in_the_file_and_its_button_runs_the_default(
     fx.visual.simulate_keystrokes(header::RUN_KEY);
     fx.wait("the key's run", |_| fx_runs(&root).len() == 2);
     assert_eq!(fx.runs()[1].label, "Serve");
-}
-
-#[gpui::test]
-fn the_configurations_page_edits_the_projects_list_in_the_workspace(cx: &mut TestAppContext) {
-    let mut fx = Fixture::new(&[("hello.py", "print('hi')\n")], cx);
-    let project = fx.project.clone();
-    let saved = |fx: &mut Fixture| {
-        let project = fx.project.clone();
-        fx.window
-            .update(&mut fx.visual, |shell, _, _| {
-                shell.workspace.project_runs.get(&project).cloned()
-            })
-            .unwrap()
-    };
-    // The page is registered, and opens in the project dialog.
-    let opened = project.clone();
-    assert!(fx.feature(move |window, cx| settings::open(&opened, PAGE, window, cx)));
-    fx.visual.run_until_parked();
-    assert!(fx.visual.debug_bounds("run-configurations-page").is_some());
-
-    let page = {
-        let project = project.clone();
-        fx.feature(move |_, cx| cx.new(|cx| RunsPage::new(project, None, cx)))
-    };
-    assert!(page.read_with(&fx.visual, |page, _| page.runs().is_empty()));
-
-    // A new configuration is not saved until it has a command.
-    type Edit = Box<dyn FnOnce(&mut RunsPage, &mut Window, &mut gpui::Context<RunsPage>)>;
-    let edit = |fx: &mut Fixture, f: Edit| {
-        let page = page.clone();
-        fx.feature(move |window, cx| page.update(cx, |page, cx| f(page, window, cx)));
-        fx.visual.run_until_parked();
-    };
-    edit(&mut fx, Box::new(|page, window, cx| page.add(window, cx)));
-    assert_eq!(saved(&mut fx), None);
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| {
-            assert_eq!(page.selected().unwrap().name, "New configuration");
-            page.set_field(Field::Name, "Echo", cx);
-            page.set_field(Field::Command, "echo $FILE_NAME", cx);
-            page.set_field(Field::Arguments, "--loud", cx);
-            page.set_field(Field::Folder, "sub", cx);
-            page.set_field(Field::Environment, "MODE=dev", cx);
-            page.refresh_preview(cx);
-            page.save(window, cx);
-        }),
-    );
-    // Without a focused file the preview says what is missing.
-    page.read_with(&fx.visual, |page, _| {
-        assert_eq!(page.preview(), Some(Err("No file is focused.".into())));
-    });
-    let runs = saved(&mut fx).expect("the project has an entry now");
-    assert_eq!(runs.configs.len(), 1);
-    let echo = runs.configs[0].clone();
-    assert_eq!(
-        (
-            echo.name.as_str(),
-            echo.command.as_str(),
-            echo.args.as_str()
-        ),
-        ("Echo", "echo $FILE_NAME", "--loud")
-    );
-    assert_eq!((echo.cwd.as_str(), echo.env.as_str()), ("sub", "MODE=dev"));
-    fx.visual.update(|_, cx| {
-        assert_eq!(
-            settings::runs(&project, cx).configs,
-            std::slice::from_ref(&echo)
-        );
-    });
-
-    // With a file focused the preview is the command line it comes to.
-    fx.open("hello.py");
-    edit(&mut fx, Box::new(|page, _, cx| page.refresh_preview(cx)));
-    page.read_with(&fx.visual, |page, _| {
-        assert_eq!(page.preview(), Some(Ok("echo hello.py --loud".into())));
-    });
-    // Drawing again asks again, and nothing is worked out twice for it.
-    let worked = page.read_with(&fx.visual, |page, _| page.previews());
-    edit(&mut fx, Box::new(|page, _, cx| page.refresh_preview(cx)));
-    edit(&mut fx, Box::new(|page, _, cx| page.refresh_preview(cx)));
-    page.read_with(&fx.visual, |page, _| assert_eq!(page.previews(), worked));
-
-    // Duplicate, move, remove and the test runner are saved as they happen.
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| page.duplicate(window, cx)),
-    );
-    let names = |runs: &monocode_core::code::run::ProjectRuns| -> Vec<String> {
-        runs.configs
-            .iter()
-            .map(|config| config.name.clone())
-            .collect()
-    };
-    assert_eq!(names(&saved(&mut fx).unwrap()), ["Echo", "Echo copy"]);
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| page.shift(false, window, cx)),
-    );
-    assert_eq!(names(&saved(&mut fx).unwrap()), ["Echo copy", "Echo"]);
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| {
-            page.remove(window, cx);
-            assert_eq!(page.selected().unwrap().name, "Echo");
-            page.set_runner(TestRunner::Unittest, window, cx);
-        }),
-    );
-    let runs = saved(&mut fx).unwrap();
-    assert_eq!(names(&runs), ["Echo"]);
-    assert_eq!(runs.configs[0].id, echo.id, "ids survive the edits");
-    assert_eq!(runs.test_runner, TestRunner::Unittest);
-
-    // What is saved is what a restart restores, and what the agents' tools
-    // are answered with.
-    let json = (fx.window)
-        .update(&mut fx.visual, |shell, _, _| shell.workspace.saved_json())
-        .unwrap();
-    let restored = Workspace::restore(Some(&json), &[], &project);
-    assert_eq!(restored.project_runs[&project], runs);
-
-    // Removing the last one and going back to pytest leaves no entry.
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| {
-            page.remove(window, cx);
-            page.set_runner(TestRunner::Pytest, window, cx);
-        }),
-    );
-    assert_eq!(saved(&mut fx), None);
 }
 
 #[gpui::test]
@@ -936,9 +802,16 @@ fn the_actions_menu_counts_what_is_running_and_lists_agents_runs_with_their_outp
         menu(&mut fx)[..2],
         [
             "[Running]",
-            "dev server > Show output, Open http://localhost:5173/ in the browser, Stop, Run again"
+            "dev server > Open localhost:5173, Show output, Restart, Stop"
         ]
     );
+    let value = fx.visual.update(|_, cx| {
+        footer::value_of(
+            &crate::run_ui::footer::menu_items(&project, cx),
+            "dev server",
+        )
+    });
+    assert_eq!(value.as_deref(), Some(":5173"));
     let pid = services().runs().get(id).unwrap().pid.unwrap();
     assert!(code_shell::processes::owns(pid), "listed as running work");
 
@@ -966,11 +839,8 @@ fn the_actions_menu_counts_what_is_running_and_lists_agents_runs_with_their_outp
     let last = items[0].actions.last().unwrap().1.clone();
     assert_eq!(last, "Remove from this list");
     assert_eq!(
-        menu(&mut fx),
-        [
-            "[Recent]",
-            "dev server > Show output, Open http://localhost:5173/ in the browser, Run again, Remove from this list"
-        ]
+        menu(&mut fx)[..2],
+        ["[Ended]", "dev server > Show output, Run again"]
     );
 
     // Run again from the menu: now the user's, in a tab of its own.
@@ -1032,18 +902,20 @@ fn quick_open_runs_what_is_offered_reruns_the_last_and_stops_what_runs(cx: &mut 
     assert_eq!(
         titles(&mut fx),
         [
-            pair("Run: Serve", "Run configuration"),
-            pair("Run: Edit configurations", "Project settings"),
+            pair("Run: Serve", "Action"),
+            pair("Run: New action\u{2026}", "Actions"),
+            pair("Run: Find actions in project\u{2026}", "Actions"),
         ]
     );
     fx.open("hello.py");
     assert_eq!(
         titles(&mut fx),
         [
-            pair("Run: Serve", "Run configuration"),
-            pair("Run: Current file", "Run configuration"),
+            pair("Run: Serve", "Action"),
+            pair("Run: Current file", "Action"),
             pair("Run: Run hello.py", "This file"),
-            pair("Run: Edit configurations", "Project settings"),
+            pair("Run: New action\u{2026}", "Actions"),
+            pair("Run: Find actions in project\u{2026}", "Actions"),
         ]
     );
 
@@ -1091,9 +963,14 @@ fn quick_open_runs_what_is_offered_reruns_the_last_and_stops_what_runs(cx: &mut 
             .any(|(title, _)| title.starts_with("Run: Stop"))
     );
 
-    pick(&mut fx, "Run: Edit configurations");
+    pick(&mut fx, "Run: New action\u{2026}");
     fx.visual.run_until_parked();
-    assert!(fx.visual.debug_bounds("run-configurations-page").is_some());
+    assert!(fx.visual.debug_bounds("action-dialog").is_some());
+    fx.visual.simulate_keystrokes("escape");
+    fx.visual.run_until_parked();
+    pick(&mut fx, "Run: Find actions in project\u{2026}");
+    fx.visual.run_until_parked();
+    assert!(fx.visual.debug_bounds("find-actions-dialog").is_some());
 }
 
 #[gpui::test]

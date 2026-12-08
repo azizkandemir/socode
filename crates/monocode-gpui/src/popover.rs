@@ -868,6 +868,43 @@ pub(crate) struct MenuAction {
     pub indent: f32,
     pub submenu: Vec<MenuAction>,
     pub flyout: Option<Flyout>,
+    /// Buttons at the row's end, shown in place of `value` while the row is
+    /// under the pointer or the keys. Each is picked like a row of its own.
+    pub buttons: Vec<RowButton>,
+}
+
+/// One of a menu row's own buttons: an icon with a tooltip naming what it
+/// does, or a small outlined text button such as "Add".
+#[derive(Clone)]
+pub(crate) struct RowButton {
+    /// What the menu reports as picked.
+    pub id: SharedString,
+    pub icon: &'static str,
+    /// The tooltip, or the button's text when `text` is set.
+    pub label: SharedString,
+    pub text: bool,
+}
+impl RowButton {
+    pub(crate) fn icon(
+        id: impl Into<SharedString>,
+        icon: &'static str,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            label: label.into(),
+            text: false,
+        }
+    }
+    pub(crate) fn text(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon: "",
+            label: label.into(),
+            text: true,
+        }
+    }
 }
 impl MenuAction {
     pub(crate) fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -946,6 +983,10 @@ impl MenuAction {
     }
     pub(crate) fn flyout(mut self, flyout: Flyout) -> Self {
         self.flyout = Some(flyout);
+        self
+    }
+    pub(crate) fn button(mut self, button: RowButton) -> Self {
+        self.buttons.push(button);
         self
     }
     fn opens(&self) -> bool {
@@ -1331,6 +1372,7 @@ impl Menu {
             _ => content(1.),
         });
         let has_submenu = !action.submenu.is_empty() || action.flyout.is_some();
+        let buttons_shown = !in_submenu && !action.buttons.is_empty() && !action.disabled;
         let selector = action.id.clone();
         div()
             .id((
@@ -1450,31 +1492,43 @@ impl Menu {
                 |d| d.child(div().size(px(icon_size)).flex_shrink_0()),
             )
             .child(self.row_text(action, style))
-            .when_some(action.value.clone(), |d, value| {
-                d.child(match style {
-                    MenuStyle::Settings => div()
-                        .flex_shrink_0()
-                        .max_w(px(if action.value_image.is_some() {
-                            144.
-                        } else {
-                            112.
-                        }))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_color(content(0.55))
-                        .when_some(action.value_image, |d, provider| {
-                            d.child(provider_icon(provider, 14.))
-                        })
-                        .child(div().min_w_0().truncate().child(value)),
-                    _ => div()
-                        .flex_shrink_0()
-                        .max_w(px(96.))
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(content(0.4))
-                        .child(value),
-                })
+            .when_some(
+                action
+                    .value
+                    .clone()
+                    .filter(|_| !(buttons_shown && highlighted)),
+                |d, value| {
+                    d.child(match style {
+                        MenuStyle::Settings => div()
+                            .flex_shrink_0()
+                            .max_w(px(if action.value_image.is_some() {
+                                144.
+                            } else {
+                                112.
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_color(content(0.55))
+                            .when_some(action.value_image, |d, provider| {
+                                d.child(provider_icon(provider, 14.))
+                            })
+                            .child(div().min_w_0().truncate().child(value)),
+                        _ => div()
+                            .flex_shrink_0()
+                            .max_w(px(96.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(content(0.4))
+                            .child(value),
+                    })
+                },
+            )
+            .when(buttons_shown && highlighted, |d| {
+                d.children(
+                    (action.buttons.iter().enumerate())
+                        .map(|(at, button)| self.row_button(ix, at, button, cx)),
+                )
             })
             .map(|d| {
                 if has_submenu {
@@ -1560,6 +1614,54 @@ impl Menu {
                 } else {
                     this.pick(ix, window, cx);
                 }
+            }))
+            .into_any()
+    }
+    /// A row's own button: picked on its own, without picking the row.
+    fn row_button(
+        &self,
+        row: usize,
+        at: usize,
+        button: &RowButton,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = button.id.clone();
+        let selector = button.id.clone();
+        div()
+            .id(("menu-row-button", row * 16 + at))
+            .debug_selector(move || format!("menu-button-{selector}"))
+            .role(Role::Button)
+            .aria_label(button.label.clone())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .map(|d| {
+                if button.text {
+                    d.h(px(20.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(content(0.15))
+                        .text_size(px(11.5))
+                        .text_color(content(0.8))
+                        .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                        .child(button.label.clone())
+                } else {
+                    d.size(px(20.))
+                        .rounded(px(5.))
+                        .tooltip(tip(button.label.clone()))
+                        .text_color(content(0.55))
+                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                        .child(icon(button.icon, 13.).text_color(content(0.7)))
+                }
+            })
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                let row = this.row_bounds(row);
+                this.finish(MenuEvent::Picked(id.clone(), row), window, cx);
             }))
             .into_any()
     }

@@ -1,10 +1,12 @@
-//! Run's commands in quick open: every configuration and built-in task
-//! offered where quick open was opened, the project's groups, the last run
-//! again, a stop for each thing that is running (a group is one), and the way
-//! to the configurations.
+//! Run's commands in quick open: every action and built-in task offered
+//! where quick open was opened, the project's groups, the last run again, a
+//! stop for each thing that is running (a group is one), and the ways to a
+//! new action and to the actions the project scan found.
 use super::{
-    chip, groups,
-    header::{self, PAGE, RERUN_KEY},
+    chip,
+    dialog::{self, Opening},
+    find, groups,
+    header::{self, RERUN_KEY},
     start, targets,
 };
 use crate::code_shell::{
@@ -129,14 +131,14 @@ fn list(scope: &Scope, cx: &App) -> Vec<Command> {
         let (config, context, checkout) = (config.clone(), context.clone(), checkout.clone());
         list.push(Command {
             title: format!("Run: {}", config.label()).into(),
-            subtitle: if n < user {
-                "Run configuration"
-            } else {
-                "This file"
-            }
-            .into(),
+            subtitle: if n < user { "Action" } else { "This file" }.into(),
             run: Rc::new(move |_, cx| {
-                start::start(config.clone(), context.clone(), checkout.clone(), cx);
+                let (config, context, checkout) =
+                    (config.clone(), context.clone(), checkout.clone());
+                match n < user {
+                    true => start::start_action(config, context, checkout, cx),
+                    false => start::start(config, context, checkout, cx),
+                };
             }),
         });
     }
@@ -187,11 +189,15 @@ fn list(scope: &Scope, cx: &App) -> Vec<Command> {
     }
     let project = scope.project.clone();
     list.push(Command {
-        title: "Run: Edit configurations".into(),
-        subtitle: "Project settings".into(),
-        run: Rc::new(move |window, cx| {
-            settings::open(&project, PAGE, window, cx);
-        }),
+        title: "Run: New action\u{2026}".into(),
+        subtitle: "Actions".into(),
+        run: Rc::new(move |window, cx| dialog::open(&project, Opening::NewAction, window, cx)),
+    });
+    let project = scope.project.clone();
+    list.push(Command {
+        title: "Run: Find actions in project\u{2026}".into(),
+        subtitle: "Actions".into(),
+        run: Rc::new(move |window, cx| find::open(&project, window, cx)),
     });
     list
 }

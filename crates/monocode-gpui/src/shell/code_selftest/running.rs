@@ -60,32 +60,6 @@ impl Driver {
         self.run_from_footer(cx).await;
     }
 
-    /// What the footer's Actions button shows as its main part.
-    fn footer_main(&self, cx: &mut Cx) -> String {
-        use crate::run_ui::footer;
-        self.shell(cx, |shell, _, cx| {
-            let project = shell.workspace.project.clone();
-            let actions = shell.workspace.actions.get(&project);
-            let actions = actions.map_or(&[][..], Vec::as_slice);
-            match shell
-                .workspace
-                .last_actions
-                .get(&project)
-                .map(String::as_str)
-            {
-                Some(footer::LAST_RUN) => {
-                    let runs = crate::code_shell::settings::runs(&project, cx);
-                    let used = runs.last_used().map(|config| config.label());
-                    used.map_or("Actions".to_owned(), |label| format!("run {label}"))
-                }
-                Some(id) => (actions.iter().find(|a| a.id == id))
-                    .map_or("Actions".to_owned(), |a| format!("action {}", a.name)),
-                None => "Actions".to_owned(),
-            }
-        })
-        .unwrap_or_default()
-    }
-
     /// Step 8b: the footer's Actions button starts a run and a debug session,
     /// first with no file in front, then with one.
     async fn run_from_footer(&mut self, cx: &mut Cx) {
@@ -141,38 +115,42 @@ impl Driver {
                 && self.output(info).contains("1 failed, 2 passed")
         });
         let told = run.as_ref().map(|info| self.told(info, cx));
-        let main = self.footer_main(cx);
         self.pause(cx, 300).await;
         self.shot(cx, "footer-after-run").await;
 
-        // With a file in front: every group, and the Debug submenu open.
+        // With a file in front: its tasks, and the Debug button of one, shown
+        // under the pointer.
         let file = self.open(cx, SCRIPT).await;
         self.calm(cx).await;
         let sessions = self.session_ids(cx);
         let menu = self.click_on(cx, "footer-action-menu").await;
         self.pause(cx, 400).await;
-        let this_file = self
-            .bounds(cx, "menu-action-go:builtin:python:file:main.py")
-            .is_some();
-        let debug_row = self.click_on(cx, "menu-action-debug").await;
+        let row = self.bounds(cx, "menu-action-go:builtin:python:file:main.py");
+        let this_file = row.is_some();
+        if let Some(row) = row {
+            self.move_to(cx, row.center(), gpui::Modifiers::default())
+                .await;
+        }
         self.pause(cx, 400).await;
+        let debug_row = self
+            .bounds(cx, "menu-button-debug:builtin:python:file:main.py")
+            .is_some();
         self.shot(cx, "footer-menu-file-debug").await;
         let debug_pick = self
-            .click_on(cx, "menu-action-debug:builtin:python:file:main.py")
+            .click_on(cx, "menu-button-debug:builtin:python:file:main.py")
             .await;
         let session = self.session_when(cx, 30_000, &sessions, |_| true).await;
         self.pause(cx, 1500).await;
         self.shot(cx, "footer-after-debug").await;
         self.record(
             "8b",
-            "the footer's Actions button runs the project's configuration with no file in front, shows it as its main part, and debugs the open file from its Debug submenu",
+            "the footer's Actions button runs the project's action with no file in front, and debugs the open file from its row's Debug button",
             no_file && opened && offered && no_this_file && picked && ran
-                && main.starts_with("run Pytest quiet")
                 && file && menu && this_file && debug_row && debug_pick && session.is_some(),
             json!({
                 "no_file_in_front": no_file, "menu_opened": opened, "configuration_offered": offered,
                 "this_file_group_absent": no_this_file, "picked": picked, "run": told,
-                "main_part": main, "file_menu_opened": menu, "this_file_group": this_file,
+                "file_menu_opened": menu, "this_file_group": this_file,
                 "debug_row": debug_row, "debug_picked": debug_pick, "debug_session": session,
             }),
         );
@@ -409,41 +387,56 @@ impl Driver {
         let palette_told = from_palette.as_ref().map(|info| self.told(info, cx));
         self.keys(cx, "escape").await;
 
-        // The page itself, as the project menu opens it.
+        // The action's own dialog, as its row's Edit button opens it.
         let page = {
-            let project = project.clone();
+            let (project, id) = (project.clone(), added.clone());
             self.app(cx, move |window, cx| {
-                settings::open(&project, "run-configurations", window, cx)
+                if let Some(id) = id {
+                    crate::run_ui::dialog::open(
+                        &project,
+                        crate::run_ui::dialog::Opening::EditAction(id),
+                        window,
+                        cx,
+                    );
+                }
             })
-            .unwrap_or(false)
+            .is_some()
         };
         self.pause(cx, 600).await;
-        let page_drawn = self.bounds(cx, "run-configurations-page").is_some();
-        self.shot(cx, "run-configurations-page").await;
-        let run_page = self
-            .page_fits(
-                cx,
-                "run-configurations-scroll",
-                "run-configurations-page",
-                "run-configurations-page-bottom",
-            )
-            .await;
-        let focus_in_dialog = self.shell(cx, |shell, window, cx| {
-            shell.background_dialog.is_some()
-                && shell.code_page_dialog().is_some_and(|dialog| {
-                    use gpui::Focusable;
-                    dialog.focus_handle(cx).contains_focused(window, cx)
-                })
-        });
+        let page_drawn = self.bounds(cx, "action-dialog").is_some();
+        self.shot(cx, "action-dialog").await;
+        let focus_in_dialog = self
+            .shell(cx, |shell, _, _| shell.action_dialog.is_some())
+            .unwrap_or(false);
         self.keys(cx, "escape").await;
         self.pause(cx, 300).await;
         let mut escapes = 1;
-        while self.bounds(cx, "run-configurations-page").is_some() && escapes < 4 {
+        while self.bounds(cx, "action-dialog").is_some() && escapes < 4 {
             self.keys(cx, "escape").await;
             self.pause(cx, 300).await;
             escapes += 1;
         }
-        let page_closed = self.bounds(cx, "run-configurations-page").is_none();
+        let page_closed = self.bounds(cx, "action-dialog").is_none();
+        // A new one, on both sides of its Action | Group switch.
+        {
+            let project = project.clone();
+            self.app(cx, move |window, cx| {
+                crate::run_ui::dialog::open(
+                    &project,
+                    crate::run_ui::dialog::Opening::NewAction,
+                    window,
+                    cx,
+                );
+            });
+        }
+        self.pause(cx, 600).await;
+        self.shot(cx, "new-action-dialog").await;
+        self.click_on(cx, "action-kind-1").await;
+        self.click_on(cx, "group-member-0").await;
+        self.pause(cx, 300).await;
+        self.shot(cx, "new-group-dialog").await;
+        self.click_on(cx, "action-cancel").await;
+        self.pause(cx, 300).await;
         // The code insight page, the other one built on the same frame.
         let insight_open = {
             let project = project.clone();
@@ -465,16 +458,16 @@ impl Driver {
         self.pause(cx, 300).await;
         self.record(
             "8",
-            "a configuration made through the settings page is in the header's menu and in quick open, and runs from both",
+            "an action is in the header's menu and in quick open, runs from both, and opens in its dialog",
             added.is_some() && in_menu && dropdown && picked && menu_ok && listed && palette_ok
-                && page && page_drawn && run_page["fits"] == true
+                && page && page_drawn && page_closed
                 && insight_open && insight_page["fits"] == true,
             json!({
                 "saved": saved, "header_menu": menu, "dropdown_clicked": dropdown,
                 "menu_row_clicked": picked, "run_from_menu": menu_told,
                 "quick_open_rows": rows, "run_from_quick_open": palette_told,
-                "page_opened": page, "page_drawn": page_drawn,
-                "run_page": run_page, "code_insight_page": insight_page,
+                "dialog_opened": page, "dialog_drawn": page_drawn,
+                "code_insight_page": insight_page,
                 "page_closed_by_escape": page_closed, "focus_in_dialog": focus_in_dialog, "escapes_needed": escapes,
             }),
         );

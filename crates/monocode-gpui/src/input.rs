@@ -499,14 +499,16 @@ impl Input {
         input.max_height = 124.;
         input
     }
-    /// An action's shell command: three rows growing to six.
-    pub(crate) fn action_command(cx: &mut Context<Self>) -> Self {
+    /// Lines of an action's dialog, such as its environment: two rows
+    /// growing to five.
+    pub(crate) fn action_lines(label: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
         let mut input = Self::commit_message(cx);
-        input.label = "Command".into();
-        input.placeholder = "bun test".into();
-        input.height = 60.;
-        input.min_height = 60.;
-        input.max_height = 120.;
+        input.label = label.to_owned().into();
+        input.placeholder = placeholder.to_owned().into();
+        input.font_size = 12.5;
+        input.height = 40.;
+        input.min_height = 40.;
+        input.max_height = 100.;
         input
     }
     /// InboxComments' two-row textarea grows within the discussion page.

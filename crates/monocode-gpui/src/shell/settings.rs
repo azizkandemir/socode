@@ -234,6 +234,10 @@ impl Shell {
                         .detach();
                     }
                 }
+                SettingsEvent::Onboard => {
+                    this.close_settings(window, cx);
+                    this.open_onboarding(crate::onboarding::Mode::Again, cx);
+                }
                 SettingsEvent::MonoSidebar(id, show, folders) => {
                     if let Some(m) = this.monos.clone() {
                         m.update(cx, |m, cx| m.sidebar_preferences(id, *show, *folders, cx));

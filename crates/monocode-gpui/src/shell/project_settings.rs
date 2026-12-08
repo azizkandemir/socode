@@ -218,7 +218,7 @@ impl Shell {
         });
         cx.notify();
     }
-    #[cfg(any(test, feature = "selftest"))]
+    #[cfg(test)]
     pub(super) fn code_page_dialog(
         &self,
     ) -> Option<Entity<crate::code_shell::settings::PageDialog>> {

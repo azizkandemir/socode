@@ -180,6 +180,11 @@ pub(crate) struct Preferences {
     /// Chats (`crate::chats`) at the top of the project rail. Off hides it
     /// everywhere; its conversations stay in history.
     pub chats: bool,
+    /// The onboarding was finished (or this install predates it). A fresh
+    /// install starts without it and opens the onboarding instead of a
+    /// project picked for the user; saved preferences without the key are
+    /// an install from before the onboarding, which counts as done.
+    pub onboarded: bool,
     // Monos
     pub monos: bool,
     pub rail_monos_pinned: bool,
@@ -299,6 +304,7 @@ impl Default for Preferences {
             provider_efforts: HashMap::new(),
             background_model: None,
             chats: false,
+            onboarded: true,
             monos: true,
             rail_monos_pinned: false,
             mono_menu_bar_icon: true,
@@ -420,12 +426,13 @@ impl Preferences {
             show_excluded_files: true,
             monos: false,
             mono_menu_bar_icon: false,
+            onboarded: false,
             // A fresh install keeps Automations in the More menu, as its
-            // workspace once switched the row off.
+            // workspace once switched the row off, and Redis there too.
             sidebar_apps: SidebarApp::defaults()
                 .into_iter()
                 .map(|mut a| {
-                    if a.app == "automations" {
+                    if a.app == "automations" || a.app == "redis" {
                         a.place = SidebarPlace::Menu;
                     }
                     a

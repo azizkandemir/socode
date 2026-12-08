@@ -1,12 +1,15 @@
 //! Run in the interface (docs/native/code.md §3 and §6): the file header's
 //! Run and Debug buttons, the gutter's run markers, runs in dock tabs kept
 //! in step with the core's registry, the footer's chip for running work,
-//! the project's run configurations page, the `Run:` commands of quick
-//! open and the run part of the footer's Actions button. Everything is
-//! attached through the shell's and the editor's extension points; `start`
-//! is the one way a run begins.
+//! the footer's Actions button with its menu and dialogs (the project's
+//! actions and groups, and what the project scan found), and the `Run:`
+//! commands of quick open. Everything is attached through the shell's and
+//! the editor's extension points; `start` is the one way a run begins.
+pub(crate) mod actions;
 mod chip;
 mod commands;
+pub(crate) mod dialog;
+pub(crate) mod find;
 pub(crate) mod footer;
 mod groups;
 mod gutter;
@@ -14,16 +17,14 @@ mod header;
 mod output;
 #[cfg(feature = "selftest")]
 pub(crate) mod probe;
-mod settings_page;
+pub(crate) mod scan;
 mod start;
 mod targets;
 #[cfg(test)]
 mod tests;
 
 use crate::code_editor;
-use gpui::App;
-#[cfg(test)]
-use gpui::{Entity, Global};
+use gpui::{App, Entity, Global};
 use gutter::Marks;
 use std::rc::Rc;
 
@@ -33,6 +34,11 @@ use std::rc::Rc;
 pub(crate) use start::{
     Outcome, debug, rerun_last, start, start_for_agent, start_for_plugin, stop,
 };
+
+/// The gutter's run markers, which the action dialog refreshes when the
+/// project's test runner changes.
+struct RunMarks(Entity<Marks>);
+impl Global for RunMarks {}
 
 /// What was installed on the editors, for the tests to ask directly.
 #[cfg(test)]
@@ -75,9 +81,10 @@ pub(crate) fn init(cx: &mut App) {
     groups::init(cx);
     header::init(cx);
     commands::init(cx);
+    scan::init(cx);
     let hub = code_editor::hub(cx);
     let marks = gutter::marks(hub, cx);
-    settings_page::init(marks.clone(), cx);
+    cx.set_global(RunMarks(marks.clone()));
     let header = Rc::new(header::RunHeader::default());
     #[cfg(test)]
     cx.set_global(Installed {

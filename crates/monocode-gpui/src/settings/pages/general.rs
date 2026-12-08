@@ -179,6 +179,20 @@ impl SettingsView {
                 |this, on, cx| this.update(cx, |p| p.share_usage_counts = on),
             )],
         )];
+        workspace.push(self.row(
+            Some("onboard"),
+            false,
+            "Set up SOCode",
+            Some("Go through the onboarding again: projects, their actions and databases, the look and the layout. It starts from what you have and saves only what you change.".into()),
+            vec![
+                secondary_button("onboard", "Set up SOCode…", false, false)
+                    .child("Set up SOCode…")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(crate::settings::SettingsEvent::Onboard)
+                    }))
+                    .into_any_element(),
+            ],
+        ));
         let version = crate::version();
         let about = vec![
             self.row(

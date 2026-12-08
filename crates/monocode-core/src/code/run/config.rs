@@ -2,7 +2,7 @@
 //! and environment, and the ordered list of them a project keeps. They are
 //! defined once per project and resolved per checkout, so one definition
 //! works in every agent worktree.
-use super::group::RunGroup;
+use super::group::{RunGroup, Wait};
 use serde::{Deserialize, Serialize};
 
 /// Ids of the tasks this app offers by itself start with this, so they can
@@ -24,6 +24,24 @@ pub struct RunConfig {
     pub cwd: String,
     /// `KEY=VALUE` lines as typed.
     pub env: String,
+    /// The icon the Actions menu shows (`play`, `test-tube`, …); empty for
+    /// the default one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Run the command line through the user's shell, as typed in a
+    /// terminal: pipes, `&&` and `$VARS` work. The variables this app knows
+    /// (`$FILE`, `$PYTHON`, …) are handed to the shell as environment
+    /// variables, so quoting them works as it does for any other.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
+    /// When the process counts as ready: what a group waits for before it
+    /// starts the next member, and the port the Actions menu links to.
+    #[serde(skip_serializing_if = "is_no_wait")]
+    pub ready: Wait,
+}
+
+fn is_no_wait(wait: &Wait) -> bool {
+    *wait == Wait::None
 }
 
 impl RunConfig {
@@ -53,6 +71,7 @@ impl RunConfig {
         self.args = self.args.trim().to_owned();
         self.cwd = self.cwd.trim().to_owned();
         self.env = self.env.trim().to_owned();
+        self.icon = self.icon.trim().to_owned();
         self
     }
 }

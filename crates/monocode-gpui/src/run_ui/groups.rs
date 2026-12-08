@@ -258,6 +258,7 @@ fn start_member(token: u64, at: usize, cx: &mut App) -> Option<GroupEvent> {
             checkout,
             by: StartedBy::User,
             debug: false,
+            reveal: true,
         },
         Some(GroupTab {
             group: name,

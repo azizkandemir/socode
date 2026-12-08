@@ -247,10 +247,10 @@ pub(crate) struct Workspace {
     pub focused: HashMap<i64, i64>,
     /// Each project's terminal dock (ProjectTerminalDock), by project path.
     pub docks: HashMap<String, TerminalDock>,
-    /// Each project's saved commands, run from the footer's Actions button.
+    /// What an earlier build saved as each project's actions. Read once to
+    /// move them into `project_runs` (`migrate_actions`), then left empty.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub actions: HashMap<String, Vec<ProjectAction>>,
-    /// The id of the action each project last ran; the footer shows it.
-    pub last_actions: HashMap<String, String>,
     /// Original layout: separate project and session sidebars.
     pub classic_layout: bool,
     /// The new single-sidebar layout can keep its full-height, square frame.
@@ -333,26 +333,59 @@ pub(crate) struct Workspace {
     pub chats: Option<String>,
 }
 
-/// A saved command the footer runs in a terminal with one click.
+/// The icons an action can wear; actions are `run_ui`'s now.
+pub(crate) use crate::run_ui::actions::ACTION_ICONS;
+
+/// An action as an earlier build saved it: a command the footer typed into
+/// a dock terminal. Actions are run configurations now (`migrate_actions`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ProjectAction {
     pub id: String,
     pub name: String,
     pub command: String,
-    /// One of `ACTION_ICONS`.
     pub icon: String,
 }
-/// The icons an action can wear, in picker order; the first is the default.
-pub(crate) const ACTION_ICONS: [&str; 6] =
-    ["play", "test-tube", "hammer", "rocket", "bug", "package"];
-impl ProjectAction {
-    pub fn icon(&self) -> &'static str {
-        ACTION_ICONS
-            .iter()
-            .find(|icon| **icon == self.icon)
-            .copied()
-            .unwrap_or(ACTION_ICONS[0])
+
+impl Workspace {
+    /// Moves the actions an earlier build saved into their projects' run
+    /// configurations, as shell commands with their icons. An action already
+    /// there (the same name and command in the project's folder) is not
+    /// added twice, so a second pass over the same data changes nothing.
+    pub(crate) fn migrate_actions(&mut self) {
+        for (project, actions) in std::mem::take(&mut self.actions) {
+            if project.trim().is_empty() || actions.is_empty() {
+                continue;
+            }
+            let key = monocode_core::files::path_key(&project);
+            let path = (self.project_runs.keys())
+                .find(|known| monocode_core::files::path_key(known) == key)
+                .cloned()
+                .unwrap_or(project);
+            let runs = self.project_runs.entry(path).or_default();
+            for action in actions {
+                let command = action.command.trim();
+                if command.is_empty() {
+                    continue;
+                }
+                let known = (runs.configs.iter()).any(|config| {
+                    config.shell
+                        && config.command == command
+                        && config.name == action.name.trim()
+                        && config.cwd.is_empty()
+                });
+                if known {
+                    continue;
+                }
+                runs.add(monocode_core::code::run::RunConfig {
+                    name: action.name.trim().to_owned(),
+                    command: command.to_owned(),
+                    icon: crate::run_ui::actions::icon_of(&action.icon).to_owned(),
+                    shell: true,
+                    ..Default::default()
+                });
+            }
+        }
     }
 }
 
@@ -626,7 +659,6 @@ impl Default for Workspace {
             focused: Default::default(),
             docks: Default::default(),
             actions: HashMap::new(),
-            last_actions: HashMap::new(),
             classic_layout: false,
             // Fresh installs start on the boxy frame; saved choices are kept.
             new_layout_boxy: true,
@@ -995,7 +1027,12 @@ impl Workspace {
             dock.active = dock.active.min(dock.terminals.len() - 1);
             dock.size = dock.side.clamp(dock.size, (4000., 4000.));
         }
-        state.add_project(cwd);
+        // A fresh install lists nothing by itself: the onboarding asks which
+        // projects go into the sidebar.
+        let first_launch = crate::onboarding::first_launch(&state, sessions);
+        if !first_launch {
+            state.add_project(cwd);
+        }
         let open: HashSet<_> = state.open_sessions().into_iter().collect();
         let focus = std::mem::take(&mut state.project_focus);
         let owner = |id: i64| state.session_for_pane(id);
@@ -1019,7 +1056,9 @@ impl Workspace {
                 .project_focus
                 .insert(project.clone(), state.active.unwrap());
         }
-        state.add_project(&state.project.clone());
+        if !first_launch {
+            state.add_project(&state.project.clone());
+        }
         let legacy = crate::settings::LegacySidebar {
             hidden_top: [
                 ("inbox", state.sidebar_inbox_visible),
@@ -1060,6 +1099,7 @@ impl Workspace {
             *setup = std::mem::take(setup).normalized();
             !project.trim().is_empty() && !setup.is_empty()
         });
+        state.migrate_actions();
         state.project_runs.retain(|project, runs| {
             *runs = std::mem::take(runs).normalized();
             !project.trim().is_empty() && !runs.is_empty()
@@ -3018,6 +3058,91 @@ mod tests {
         // Nothing is written for a workspace without setups.
         let plain = serde_json::to_string(&Workspace::default()).unwrap();
         assert!(!plain.contains("project_terminal_setups"));
+    }
+
+    #[test]
+    fn actions_of_an_earlier_build_become_run_configurations_once() {
+        use monocode_core::code::run::RunConfig;
+        // An earlier build's file: actions of their own, as it wrote them.
+        let mut state = Workspace::default();
+        state.add_project("/p");
+        state.actions.insert(
+            "/p".into(),
+            vec![
+                ProjectAction {
+                    id: "18f".into(),
+                    name: "Deploy".into(),
+                    command: "make deploy && say done".into(),
+                    icon: "rocket".into(),
+                },
+                ProjectAction {
+                    id: "190".into(),
+                    name: "Old icon".into(),
+                    command: "true".into(),
+                    icon: "no-such-icon".into(),
+                },
+                ProjectAction {
+                    id: "191".into(),
+                    name: "Empty".into(),
+                    command: "  ".into(),
+                    icon: String::new(),
+                },
+            ],
+        );
+        let saved = serde_json::to_string(&state).unwrap();
+        assert!(saved.contains("\"actions\""));
+        let mut restored = Workspace::restore(Some(&saved), &[(1, "/p".into())], "/p");
+        assert!(restored.actions.is_empty(), "moved, not kept twice");
+        let configs = &restored.project_runs["/p"].configs.clone();
+        let shown: Vec<(&str, &str, &str, bool)> = (configs.iter())
+            .map(|c| {
+                (
+                    c.name.as_str(),
+                    c.command.as_str(),
+                    c.icon.as_str(),
+                    c.shell,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Deploy", "make deploy && say done", "rocket", true),
+                ("Old icon", "true", "play", true),
+            ]
+        );
+        // What is saved now has no actions, so loading it again adds none;
+        // and an action that is there already is not added twice.
+        let again = restored.saved_json();
+        assert!(!again.contains("\"actions\""));
+        let twice = Workspace::restore(Some(&again), &[(1, "/p".into())], "/p");
+        assert_eq!(twice.project_runs["/p"].configs, *configs);
+        restored.actions = state.actions.clone();
+        restored.migrate_actions();
+        assert_eq!(restored.project_runs["/p"].configs, *configs);
+        // A project with nothing but actions gets its run settings from them.
+        let mut fresh = Workspace::default();
+        fresh.actions.insert(
+            "/q".into(),
+            vec![ProjectAction {
+                id: "1".into(),
+                name: "Test".into(),
+                command: "bun test".into(),
+                icon: "test-tube".into(),
+            }],
+        );
+        fresh.migrate_actions();
+        assert_eq!(
+            fresh.project_runs["/q"].configs[0],
+            RunConfig {
+                id: fresh.project_runs["/q"].configs[0].id.clone(),
+                name: "Test".into(),
+                command: "bun test".into(),
+                icon: "test-tube".into(),
+                shell: true,
+                ..RunConfig::default()
+            }
+        );
     }
 
     #[test]

@@ -332,6 +332,47 @@ impl Shell {
                 }),
             });
         }
+        // The onboarding again: every step, or the current project's setup.
+        {
+            let weak = weak.clone();
+            items.push(ActionItem {
+                id: "Onboard: set up SOCode".into(),
+                group: "Onboard".into(),
+                title: "Onboard: set up SOCode".into(),
+                keys: None,
+                note: Some("all steps".into()),
+                glyph: "wand",
+                run: Rc::new(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_onboarding(crate::onboarding::Mode::Again, cx)
+                    });
+                }),
+            });
+        }
+        let project = self.workspace.project.clone();
+        if !project.is_empty()
+            && !self.workspace.in_chats()
+            && self.workspace.projects.contains(&project)
+        {
+            let weak = weak.clone();
+            let title = format!(
+                "Onboard: set up {}",
+                crate::workspace::project_name(&project)
+            );
+            items.push(ActionItem {
+                id: title.clone().into(),
+                group: "Onboard".into(),
+                title: title.into(),
+                keys: None,
+                note: Some("actions and databases".into()),
+                glyph: "folder",
+                run: Rc::new(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_onboarding(crate::onboarding::Mode::Project(project.clone()), cx)
+                    });
+                }),
+            });
+        }
         // Settings' import rows, opened and in view.
         if cfg!(target_os = "macos") {
             let weak = weak.clone();

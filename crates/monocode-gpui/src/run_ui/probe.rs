@@ -1,14 +1,10 @@
 //! What the self-test (`shell/code_selftest.rs`) reads of run in the
-//! running app, and the one thing it does through the page's model; only
+//! running app, and the one thing it saves as the action dialog does; only
 //! in a build with the `selftest` feature.
-use super::{
-    chip, header,
-    settings_page::{Field, RunsPage},
-    start,
-};
-use crate::{code_editor::DocumentInfo, popover::MenuItem};
-use gpui::{App, AppContext, Window};
-use monocode_core::code::run::{RunId, RunInfo};
+use super::{chip, header, start};
+use crate::{code_editor::DocumentInfo, code_shell::settings, popover::MenuItem};
+use gpui::{App, Window};
+use monocode_core::code::run::{RunConfig, RunId, RunInfo};
 use std::path::Path;
 
 /// Whether a run has an open dock tab.
@@ -54,8 +50,7 @@ pub(crate) fn header_tooltips(path: &Path, root: &Path, cx: &App) -> Vec<(String
         .collect()
 }
 
-/// Adds a configuration through the settings page's own model, as filling
-/// in its form and pressing Save does, and returns its id.
+/// Adds an action as the action dialog saves one, and returns its id.
 pub(crate) fn add_configuration(
     project: &str,
     name: &str,
@@ -63,12 +58,14 @@ pub(crate) fn add_configuration(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<String> {
-    let page = cx.new(|cx| RunsPage::new(project.to_owned(), None, cx));
-    page.update(cx, |page, cx| {
-        page.add(window, cx);
-        page.set_field(Field::Name, name, cx);
-        page.set_field(Field::Command, command, cx);
-        page.save(window, cx);
-        page.selected().map(|config| config.id.clone())
-    })
+    let mut runs = settings::runs(project, cx);
+    let id = runs.add(RunConfig {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        icon: "test-tube".into(),
+        shell: true,
+        ..RunConfig::default()
+    });
+    settings::save_runs(project, runs, window, cx);
+    Some(id)
 }

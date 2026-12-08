@@ -1,8 +1,11 @@
 //! Run groups through a real shell: members started in order with a delay and
 //! a port wait, the three answers to a failed start, a member that ends later,
-//! members that run already, Stop all, the footer's rows and the settings
-//! page. The processes are short `sh -c` scripts.
-use super::{footer::shape, *};
+//! members that run already, Stop all and the footer's rows. The processes are
+//! short `sh -c` scripts.
+use super::{
+    footer::{shape, value_of},
+    *,
+};
 use monocode_core::code::run::{
     GroupMember, OnFailedStart, OnMemberExit, RunEvent, RunGroup, StartOrder, Wait,
 };
@@ -146,13 +149,20 @@ fn a_sequential_group_starts_in_order_waiting_a_delay_and_then_a_port(cx: &mut T
         fx.notice(),
         "\u{201c}Dev environment\u{201d} is still starting."
     );
-    // The footer says what the group waits for, as one row.
+    // The footer says what the group waits for, as one row with its
+    // running members under it.
+    let menu = fx.menu();
     assert_eq!(
-        shape(&fx.menu())[..2],
+        shape(&menu)[..3],
         [
             "[Running]",
-            "Dev environment \u{00b7} waiting for Tunnel > Stop all, Stop Tunnel"
+            "Dev environment > Show output, Restart, Stop",
+            "Tunnel > Show output, Stop",
         ]
+    );
+    assert_eq!(
+        value_of(&menu, "Dev environment").as_deref(),
+        Some("waiting for Tunnel")
     );
     fx.settle();
     assert_eq!(fx.labels().len(), 1, "the delay has not passed");
@@ -181,24 +191,27 @@ fn a_sequential_group_starts_in_order_waiting_a_delay_and_then_a_port(cx: &mut T
     assert_eq!(fx.tabs(), 3);
     assert_eq!(fx.running_labels().len(), 3);
 
-    // The menu lists the group as one row, and the members only inside it.
+    // The menu lists the group as one row, and its members under it.
     let menu = shape(&fx.menu());
     assert_eq!(
-        menu[..2],
+        menu[..5],
         [
             "[Running]",
-            "Dev environment \u{00b7} 3 of 3 running > Stop all, Stop Tunnel, Stop Backend, Stop Frontend"
+            "Dev environment > Show output, Restart, Stop",
+            "Tunnel > Show output, Stop",
+            "Backend > Show output, Stop",
+            "Frontend > Show output, Stop",
         ]
     );
     assert_eq!(
-        menu[2..],
+        menu[5..11],
         [
             "[Groups]",
-            "Dev environment",
-            "[Run configurations]",
-            "Tunnel",
-            "Backend",
-            "Frontend"
+            "Dev environment > Edit group, Start group",
+            "[Actions]",
+            "Tunnel > Edit action, Run",
+            "Backend > Edit action, Run",
+            "Frontend > Edit action, Run",
         ]
     );
     let project = fx.project.clone();
@@ -209,13 +222,10 @@ fn a_sequential_group_starts_in_order_waiting_a_delay_and_then_a_port(cx: &mut T
     );
 
     // Stop all ends the members last first.
-    fx.click("footer-action-menu");
-    fx.click(Box::leak(
-        format!("menu-action-group-running:{group}").into_boxed_str(),
-    ));
-    fx.click(Box::leak(
-        format!("menu-action-group-stop:{group}").into_boxed_str(),
-    ));
+    fx.press(
+        &format!("group-show:{group}"),
+        &format!("group-stop:{group}"),
+    );
     fx.wait_for("every member to stop", |fx| fx.running_labels().is_empty());
     let asked: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
@@ -234,11 +244,7 @@ fn a_sequential_group_starts_in_order_waiting_a_delay_and_then_a_port(cx: &mut T
     for label in fx.labels() {
         assert_eq!(fx.state_of(&label), RunState::Stopped, "{label}");
     }
-    assert!(
-        !shape(&fx.menu())
-            .iter()
-            .any(|row| row.starts_with("Dev environment \u{00b7}"))
-    );
+    assert!(!shape(&fx.menu()).contains(&"[Running]".to_owned()));
     drop(listener);
     fx.end_all();
 }
@@ -385,15 +391,12 @@ fn a_member_stopped_by_hand_never_stops_the_group(cx: &mut TestAppContext) {
     fx.press_group(&group);
     fx.started(3);
     fx.wait_for("the members to run", |fx| fx.running_labels().len() == 3);
-    // The member's own Stop row, inside the group's, as the user picks it.
+    // The member's own Stop button, on its row under the group's.
     let backend = fx.runs()[1].id;
-    fx.click("footer-action-menu");
-    fx.click(Box::leak(
-        format!("menu-action-group-running:{group}").into_boxed_str(),
-    ));
-    fx.click(Box::leak(
-        format!("menu-action-stop:{}", backend.0).into_boxed_str(),
-    ));
+    fx.press(
+        &format!("run:show:{}", backend.0),
+        &format!("run:stop:{}", backend.0),
+    );
     fx.wait_for("the member to stop", |fx| {
         fx.state_of("Dev environment: Backend") == RunState::Stopped
     });
@@ -542,152 +545,4 @@ fn quick_open_has_a_run_and_a_stop_command_for_a_group(cx: &mut TestAppContext) 
     fx.wait_for("every member to stop", |fx| fx.running_labels().is_empty());
     let _ = group;
     fx.end_all();
-}
-
-#[gpui::test]
-fn the_page_edits_groups_and_saves_them_with_the_runs(cx: &mut TestAppContext) {
-    let mut fx = Fixture::new(&[], cx);
-    let project = fx.project.clone();
-    let ids = fx.configure(&[("Tunnel", "ssh -N db"), ("Backend", "npm start")]);
-    let page = {
-        let project = project.clone();
-        fx.feature(move |_, cx| cx.new(|cx| RunsPage::new(project, None, cx)))
-    };
-    type Edit = Box<dyn FnOnce(&mut RunsPage, &mut Window, &mut gpui::Context<RunsPage>)>;
-    let edit = |fx: &mut Fixture, f: Edit| {
-        let page = page.clone();
-        fx.feature(move |window, cx| page.update(cx, |page, cx| f(page, window, cx)));
-        fx.visual.run_until_parked();
-    };
-    let saved = |fx: &mut Fixture| {
-        let project = fx.project.clone();
-        fx.window
-            .update(&mut fx.visual, |shell, _, _| {
-                shell.workspace.project_runs[&project].clone()
-            })
-            .unwrap()
-    };
-    assert!(saved(&mut fx).groups.is_empty());
-
-    // A new group is saved at once, with the defaults.
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| page.add_group(window, cx)),
-    );
-    let runs = saved(&mut fx);
-    assert_eq!(runs.groups.len(), 1);
-    let group = &runs.groups[0];
-    assert_eq!(group.name, "New group");
-    assert_eq!(
-        (group.order, group.on_failed_start, group.on_member_exit),
-        (
-            StartOrder::Sequential,
-            OnFailedStart::DoNotStartRest,
-            OnMemberExit::LeaveOthers
-        )
-    );
-
-    let (tunnel, backend) = (ids[0].clone(), ids[1].clone());
-    edit(
-        &mut fx,
-        Box::new(move |page, window, cx| {
-            page.add_member(&tunnel, window, cx);
-            page.add_member(&backend, window, cx);
-            page.set_wait_kind(0, WaitKind::Port, window, cx);
-            page.set_member_field(0, MemberField::Value, "5432", cx);
-            page.set_member_field(0, MemberField::Timeout, "20", cx);
-            page.set_wait_kind(1, WaitKind::Seconds, window, cx);
-            page.set_member_field(1, MemberField::Value, "7", cx);
-            page.set_group_name("Dev stack", cx);
-            page.set_order(StartOrder::Parallel, window, cx);
-            page.set_on_failed_start(OnFailedStart::Continue, window, cx);
-            page.set_on_member_exit(OnMemberExit::StopGroup, window, cx);
-            page.shift_member(1, false, window, cx);
-        }),
-    );
-    let runs = saved(&mut fx);
-    let group = &runs.groups[0];
-    assert_eq!(group.name, "Dev stack");
-    assert_eq!(
-        (group.order, group.on_failed_start, group.on_member_exit),
-        (
-            StartOrder::Parallel,
-            OnFailedStart::Continue,
-            OnMemberExit::StopGroup
-        )
-    );
-    let members: Vec<(&str, Wait, u32)> = (group.members.iter())
-        .map(|member| (member.label.as_str(), member.wait, member.timeout))
-        .collect();
-    assert_eq!(
-        members,
-        [
-            ("Backend", Wait::Seconds(7), 60),
-            ("Tunnel", Wait::Port(5432), 20)
-        ]
-    );
-
-    // A number that is not one yet changes nothing; the list actions copy,
-    // move and remove, and deleting a configuration takes it out of the group.
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| {
-            page.set_member_field(1, MemberField::Value, "70000", cx);
-            assert_eq!(
-                page.selected_group().unwrap().members[1].wait,
-                Wait::Port(5432)
-            );
-            page.set_member_field(1, MemberField::Value, "5433", cx);
-            page.save(window, cx);
-            page.duplicate_group(window, cx);
-            assert_eq!(page.selected_group().unwrap().name, "Dev stack copy");
-            page.shift_group(false, window, cx);
-        }),
-    );
-    let runs = saved(&mut fx);
-    assert_eq!(
-        runs.groups
-            .iter()
-            .map(|g| g.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Dev stack copy", "Dev stack"]
-    );
-    assert_eq!(runs.groups[1].members[1].wait, Wait::Port(5433));
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| {
-            let tunnel = page.runs().configs[0].id.clone();
-            page.select(Some(tunnel), cx);
-            page.remove(window, cx);
-        }),
-    );
-    let runs = saved(&mut fx);
-    assert_eq!(runs.configs.len(), 1);
-    for group in &runs.groups {
-        assert_eq!(group.members.len(), 1);
-        assert_eq!(group.members[0].label, "Backend");
-    }
-    edit(
-        &mut fx,
-        Box::new(|page, window, cx| page.remove_group(window, cx)),
-    );
-    assert_eq!(saved(&mut fx).groups.len(), 1);
-
-    // What is saved is what a restart restores.
-    let json = (fx.window)
-        .update(&mut fx.visual, |shell, _, _| shell.workspace.saved_json())
-        .unwrap();
-    let restored = Workspace::restore(Some(&json), &[], &project);
-    assert_eq!(restored.project_runs[&project], saved(&mut fx));
-    assert!(json.contains("\"onMemberExit\":\"stopGroup\""), "{json}");
-}
-
-#[gpui::test]
-fn the_settings_page_shows_the_groups_section(cx: &mut TestAppContext) {
-    let mut fx = Fixture::new(&[], cx);
-    fx.dev_group(|_| {});
-    let project = fx.project.clone();
-    assert!(fx.feature(move |window, cx| settings::open(&project, PAGE, window, cx)));
-    fx.visual.run_until_parked();
-    assert!(fx.visual.debug_bounds("run-groups").is_some());
 }

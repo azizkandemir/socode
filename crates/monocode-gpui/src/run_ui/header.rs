@@ -20,9 +20,6 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 actions!(run_ui, [RunFile, DebugFile, RerunLast]);
 
-/// The id of the project settings page.
-pub(crate) const PAGE: &str = "run-configurations";
-
 pub(crate) const RUN_KEY: &str = "alt-shift-r";
 pub(crate) const DEBUG_KEY: &str = "alt-shift-d";
 pub(crate) const RERUN_KEY: &str = "ctrl-alt-r";
@@ -114,8 +111,8 @@ fn go(config: RunConfig, context: run::RunContext, checkout: Checkout, debug: bo
     }
 }
 
-/// The rows of a file's run menu: the project's configurations offered
-/// there, the built-in tasks for the file, and the way to the settings.
+/// The rows of a file's run menu: the project's actions offered there, the
+/// built-in tasks for the file, and the way to a new action.
 /// It is built while the file's editor is busy opening it, so it goes by
 /// the document and the caret the header last drew with.
 pub(crate) fn menu(doc: &DocumentInfo, caret: Option<usize>, cx: &App) -> Vec<MenuItem> {
@@ -138,15 +135,15 @@ pub(crate) fn menu(doc: &DocumentInfo, caret: Option<usize>, cx: &App) -> Vec<Me
                 );
             }
         };
-        list("Configurations", &choices.user);
+        list("Actions", &choices.user);
         list("This file", &choices.builtin);
         if !choices.is_empty() {
             items.push(MenuItem::Separator);
         }
     }
     items.push(
-        MenuAction::new("edit", "Edit configurations\u{2026}")
-            .icon("settings")
+        MenuAction::new("new-action", "New action\u{2026}")
+            .icon("add-01")
             .into(),
     );
     items
@@ -163,8 +160,13 @@ fn pick(
     let Some(checkout) = targets::checkout_of(&doc.path, &doc.root, cx) else {
         return;
     };
-    if id == "edit" {
-        settings::open(&checkout.project, PAGE, window, cx);
+    if id == "new-action" {
+        super::dialog::open(
+            &checkout.project,
+            super::dialog::Opening::NewAction,
+            window,
+            cx,
+        );
         return;
     }
     let Some(id) = id.strip_prefix("run:") else {

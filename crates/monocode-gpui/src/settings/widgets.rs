@@ -143,6 +143,108 @@ pub(super) fn icon_action(
         )
 }
 
+/// The Toggle switch of the Settings pages, for any view: 36×20 with a 16px
+/// knob. `change` gets the state a click asks for. `selector` is its
+/// debug selector.
+pub(crate) fn switch_control(
+    id: impl Into<ElementId>,
+    selector: String,
+    label: impl Into<SharedString>,
+    on: bool,
+    disabled: bool,
+    change: impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .role(Role::Switch)
+        .aria_label(label.into())
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .relative()
+        .h(px(20.))
+        .w(px(36.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(if on { accent_color() } else { content(0.2) })
+        .when(disabled, |d| d.opacity(0.4))
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(if on { 18. } else { 2. }))
+                .size(px(16.))
+                .rounded_full()
+                .bg(rgb(0xffffff)),
+        )
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .on_click(move |_, window, cx| change(!on, window, cx))
+        })
+        .into_any_element()
+}
+
+/// The Segmented control of the Settings pages, for any view: equal-width
+/// options in a hairline frame. Element ids start with `id`, debug selectors
+/// with `selector` (`{selector}-{option}`).
+pub(crate) fn segmented_control(
+    id: &str,
+    selector: &str,
+    label: &'static str,
+    value: &str,
+    options: &[(&'static str, &str)],
+    change: impl Fn(&'static str, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let change = std::rc::Rc::new(change);
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .role(Role::RadioGroup)
+        .aria_label(label)
+        .grid()
+        .grid_cols(options.len() as u16)
+        .flex_shrink_0()
+        .gap(px(2.))
+        .rounded_md()
+        .border_1()
+        .border_color(content(0.1))
+        .p(px(2.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .children(options.iter().map(|&(option, text)| {
+            let selected = value == option;
+            let change = change.clone();
+            let selector = format!("{selector}-{option}");
+            div()
+                .id(SharedString::from(format!("{id}-{option}")))
+                .debug_selector(move || selector.clone())
+                .role(Role::RadioButton)
+                .aria_label(text.to_owned())
+                .aria_selected(selected)
+                .min_w_0()
+                .flex()
+                .justify_center()
+                .whitespace_nowrap()
+                .rounded(px(5.))
+                .px(px(10.))
+                .py_1()
+                .cursor_pointer()
+                .map(|d| {
+                    if selected {
+                        d.bg(content(0.1)).text_color(content(1.))
+                    } else {
+                        d.text_color(content(0.5))
+                            .hover(|s| s.text_color(content(1.)))
+                    }
+                })
+                .child(text.to_owned())
+                .on_click(move |_, window, cx| change(option, window, cx))
+        }))
+        .into_any_element()
+}
+
 pub(crate) fn primary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -372,37 +474,17 @@ impl SettingsView {
         cx: &mut Context<Self>,
         change: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        div()
-            .id(SharedString::from(format!("toggle-{id}")))
-            .debug_selector(move || format!("settings-toggle-{id}"))
-            .role(Role::Switch)
-            .aria_label(label.into())
-            .aria_toggled(if on {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .relative()
-            .h(px(20.))
-            .w(px(36.))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(if on { accent_color() } else { content(0.2) })
-            .when(disabled, |d| d.opacity(0.4))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .left(px(if on { 18. } else { 2. }))
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(rgb(0xffffff)),
-            )
-            .when(!disabled, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| change(this, !on, cx)))
-            })
-            .into_any_element()
+        let this = cx.entity().downgrade();
+        switch_control(
+            SharedString::from(format!("toggle-{id}")),
+            format!("settings-toggle-{id}"),
+            label,
+            on,
+            disabled,
+            move |on, _, cx| {
+                let _ = this.update(cx, |this, cx| change(this, on, cx));
+            },
+        )
     }
 
     /// Segmented: equal-width options in a hairline frame.
@@ -413,51 +495,19 @@ impl SettingsView {
         value: &str,
         options: &[(&'static str, &str)],
         cx: &mut Context<Self>,
-        change: impl Fn(&mut Self, &'static str, &mut Context<Self>) + Clone + 'static,
+        change: impl Fn(&mut Self, &'static str, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        div()
-            .id(SharedString::from(format!("segmented-{id}")))
-            .role(Role::RadioGroup)
-            .aria_label(label)
-            .grid()
-            .grid_cols(options.len() as u16)
-            .flex_shrink_0()
-            .gap(px(2.))
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.1))
-            .p(px(2.))
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .children(options.iter().map(|&(option, text)| {
-                let selected = value == option;
-                let change = change.clone();
-                div()
-                    .id(SharedString::from(format!("segmented-{id}-{option}")))
-                    .debug_selector(move || format!("settings-{id}-{option}"))
-                    .role(Role::RadioButton)
-                    .aria_label(text.to_owned())
-                    .aria_selected(selected)
-                    .min_w_0()
-                    .flex()
-                    .justify_center()
-                    .whitespace_nowrap()
-                    .rounded(px(5.))
-                    .px(px(10.))
-                    .py_1()
-                    .cursor_pointer()
-                    .map(|d| {
-                        if selected {
-                            d.bg(content(0.1)).text_color(content(1.))
-                        } else {
-                            d.text_color(content(0.5))
-                                .hover(|s| s.text_color(content(1.)))
-                        }
-                    })
-                    .child(text.to_owned())
-                    .on_click(cx.listener(move |this, _, _, cx| change(this, option, cx)))
-            }))
-            .into_any_element()
+        let this = cx.entity().downgrade();
+        segmented_control(
+            &format!("segmented-{id}"),
+            &format!("settings-{id}"),
+            label,
+            value,
+            options,
+            move |option, _, cx| {
+                let _ = this.update(cx, |this, cx| change(this, option, cx));
+            },
+        )
     }
 
     /// Slider: a 4px track and 12px thumb, then its value, in a 224px row.

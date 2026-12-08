@@ -186,7 +186,46 @@ impl Shell {
                 last: last(rows.len()),
             });
         }
+        // An open project with nothing to list still opens to a way in.
+        if rows.is_empty() && worktrees && !self.workspace.is_chats(path) {
+            rows.push(ProjectRailRow::NewSession {
+                project,
+                last: true,
+            });
+        }
         rows
+    }
+
+    /// "New session" under a project that lists nothing else: a click
+    /// starts a chat there.
+    fn project_rail_new_session_row(
+        &mut self,
+        project: String,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ix = self.rail_index(&project);
+        let target = project.clone();
+        let button = self
+            .project_rail_child_button(
+                &project,
+                ("rail-new-session", ix),
+                "New session".into(),
+                false,
+            )
+            .debug_selector(move || format!("rail-new-session-{ix}"))
+            .text_color(content(0.5))
+            .child(icon("add-01", 14.).text_color(content(0.5)))
+            .child("New session")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.workspace.project != target {
+                    this.select_project(target.clone(), window, cx);
+                }
+                this.new_chat(cx);
+            }));
+        self.project_rail_child_frame(("rail-new-session-row", ix).into(), &project, last, cx)
+            .child(button)
+            .into_any_element()
     }
 
     /// In Classic with the tree rail, Inbox, Notes and Database open as tabs
@@ -410,6 +449,7 @@ impl Shell {
             | ProjectRailRow::WorktreeSession { project, .. }
             | ProjectRailRow::Folder { project, .. }
             | ProjectRailRow::PendingWorktree { project, .. }
+            | ProjectRailRow::NewSession { project, .. }
             | ProjectRailRow::Subagent { project, .. } => project.clone(),
             _ => String::new(),
         };
@@ -441,6 +481,9 @@ impl Shell {
             } => self.project_rail_subagent_row(project, session, id, nested, last, cx),
             ProjectRailRow::PendingWorktree { project, id, last } => {
                 self.project_rail_pending_worktree_row(project, id, last, cx)
+            }
+            ProjectRailRow::NewSession { project, last } => {
+                self.project_rail_new_session_row(project, last, cx)
             }
             ProjectRailRow::Terminal {
                 project,

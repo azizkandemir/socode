@@ -4,7 +4,6 @@
 //! does (process id, output, exit) so agents and the footer see the same
 //! runs. A stop asked for through the registry stops the tab. Starting what
 //! is already in a tab restarts it there instead of opening another.
-use super::footer;
 use crate::{
     code_shell::{
         self,
@@ -42,6 +41,8 @@ pub(crate) struct Request {
     pub by: StartedBy,
     /// Hand the process to the debugger instead of a run tab.
     pub debug: bool,
+    /// Show the run's tab; a run without it starts in the background.
+    pub reveal: bool,
 }
 
 /// What makes a start one of a group's members: its tab says which group it
@@ -121,6 +122,30 @@ pub(crate) fn start(
             checkout,
             by: StartedBy::User,
             debug: false,
+            reveal: true,
+        },
+        cx,
+    )
+}
+
+/// Runs one of the project's actions from the footer: as `start`, with its
+/// tab shown only when the user wants actions to show their terminal.
+pub(crate) fn start_action(
+    config: RunConfig,
+    context: RunContext,
+    checkout: Checkout,
+    cx: &mut App,
+) -> Outcome {
+    let reveal = cx
+        .try_global::<crate::settings::Preferences>()
+        .is_none_or(|prefs| prefs.action_opens_terminal);
+    begin(
+        Request {
+            target: Target::Config { config, context },
+            checkout,
+            by: StartedBy::User,
+            debug: false,
+            reveal,
         },
         cx,
     )
@@ -139,6 +164,7 @@ pub(crate) fn debug(
             checkout,
             by: StartedBy::User,
             debug: true,
+            reveal: true,
         },
         cx,
     )
@@ -161,6 +187,7 @@ pub(crate) fn start_for_agent(
             checkout,
             by: StartedBy::Agent(session),
             debug: false,
+            reveal: true,
         },
         cx,
     )
@@ -184,6 +211,7 @@ pub(crate) fn start_for_plugin(
             checkout,
             by: StartedBy::User,
             debug: false,
+            reveal: true,
         },
         Some(GroupTab {
             group: plugin,
@@ -205,6 +233,7 @@ pub(crate) fn rerun_last(cx: &mut App) -> bool {
             checkout: last.checkout,
             by: StartedBy::User,
             debug: false,
+            reveal: true,
         },
         cx,
     );
@@ -214,12 +243,6 @@ pub(crate) fn rerun_last(cx: &mut App) -> bool {
 /// Whether there is a last run to repeat.
 pub(crate) fn has_last(cx: &App) -> bool {
     (cx.try_global::<State>()).is_some_and(|state| state.last.is_some())
-}
-
-/// The project of the last run, whose process Rerun last would start.
-pub(crate) fn last_project(cx: &App) -> Option<String> {
-    let last = cx.try_global::<State>()?.last.as_ref()?;
-    Some(last.checkout.project.clone())
 }
 
 /// Asks for a run to end, whoever started it and wherever it runs.
@@ -239,6 +262,14 @@ pub(super) fn running_config(config: &str, folder: &str, cx: &App) -> Option<Run
                 && running(live.id)
         })
         .map(|live| live.id)
+}
+
+/// The configuration a run in a tab was started from, by id.
+pub(super) fn config_of(id: RunId, cx: &App) -> Option<String> {
+    let state = cx.try_global::<State>()?;
+    (state.live.iter())
+        .find(|live| live.id == id)
+        .and_then(|live| live.config.clone())
 }
 
 /// Shows a run's tab, if it has one, without taking the keyboard.
@@ -324,6 +355,7 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
             checkout,
             by,
             debug,
+            reveal,
         } = request;
         let (resolved, config) = match target {
             Target::Spawn(spawn) => (Ok(spawn), None),
@@ -352,7 +384,7 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
                         spawn,
                         config,
                         checkout,
-                        (by, debug),
+                        (by, debug, reveal),
                         tab.as_ref(),
                         window,
                         cx,
@@ -385,7 +417,7 @@ fn started(
     mut spawn: Spawn,
     config: Option<RunConfig>,
     checkout: Checkout,
-    (by, debug): (StartedBy, bool),
+    (by, debug, reveal): (StartedBy, bool, bool),
     tab: Option<&GroupTab>,
     window: &mut Window,
     cx: &mut App,
@@ -393,7 +425,7 @@ fn started(
     if let Some(tab) = tab {
         spawn.label = format!("{}: {}", tab.group, spawn.label);
     }
-    let reveal = tab.is_none_or(|tab| tab.reveal);
+    let reveal = reveal && tab.is_none_or(|tab| tab.reveal);
     let id = if debug {
         if !launch::debug(spawn.clone(), checkout.clone(), window, cx) {
             return Err("No debugger is installed.".into());
@@ -414,8 +446,6 @@ fn started(
     if by != StartedBy::User || tab.is_some() {
         return Ok(id);
     }
-    // The footer's button repeats the latest start, of either kind.
-    footer::remember(&checkout.project, window, cx);
     if !debug {
         cx.global_mut::<State>().last = Some(Last {
             spawn,
@@ -485,10 +515,12 @@ fn launch(
         live.process = None;
         run.update(cx, |run, cx| run.rerun(cx));
         // Showing a tab gives it the keyboard; a run leaves it where it was.
-        let focused = window.focused(cx);
-        DockTabHandle::of_run(&run, cx).reveal(window, cx);
-        if let Some(focused) = focused {
-            window.focus(&focused, cx);
+        if reveal {
+            let focused = window.focused(cx);
+            DockTabHandle::of_run(&run, cx).reveal(window, cx);
+            if let Some(focused) = focused {
+                window.focus(&focused, cx);
+            }
         }
         return Ok(id);
     }

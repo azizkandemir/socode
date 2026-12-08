@@ -161,75 +161,14 @@ impl SettingsView {
             request.profile.browser.keychain_item().0
         ));
         self.browser_import.task = Some(cx.spawn(async move |this, cx| {
-            let reader = importer.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { reader.read(&request) })
-                .await;
             let set = |status: ImportStatus, cx: &mut gpui::AsyncApp| {
                 let _ = this.update(cx, |this, cx| {
                     this.browser_import.status = status;
                     cx.notify();
                 });
             };
-            let data = match read {
-                Ok(data) => data,
-                Err(e) => return set(ImportStatus::Failed(e.to_string()), cx),
-            };
-            let mut summary = ImportSummary::of_read(&data);
-            let mut notes = Vec::new();
-            if let Some(read) = data.cookies {
-                let count = read.cookies.len();
-                set(ImportStatus::Running(format!("Writing {count} cookies…")), cx);
-                let write = cx.update(|cx| importer.write_cookies(&root, &target, read.cookies, cx));
-                match write.await {
-                    Ok(CookieWrite { written, failed }) => {
-                        summary.cookies_imported = written;
-                        summary.cookies_failed += failed;
-                    }
-                    Err(why) => {
-                        summary.cookies_failed += count;
-                        notes.push(format!("Cookies could not be written: {why}"));
-                    }
-                }
-                if summary.cookies_google > 0 {
-                    notes.push(
-                        "Google and YouTube cookies were left out: sign in to Google in SOCode directly."
-                            .into(),
-                    );
-                }
-                if summary.cookies_app_bound > 0 {
-                    notes.push("App-bound cookies (v20) can only be read by the browser that made them.".into());
-                }
-            }
-            if let Some(read) = data.logins
-                && !(read.logins.is_empty() && read.never_save.is_empty())
-            {
-                set(
-                    ImportStatus::Running(format!(
-                        "Saving {} passwords… macOS may ask to allow SOCode to use its Keychain item.",
-                        read.logins.len()
-                    )),
-                    cx,
-                );
-                let saved = cx.update(|cx| {
-                    importer.save_logins(&target, read.logins, read.never_save, cx)
-                });
-                match saved.await {
-                    Ok(merge) => {
-                        summary.logins_added = merge.added;
-                        summary.logins_updated = merge.updated;
-                    }
-                    Err(why) => notes.push(format!("Passwords were read but not saved: {why}")),
-                }
-            }
-            set(
-                ImportStatus::Done {
-                    lines: summary.lines(),
-                    notes,
-                },
-                cx,
-            );
+            let status = import_browser_profile(importer, root, target, request, cx, set).await;
+            set(status, cx);
         }));
         cx.notify();
     }
@@ -457,5 +396,81 @@ impl SettingsView {
                 .into_any_element(),
         );
         rows
+    }
+}
+
+/// Reads `request`'s profile and keeps its cookies (in `target`, under
+/// `root`) and passwords, telling `progress` what it is doing. Returns how
+/// it ended: `Done` with what it brought over, or `Failed`.
+pub(crate) async fn import_browser_profile(
+    importer: std::sync::Arc<dyn crate::browser::import::Importer>,
+    root: std::path::PathBuf,
+    target: crate::browser::Profile,
+    request: ImportRequest,
+    cx: &mut gpui::AsyncApp,
+    progress: impl Fn(ImportStatus, &mut gpui::AsyncApp),
+) -> ImportStatus {
+    let reader = importer.clone();
+    let read = cx
+        .background_executor()
+        .spawn(async move { reader.read(&request) })
+        .await;
+    let data = match read {
+        Ok(data) => data,
+        Err(e) => return ImportStatus::Failed(e.to_string()),
+    };
+    let mut summary = ImportSummary::of_read(&data);
+    let mut notes = Vec::new();
+    if let Some(read) = data.cookies {
+        let count = read.cookies.len();
+        progress(
+            ImportStatus::Running(format!("Writing {count} cookies…")),
+            cx,
+        );
+        let write = cx.update(|cx| importer.write_cookies(&root, &target, read.cookies, cx));
+        match write.await {
+            Ok(CookieWrite { written, failed }) => {
+                summary.cookies_imported = written;
+                summary.cookies_failed += failed;
+            }
+            Err(why) => {
+                summary.cookies_failed += count;
+                notes.push(format!("Cookies could not be written: {why}"));
+            }
+        }
+        if summary.cookies_google > 0 {
+            notes.push(
+                "Google and YouTube cookies were left out: sign in to Google in SOCode directly."
+                    .into(),
+            );
+        }
+        if summary.cookies_app_bound > 0 {
+            notes.push(
+                "App-bound cookies (v20) can only be read by the browser that made them.".into(),
+            );
+        }
+    }
+    if let Some(read) = data.logins
+        && !(read.logins.is_empty() && read.never_save.is_empty())
+    {
+        progress(
+            ImportStatus::Running(format!(
+                "Saving {} passwords… macOS may ask to allow SOCode to use its Keychain item.",
+                read.logins.len()
+            )),
+            cx,
+        );
+        let saved = cx.update(|cx| importer.save_logins(&target, read.logins, read.never_save, cx));
+        match saved.await {
+            Ok(merge) => {
+                summary.logins_added = merge.added;
+                summary.logins_updated = merge.updated;
+            }
+            Err(why) => notes.push(format!("Passwords were read but not saved: {why}")),
+        }
+    }
+    ImportStatus::Done {
+        lines: summary.lines(),
+        notes,
     }
 }

@@ -22,7 +22,7 @@ mod worktrees;
 
 pub(super) use appearance::parse_hex;
 pub(crate) use appearance::{ACCENTS, swatch};
-pub(crate) use browser_import::ImportPanel;
+pub(crate) use browser_import::{ImportPanel, ImportStatus, import_browser_profile};
 pub(super) use extensions::ExtensionsState;
 pub(super) use integrations::IntegrationsState;
 pub(crate) use keybindings::{command_shortcut, shortcut_label};

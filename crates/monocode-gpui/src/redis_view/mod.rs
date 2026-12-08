@@ -584,6 +584,9 @@ impl RedisView {
         let source = existing.unwrap_or_else(|| {
             let mut s = DataSource::new_of(DbKind::Redis, "");
             s.projects = self.scope.iter().cloned().collect();
+            // As in the Database view: a new source keeps its password
+            // unless the user unticks "Save password".
+            s.save_password = true;
             s
         });
         let projects = self.projects.clone();

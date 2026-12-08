@@ -257,8 +257,6 @@ impl Shell {
         // Dropping a terminal hangs up its shell and every job in it. The
         // dock keeps its folders, so waking opens fresh shells there.
         tally.terminals += self.terminals.remove(path).map_or(0, |live| live.len());
-        self.action_terminals
-            .retain(|(project, _), _| project != path);
         let panes: Vec<i64> = self
             .workspace
             .terminal_panes

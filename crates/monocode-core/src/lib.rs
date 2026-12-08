@@ -30,6 +30,7 @@ pub mod notes;
 pub mod orphans;
 pub mod process;
 pub mod project_appearance;
+pub mod project_scan;
 pub mod provider;
 pub mod resources;
 pub mod response;
