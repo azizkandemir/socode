@@ -16,6 +16,8 @@ import sys
 
 FILES = {
     ".gitignore": ".venv\n__pycache__/\n.pytest_cache/\n",
+    # Nothing to download: only there for the "Python environments" dialog.
+    "requirements.txt": "# The sample shop needs nothing installed.\n",
     "shop/__init__.py": '"""A sample shop."""\n',
     "shop/models.py": '''"""The order model of the sample shop."""
 from dataclasses import dataclass

@@ -239,7 +239,13 @@ impl Shell {
     ) -> Option<AnyElement> {
         let view = self.background_dialog.as_ref()?.view.clone();
         let viewport = window.viewport_size();
-        let width = 420f32.min(viewport.width.as_f32() - 24.);
+        // A feature's page lists rows with a path and buttons side by side,
+        // which the appearance dialogs' width squeezes.
+        let wanted = match view {
+            ProjectDialog::CodePage(_) => 600.,
+            _ => 420f32,
+        };
+        let width = wanted.min(viewport.width.as_f32() - 24.);
         let (measured, popup_region, view): (_, _, gpui::AnyView) = match view {
             ProjectDialog::Background(view) => (
                 view.read(cx).measured_height().unwrap_or(622.),

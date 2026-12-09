@@ -775,13 +775,20 @@ impl Page {
                                 .gap_2()
                                 .child(
                                     hint("What is ticked is installed into a new environment once it is made.")
-                                        .flex_1(),
+                                        .flex_1()
+                                        .min_w_0(),
                                 )
                                 .when_some(target, |d, target| {
                                     let label = format!("Install into {}", self.label(&target));
-                                    d.child(button("py-env-install", label).on_click(cx.listener(
-                                        move |this, _, _, cx| this.install(&target, cx),
-                                    )))
+                                    // The sentence gives way, never the button.
+                                    d.child(
+                                        button("py-env-install", label)
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.install(&target, cx)
+                                            })),
+                                    )
                                 }),
                         ),
                 ),
