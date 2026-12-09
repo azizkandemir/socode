@@ -493,6 +493,10 @@ impl Page {
                 "Installed with {} -g, for every project. A project's own node_modules is used first.",
                 shown(program)
             )),
+            (Base::Ready(program), Group::Rust) => line(format!(
+                "Added with {} to the Rust toolchain this checkout uses.",
+                shown(program)
+            )),
             (Base::NoEnvironment(python), _) => div()
                 .flex()
                 .items_center()
@@ -515,6 +519,9 @@ impl Page {
             ),
             (Base::Missing, Group::Go) => line(
                 "Go was not found on the PATH of the project's terminals. Install it from https://go.dev/dl first.".into(),
+            ),
+            (Base::Missing, Group::Rust) => line(
+                "rustup was not found on the PATH of the project's terminals. Install Rust from https://rustup.rs first.".into(),
             ),
             (Base::Missing, Group::Node) => line(
                 "npm was not found on the PATH of the project's terminals. Install Node.js from https://nodejs.org first.".into(),

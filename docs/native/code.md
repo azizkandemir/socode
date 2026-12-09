@@ -1123,9 +1123,15 @@ sent `workspace/didChangeWatchedFiles`; Rust stays as it was.
 
 ### Language tools
 
-`code::tools` knows the tools the features above use, in three groups: Python
-(basedpyright, ruff, debugpy, pytest), Go (gopls, Delve) and TypeScript, JavaScript and
-Vue (vtsls, the Vue language server, js-debug). `survey(&Toolchain, folder)` says for
+`code::tools` knows the tools the features above use, in four groups: Python
+(basedpyright, ruff, debugpy, pytest), Go (gopls, Delve), TypeScript, JavaScript and
+Vue (vtsls, the Vue language server, js-debug) and Rust (rust-analyzer). Rust's base is
+`rustup` and its install is `rustup component add rust-analyzer`, run in the checkout so
+a `rust-toolchain.toml` names the toolchain. A `rust-analyzer` on the path that is
+rustup's proxy counts only when `rustup which rust-analyzer` finds the component behind
+it. rust-analyzer is never asked for by the missing-tools card, since Rust's server
+runs only for a project that switched it on under Code insight; Rust has no debug
+adapter here. Not verified: `rustup component add` was never run from the page. `survey(&Toolchain, folder)` says for
 each where it was found, looking the way the feature that uses it looks (the registry's
 `resolve` for a server, one run of the interpreter for what it can import, `go_tool`,
 `dap::find_js_debug`), and each group's base: `Ready` (the virtual environment's

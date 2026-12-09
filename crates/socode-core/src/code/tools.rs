@@ -18,16 +18,18 @@ pub enum Group {
     Python,
     Go,
     Node,
+    Rust,
 }
 
 impl Group {
-    pub const ALL: [Group; 3] = [Group::Python, Group::Go, Group::Node];
+    pub const ALL: [Group; 4] = [Group::Python, Group::Go, Group::Node, Group::Rust];
 
     pub fn title(self) -> &'static str {
         match self {
             Group::Python => "Python",
             Group::Go => "Go",
             Group::Node => "TypeScript, JavaScript and Vue",
+            Group::Rust => "Rust",
         }
     }
 }
@@ -43,6 +45,8 @@ enum Installer {
     Npm(&'static [&'static str]),
     /// js-debug's release archive, unpacked in `~/.local/share`.
     JsDebug,
+    /// A component of the checkout's Rust toolchain, added with rustup.
+    Rustup(&'static str),
 }
 
 /// How a tool is looked for.
@@ -54,6 +58,9 @@ enum Finder {
     Module(&'static str),
     GoProgram(&'static str),
     JsDebug,
+    /// A language server that rustup may stand in for: its proxy is on the
+    /// path whether or not the component behind it is installed.
+    RustupServer(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +148,14 @@ pub const TOOLS: &[Tool] = &[
         finder: Finder::JsDebug,
         installer: Installer::JsDebug,
     },
+    Tool {
+        id: "rust-analyzer",
+        name: "rust-analyzer",
+        group: Group::Rust,
+        purpose: "completion, navigation and errors, once Rust is switched on under Code insight",
+        finder: Finder::RustupServer("rust-analyzer"),
+        installer: Installer::Rustup("rust-analyzer"),
+    },
 ];
 
 impl Group {
@@ -150,17 +165,19 @@ impl Group {
             Group::Python => ProjectLanguage::Python,
             Group::Go => ProjectLanguage::Go,
             Group::Node => ProjectLanguage::Node,
+            Group::Rust => ProjectLanguage::Rust,
         }
     }
 }
 
 /// The tools a project written in `languages` has a use for
 /// (`languages::detect`, as the project corrected it). A test runner is
-/// left out, since which one a project uses is its choice.
+/// left out, since which one a project uses is its choice, and so is
+/// rust-analyzer, which runs only for a project that switched Rust on.
 pub fn needed(languages: Languages) -> Vec<&'static Tool> {
     (TOOLS.iter())
         .filter(|tool| match (tool.group, tool.id) {
-            (_, "pytest") => false,
+            (_, "pytest" | "rust-analyzer") => false,
             (Group::Node, "vue") => languages.contains(ProjectLanguage::Vue),
             (group, _) => languages.contains(group.language()),
         })
@@ -243,6 +260,35 @@ pub(super) fn importable(python: &Path, toolchain: &Toolchain, modules: &[&str])
     }
 }
 
+/// `program` when it is the tool itself. When it is rustup standing in
+/// for it, the program rustup would run for a checkout in `folder`, and
+/// `None` when the toolchain there lacks the component.
+fn behind_rustup(
+    program: PathBuf,
+    name: &str,
+    toolchain: &Toolchain,
+    folder: &Path,
+) -> Option<PathBuf> {
+    let proxy = std::fs::canonicalize(&program)
+        .ok()
+        .and_then(|target| Some(target.file_stem()?.to_string_lossy() == "rustup"))
+        .unwrap_or(false);
+    if !proxy {
+        return Some(program);
+    }
+    let mut ask = Command::new(toolchain.tool(None, "rustup")?);
+    ask.args(["which", name]).current_dir(folder).envs(
+        toolchain
+            .environment
+            .iter()
+            .map(|(key, value)| (key, value)),
+    );
+    crate::process::configure_child(&mut ask);
+    let output = crate::process::output(&mut ask).ok()?;
+    let found = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    (output.status.success() && found.is_file()).then_some(found)
+}
+
 fn base(group: Group, toolchain: &Toolchain) -> Base {
     match group {
         Group::Python => match (toolchain.python(), &toolchain.venv) {
@@ -255,6 +301,9 @@ fn base(group: Group, toolchain: &Toolchain) -> Base {
             .map_or(Base::Missing, Base::Ready),
         Group::Node => toolchain
             .tool(None, "npm")
+            .map_or(Base::Missing, Base::Ready),
+        Group::Rust => toolchain
+            .tool(None, "rustup")
             .map_or(Base::Missing, Base::Ready),
     }
 }
@@ -285,6 +334,10 @@ pub fn survey(toolchain: &Toolchain, folder: &Path) -> Vec<GroupState> {
             .flatten(),
         Finder::GoProgram(name) => toolchain.go_tool(name),
         Finder::JsDebug => find_js_debug(toolchain),
+        Finder::RustupServer(id) => registry
+            .server(id)
+            .and_then(|spec| spec.resolve(toolchain, None, folder))
+            .and_then(|(program, _)| behind_rustup(program, id, toolchain, folder)),
     };
     (Group::ALL.iter())
         .map(|group| GroupState {
@@ -439,6 +492,25 @@ pub fn install(tools: &[&Tool], toolchain: &Toolchain) -> Result<Vec<RunConfig>,
         runs.push(run(&id, name, words(&command)));
     }
 
+    let components: Vec<&str> = (tools.iter())
+        .filter_map(|tool| match tool.installer {
+            Installer::Rustup(component) => Some(component),
+            _ => None,
+        })
+        .collect();
+    if !components.is_empty() {
+        let rustup = (toolchain.tool(None, "rustup")).ok_or(
+            "rustup was not found on the PATH of the project's terminals. Install Rust from https://rustup.rs first.",
+        )?;
+        let rustup = rustup.to_string_lossy().into_owned();
+        // Run in the checkout, so a `rust-toolchain.toml` there names the
+        // toolchain the component goes into.
+        let mut command = vec![rustup.as_str(), "component", "add"];
+        command.extend(components.iter());
+        let (id, name) = ids(|installer| matches!(installer, Installer::Rustup(_)));
+        runs.push(run(&id, name, words(&command)));
+    }
+
     if tools
         .iter()
         .any(|tool| tool.installer == Installer::JsDebug)
@@ -550,6 +622,7 @@ mod tests {
                 &Base::Ready(project.join(".venv/bin/python")),
                 &Base::Ready(root.join("bin/go")),
                 &Base::Missing,
+                &Base::Missing,
             ]
         );
         let missing: Vec<&str> = found[0].missing().iter().map(|tool| tool.id).collect();
@@ -564,7 +637,7 @@ mod tests {
     fn installs_are_one_run_per_installer_with_every_word_whole() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("with space");
-        for name in ["go", "npm", "curl", "tar", "uv"] {
+        for name in ["go", "npm", "curl", "tar", "uv", "rustup"] {
             touch(&root.join("bin").join(name));
         }
         touch(&root.join("p/.venv/bin/python"));
@@ -578,6 +651,7 @@ mod tests {
                 "Install basedpyright, ruff, debugpy, pytest",
                 "Install gopls, Delve (dlv)",
                 "Install vtsls, Vue language server",
+                "Install rust-analyzer",
                 "Install js-debug",
             ]
         );
@@ -618,7 +692,11 @@ mod tests {
             ]
         );
         // The script reaches the shell as written, its own variables whole.
-        let script = spawned(&runs[3], &root, &toolchain);
+        assert_eq!(
+            spawned(&runs[3], &root, &toolchain),
+            [&text("bin/rustup"), "component", "add", "rust-analyzer"]
+        );
+        let script = spawned(&runs[4], &root, &toolchain);
         assert_eq!(script[..2], ["sh", "-c"]);
         assert_eq!(script[2], JS_DEBUG_SCRIPT);
         assert!(script[2].contains("tar -xz -C \"$HOME/.local/share\""));
@@ -682,6 +760,55 @@ mod tests {
         touch(&root.join("node_modules/x/go.mod"));
         touch(&root.join("deep/er/more/Pipfile"));
         assert_eq!(ids(&root.join("deep")), Vec::<&str>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_standing_in_for_a_tool_is_not_the_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        // A rustup that knows of the component only once `has` is there.
+        let rustup = root.join("bin/rustup");
+        touch(&rustup);
+        let real = root.join("toolchain/bin/rust-analyzer");
+        std::fs::write(
+            &rustup,
+            format!(
+                "#!/bin/sh\ntest -f '{}' || exit 1\necho '{}'\n",
+                root.join("has").display(),
+                real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rustup, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&rustup, root.join("bin/rust-analyzer")).unwrap();
+        let tools = toolchain(&root, false, &[]);
+        let found = || {
+            let rust = (survey(&tools, &project).into_iter())
+                .find(|group| group.group == Group::Rust)
+                .unwrap();
+            assert_eq!(rust.base, Base::Ready(root.join("bin/rustup")));
+            rust.tools[0].found.clone()
+        };
+        assert_eq!(found(), None);
+        touch(&real);
+        touch(&root.join("has"));
+        assert_eq!(found(), Some(real.clone()));
+
+        // A rust-analyzer of its own on the path is taken as it is.
+        std::fs::remove_file(root.join("bin/rust-analyzer")).unwrap();
+        touch(&root.join("bin/rust-analyzer"));
+        assert_eq!(found(), Some(root.join("bin/rust-analyzer")));
+
+        // Rust alone asks for nothing: its server is off until switched on.
+        let rust: Languages = [ProjectLanguage::Rust].into_iter().collect();
+        assert!(needed(rust).is_empty());
+        let without = Toolchain::default();
+        let refused = install(&[tool("rust-analyzer").unwrap()], &without).unwrap_err();
+        assert!(refused.contains("rustup.rs"), "{refused}");
     }
 
     #[test]
