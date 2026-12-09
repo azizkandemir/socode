@@ -325,7 +325,14 @@ fn table_column_widths(rows: &[Vec<Vec<InlineRun>>]) -> Arc<[f32]> {
                 .map(|line| line.chars().count())
                 .max()
                 .unwrap_or(0);
-            widths[col] = widths[col].max((chars as f32 * 6. + 20.).clamp(160., 480.));
+            // Inline code is drawn as a chip: its padding, and a file's icon,
+            // take room the characters alone do not account for.
+            let chips: f32 = cell
+                .iter()
+                .filter(|run| run.style.code)
+                .map(|run| if is_file_chip(&run.text) { 30. } else { 12. })
+                .sum();
+            widths[col] = widths[col].max((chars as f32 * 6. + 20. + chips).clamp(160., 480.));
         }
     }
     widths.into()
@@ -581,7 +588,9 @@ fn rich_inline(
                             })
                             .child(crate::activity::file_icon(&text, 14.))
                     })
-                    .child(child)
+                    // Without this the text keeps its one-line width and a
+                    // long path runs out of the chip into the next table cell.
+                    .child(div().min_w_0().child(child))
                     .into_any_element(),
             );
             offset += run.text.len();
@@ -1130,6 +1139,29 @@ mod file_link_tests {
             Some("/project/docs/src/lib.rs")
         );
         assert_eq!(runs[2].style.link.as_deref(), Some("https://example.com"));
+    }
+}
+
+#[cfg(test)]
+mod table_width_tests {
+    use super::*;
+    use crate::markdown_model::InlineStyle;
+
+    #[test]
+    fn a_file_chip_column_has_room_for_its_icon_and_padding() {
+        let cell = |text: &str, code: bool| {
+            vec![InlineRun {
+                text: text.into(),
+                style: InlineStyle {
+                    code,
+                    ..Default::default()
+                },
+            }]
+        };
+        let path = "crates/socode-gpui/src/onboarding/discover.rs:77";
+        let plain = table_column_widths(&[vec![cell(path, false)]]);
+        let chip = table_column_widths(&[vec![cell(path, true)]]);
+        assert_eq!(chip[0], plain[0] + 30.);
     }
 }
 
