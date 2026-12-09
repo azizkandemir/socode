@@ -7,6 +7,7 @@
 use crate::{
     code_shell::{
         context::{self, Checkout},
+        languages as project_languages,
         settings::{self as pages, PageContext, PageHost, SettingsPage, page_frame},
     },
     notifications::tools_notice::{self, Missing, ToolsNoticeEvent},
@@ -19,6 +20,7 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use socode_core::code::{
+    languages::{self, Languages},
     run::{RunConfig, RunContext, RunState},
     services::services,
     tools::{self, Base, Group, GroupState, Tool},
@@ -35,6 +37,7 @@ pub(crate) fn register(cx: &mut App) {
             id: PAGE,
             title: "Language tools",
             icon: "terminal",
+            languages: &[],
             build: Rc::new(|page, _, cx| {
                 let view = cx.new(|cx| Page::new(page, cx));
                 #[cfg(test)]
@@ -167,9 +170,14 @@ impl Watch {
         };
         let toolchain = context::toolchain(&checkout, cx);
         let folder = project.to_owned();
-        let found = cx
-            .background_executor()
-            .spawn(async move { tools::missing(&toolchain, Path::new(&folder)) });
+        // What the project said about its languages is on top of what its
+        // folder shows, which is read off the interface thread.
+        let choices = project_languages::choices(project, cx);
+        let found = cx.background_executor().spawn(async move {
+            let folder = Path::new(&folder);
+            let written_in = languages::detect(folder).with(&choices);
+            tools::missing(&toolchain, folder, written_in)
+        });
         let project = project.to_owned();
         self.looking.retain(|task| !task.is_ready());
         self.looking.push(cx.spawn(async move |_, cx| {
@@ -184,6 +192,17 @@ impl Watch {
                 });
             });
         }));
+    }
+}
+
+/// Has the card about `project` say what is missing now, after its tools
+/// or its environment changed.
+pub(super) fn recheck(project: &str, cx: &mut App) {
+    if let Some(watching) = cx
+        .try_global::<Watching>()
+        .map(|watching| watching.0.clone())
+    {
+        watching.update(cx, |watch, cx| watch.check(project, true, cx));
     }
 }
 
@@ -208,6 +227,8 @@ pub(crate) struct Page {
     checkout: Checkout,
     /// `None` until the first look has come back.
     groups: Option<Vec<GroupState>>,
+    /// What the project's folder shows it to be written in.
+    detected: Languages,
     /// The tools an install is running for, and the environment's making.
     installing: HashSet<&'static str>,
     creating: bool,
@@ -217,8 +238,65 @@ pub(crate) struct Page {
     installs: Vec<Task<()>>,
 }
 
+/// Starts the runs together, each in a terminal tab of the dock, and waits
+/// for all of them. The sentence about the first that did not succeed, if
+/// one did not.
+pub(super) async fn run_all(
+    checkout: Checkout,
+    runs: Vec<RunConfig>,
+    cx: &mut gpui::AsyncApp,
+) -> Option<String> {
+    let mut started = Vec::new();
+    for run in runs {
+        let name = run.label();
+        let checkout = checkout.clone();
+        let outcome = cx.update(|cx| {
+            let context = RunContext::new(&checkout.folder, &checkout.project);
+            crate::run_ui::start_for_plugin(TAB_GROUP.into(), run, context, checkout, true, cx)
+        });
+        started.push((name, outcome));
+    }
+    let mut failure = None;
+    for (name, outcome) in started {
+        let ended = match outcome.recv().await {
+            Ok(Ok(id)) => {
+                // Asked for before the state is read, so that the end
+                // cannot fall between the two.
+                let events = services().runs().subscribe();
+                loop {
+                    match services().runs().get(id).map(|info| info.state) {
+                        Some(RunState::Running) => {
+                            if events.recv().await.is_err() {
+                                break None;
+                            }
+                        }
+                        state => break state,
+                    }
+                }
+            }
+            Ok(Err(why)) => {
+                failure.get_or_insert(why);
+                continue;
+            }
+            // The shell went away before the run began.
+            Err(_) => continue,
+        };
+        let why = match ended {
+            Some(RunState::Exited(Some(0))) => continue,
+            Some(RunState::Exited(Some(code))) => format!("ended with exit code {code}"),
+            Some(RunState::Stopped) => "was stopped".into(),
+            // Its tab was closed, which takes the run from the list.
+            _ => "did not finish".into(),
+        };
+        failure.get_or_insert(format!(
+            "\u{201c}{name}\u{201d} {why}. Its output is in the terminal dock."
+        ));
+    }
+    failure
+}
+
 /// A path as the user knows it, the home folder as `~`.
-fn shown(path: &Path) -> String {
+pub(super) fn shown(path: &Path) -> String {
     let text = path.to_string_lossy();
     let home = std::env::var("HOME").unwrap_or_default();
     match text.strip_prefix(&home) {
@@ -244,6 +322,7 @@ impl Page {
             quiet,
             checkout,
             groups: None,
+            detected: Languages::default(),
             installing: HashSet::new(),
             creating: false,
             problem: None,
@@ -259,12 +338,16 @@ impl Page {
     pub(crate) fn look(&mut self, cx: &mut Context<Self>) {
         let toolchain = context::toolchain(&self.checkout, cx);
         let folder = self.checkout.folder.clone();
-        let found = cx
-            .background_executor()
-            .spawn(async move { tools::survey(&toolchain, Path::new(&folder)) });
+        let project = self.project.clone();
+        project_languages::forget(&project);
+        let found = cx.background_executor().spawn(async move {
+            let detected = project_languages::detected(&project);
+            (detected, tools::survey(&toolchain, Path::new(&folder)))
+        });
         self.looking = Some(cx.spawn(async move |this, cx| {
-            let found = found.await;
+            let (detected, found) = found.await;
             let _ = this.update(cx, |this, cx| {
+                this.detected = detected;
                 this.groups = Some(found);
                 cx.notify();
             });
@@ -274,6 +357,30 @@ impl Page {
     #[cfg(test)]
     pub(crate) fn groups(&self) -> Option<&[GroupState]> {
         self.groups.as_deref()
+    }
+
+    /// The languages the project counts as written in.
+    fn written_in(&self, cx: &App) -> Languages {
+        (self.detected).with(&project_languages::choices(&self.project, cx))
+    }
+
+    /// Has the group's language count for the project or not, whatever its
+    /// folder shows; the card about missing tools follows.
+    pub(crate) fn choose(
+        &mut self,
+        group: Group,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        project_languages::choose(&self.project, group.language(), on, window, cx);
+        self.recheck(cx);
+        cx.notify();
+    }
+
+    /// Has the card about this project say what is missing now.
+    fn recheck(&self, cx: &mut Context<Self>) {
+        recheck(&self.project, cx);
     }
 
     #[cfg(test)]
@@ -305,10 +412,11 @@ impl Page {
             .background_executor()
             .spawn(async move { tools::install(&asked, &toolchain) });
         let ids: Vec<&'static str> = wanted.iter().map(|tool| tool.id).collect();
+        let checkout = self.checkout.clone();
         self.installs.push(cx.spawn(async move |this, cx| {
             let planned = planned.await;
             let failure = match planned {
-                Ok(runs) => Self::run_all(&this, runs, cx).await,
+                Ok(runs) => run_all(checkout, runs, cx).await,
                 Err(why) => Some(why),
             };
             let _ = this.update(cx, |this, cx| {
@@ -337,78 +445,14 @@ impl Page {
         self.problem = None;
         self.creating = true;
         cx.notify();
+        let checkout = self.checkout.clone();
         self.installs.push(cx.spawn(async move |this, cx| {
-            let failure = Self::run_all(&this, vec![run], cx).await;
+            let failure = run_all(checkout, vec![run], cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.creating = false;
                 this.finished(failure, cx);
             });
         }));
-    }
-
-    /// Starts the runs together and waits for all of them. The sentence
-    /// about the first that did not succeed, if one did not.
-    async fn run_all(
-        this: &gpui::WeakEntity<Self>,
-        runs: Vec<RunConfig>,
-        cx: &mut gpui::AsyncApp,
-    ) -> Option<String> {
-        let mut started = Vec::new();
-        for run in runs {
-            let name = run.label();
-            let outcome = this
-                .update(cx, |this, cx| {
-                    let context = RunContext::new(&this.checkout.folder, &this.checkout.project);
-                    let checkout = this.checkout.clone();
-                    crate::run_ui::start_for_plugin(
-                        TAB_GROUP.into(),
-                        run,
-                        context,
-                        checkout,
-                        true,
-                        cx,
-                    )
-                })
-                .ok()?;
-            started.push((name, outcome));
-        }
-        let mut failure = None;
-        for (name, outcome) in started {
-            let ended = match outcome.recv().await {
-                Ok(Ok(id)) => {
-                    // Asked for before the state is read, so that the end
-                    // cannot fall between the two.
-                    let events = services().runs().subscribe();
-                    loop {
-                        match services().runs().get(id).map(|info| info.state) {
-                            Some(RunState::Running) => {
-                                if events.recv().await.is_err() {
-                                    break None;
-                                }
-                            }
-                            state => break state,
-                        }
-                    }
-                }
-                Ok(Err(why)) => {
-                    failure.get_or_insert(why);
-                    continue;
-                }
-                // The shell went away before the run began.
-                Err(_) => continue,
-            };
-            let why = match ended {
-                Some(RunState::Exited(Some(0))) => continue,
-                Some(RunState::Exited(Some(code))) => format!("ended with exit code {code}"),
-                Some(RunState::Stopped) => "was stopped".into(),
-                // Its tab was closed, which takes the run from the list.
-                _ => "did not finish".into(),
-            };
-            failure.get_or_insert(format!(
-                "\u{201c}{name}\u{201d} {why}. Its output is in the terminal dock."
-            ));
-        }
-        failure
     }
 
     /// After an install: what is there is looked for again, and the
@@ -419,13 +463,7 @@ impl Page {
         self.installs.retain(|task| !task.is_ready());
         self.look(cx);
         // The card about this project says what is still missing, if any.
-        if let Some(watching) = cx
-            .try_global::<Watching>()
-            .map(|watching| watching.0.clone())
-        {
-            let project = self.project.clone();
-            watching.update(cx, |watch, cx| watch.check(&project, true, cx));
-        }
+        self.recheck(cx);
         if let Some(sync) = super::sync(cx) {
             let project = self.project.clone();
             sync.update(cx, |sync, cx| sync.settings_changed(&project, cx));
@@ -605,10 +643,44 @@ impl Render for Page {
         body = match &self.groups {
             None => body.child(hint("Looking for the tools\u{2026}".into())),
             Some(groups) => {
-                let groups: Vec<gpui::Div> = (groups.iter().enumerate())
+                // Only the languages the project is written in: a Rust
+                // project has no use for a list of Python tools.
+                let written_in = self.written_in(cx);
+                let languages = Group::ALL.iter().enumerate().map(|(n, group)| {
+                    let (group, on) = (*group, written_in.contains(group.language()));
+                    super::settings::check(("code-tools-language", n), group.title().into(), on)
+                        .debug_selector(move || {
+                            format!("code-tools-language-{}", group.language().id())
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose(group, !on, window, cx)
+                        }))
+                });
+                let chosen = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(section_label("Languages of this project"))
+                    .child(
+                        div()
+                            .px_2()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_4()
+                            .children(languages.collect::<Vec<_>>()),
+                    )
+                    .child(hint(
+                        "Found from the project's files. Tick a language the files do not show, or untick one that is only a helper script: its tools and settings pages follow.".into(),
+                    ).px_2());
+                let shown: Vec<gpui::Div> = (groups.iter().enumerate())
+                    .filter(|(_, state)| written_in.contains(state.group.language()))
                     .map(|(n, state)| self.group(n, state, cx))
                     .collect();
-                body.children(groups)
+                let none = shown.is_empty().then(|| {
+                    hint("None of these languages was found in this project, so it has no tools to install.".into())
+                });
+                body.child(chosen).children(shown).children(none)
             }
         };
         let footer = div()

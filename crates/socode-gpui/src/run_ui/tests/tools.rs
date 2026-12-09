@@ -5,7 +5,7 @@
 use super::Fixture;
 use crate::{
     code_insight::tools_page::{self, PAGE},
-    code_shell::settings,
+    code_shell::{languages, settings},
     notifications::tools_notice,
 };
 use gpui::TestAppContext;
@@ -16,7 +16,7 @@ use socode_core::{
 use std::time::Duration;
 
 /// An install takes as long as its download.
-fn wait(fx: &mut Fixture, what: &str, mut done: impl FnMut(&mut Fixture) -> bool) {
+pub(super) fn wait(fx: &mut Fixture, what: &str, mut done: impl FnMut(&mut Fixture) -> bool) {
     for _ in 0..18_000 {
         fx.visual.run_until_parked();
         if done(fx) {
@@ -52,13 +52,45 @@ fn the_tools_page_lists_what_a_checkout_has_and_installs_what_it_lacks(cx: &mut 
         let titles: Vec<Group> = groups.iter().map(|group| group.group).collect();
         (titles, groups[0].clone())
     });
+    // Every group is looked at; the page shows those of the project's languages.
     assert_eq!(groups, Group::ALL);
     assert!(!matches!(python.base, Base::Ready(_)), "{:?}", python.base);
     let listed: Vec<&str> = python.tools.iter().map(|state| state.tool.id).collect();
     assert_eq!(listed, ["basedpyright", "ruff", "debugpy", "pytest"]);
     fx.visual.run_until_parked();
+    assert!(fx.visual.debug_bounds("code-tools-row-ruff").is_some());
+    assert!(fx.visual.debug_bounds("code-tools-row-gopls").is_none());
+    assert!(fx.visual.debug_bounds("code-tools-row-js-debug").is_none());
+
+    // A language the files do not show is the project's once it says so,
+    // and a choice that says what the files say is not kept.
+    let choose = |fx: &mut Fixture, group: Group, on: bool| {
+        let page = page.clone();
+        fx.feature(move |window, cx| {
+            page.update(cx, |page, cx| page.choose(group, on, window, cx))
+        });
+        fx.visual.run_until_parked();
+        let project = fx.project.clone();
+        fx.visual
+            .update(move |_, cx| settings::value(&project, languages::KEY, cx))
+    };
+    assert_eq!(
+        choose(&mut fx, Group::Go, true),
+        Some(serde_json::json!({ "go": true }))
+    );
     assert!(fx.visual.debug_bounds("code-tools-row-gopls").is_some());
-    assert!(fx.visual.debug_bounds("code-tools-row-js-debug").is_some());
+    assert_eq!(
+        choose(&mut fx, Group::Python, false),
+        Some(serde_json::json!({ "go": true, "python": false }))
+    );
+    assert!(fx.visual.debug_bounds("code-tools-row-ruff").is_none());
+    assert_eq!(
+        choose(&mut fx, Group::Go, false),
+        Some(serde_json::json!({ "python": false }))
+    );
+    assert_eq!(choose(&mut fx, Group::Python, true), None);
+    assert!(fx.visual.debug_bounds("code-tools-row-ruff").is_some());
+    assert!(fx.visual.debug_bounds("code-tools-row-gopls").is_none());
 
     // Nothing goes into a Python that is not the checkout's.
     let ruff = tools::tool("ruff").unwrap();

@@ -2,6 +2,7 @@
 //! project's virtualenv as `$PYTHON`.
 use super::walk::{join, Dir, Project};
 use super::{suggest, Draft, Role, Tier};
+use crate::code::environments;
 use crate::code::run::Wait;
 use regex::Regex;
 use std::collections::HashSet;
@@ -114,7 +115,11 @@ fn sources(dir: &Dir) -> Vec<Source> {
 fn venv(project: &Project, dir: &Dir) -> Option<String> {
     for at in project.up(&dir.rel) {
         for name in [".venv", "venv", "env"] {
-            if at.has_dir(name) && at.path.join(name).join("bin/python").exists() {
+            let folder = at.path.join(name);
+            if at.has_dir(name)
+                && environments::is_environment(&folder)
+                && environments::interpreter(&folder).is_some()
+            {
                 return Some(at.shown(name));
             }
         }

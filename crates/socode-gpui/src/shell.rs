@@ -6155,7 +6155,7 @@ impl Shell {
                         .icon("terminal")
                         .into(),
                 ];
-                items.extend(self.code_settings_menu_items(cx));
+                items.extend(self.code_settings_menu_items(path, cx));
                 if *rail {
                     let mut groups = vec![MenuAction::new("project-group:new", "New group…")];
                     if self.workspace.project_rail_assignments.contains_key(path) {

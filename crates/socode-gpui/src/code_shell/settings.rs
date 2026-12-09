@@ -9,7 +9,10 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use serde_json::Value;
-use socode_core::{code::run::ProjectRuns, files::path_key};
+use socode_core::{
+    code::{languages::ProjectLanguage, run::ProjectRuns},
+    files::path_key,
+};
 use std::{collections::HashMap, rc::Rc};
 
 /// Builds a page's form for one project.
@@ -22,6 +25,10 @@ pub(crate) struct SettingsPage {
     /// The project menu's row, and the dialog's title: "Run configurations".
     pub title: &'static str,
     pub icon: &'static str,
+    /// The languages the page is for: a project's menu lists it only when
+    /// the project is written in one of them (`languages::of`). Empty for
+    /// a page of every project.
+    pub languages: &'static [ProjectLanguage],
     /// Builds the form for one project. Runs after the shell's update, so it
     /// may call anything in `code_shell`.
     pub build: PageBuilder,
@@ -102,6 +109,19 @@ pub(crate) fn pages(cx: &App) -> Vec<SettingsPage> {
     cx.try_global::<Pages>()
         .map(|pages| pages.0.clone())
         .unwrap_or_default()
+}
+
+/// The pages `project`'s menu lists: those of every project and those for
+/// a language it is written in.
+pub(crate) fn pages_for(project: &str, cx: &App) -> Vec<SettingsPage> {
+    let pages = pages(cx);
+    if pages.iter().all(|page| page.languages.is_empty()) {
+        return pages;
+    }
+    let written_in = super::languages::of(project, cx);
+    (pages.into_iter())
+        .filter(|page| written_in.any_of(page.languages))
+        .collect()
 }
 
 /// What `page` last saved for `project`.

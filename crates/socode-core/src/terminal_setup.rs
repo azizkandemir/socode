@@ -230,8 +230,7 @@ fn candidates(path: &str, folder: &Path, project: &Path) -> Vec<PathBuf> {
 }
 
 fn is_venv(folder: &Path) -> bool {
-    let bin = folder.join(bin_folder());
-    bin.join("activate").is_file() || bin.join("activate.bat").is_file()
+    crate::code::environments::is_environment(folder)
 }
 
 /// The virtual environment `venv` names for a terminal in `folder`.

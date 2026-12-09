@@ -6,6 +6,7 @@
 //! Nothing is installed from here: `install` gives a run configuration, and
 //! the caller starts it where the user sees it, when the user asks.
 use super::dap::find_js_debug;
+use super::languages::{Languages, ProjectLanguage};
 use super::lsp::Registry;
 use super::run::{literal, RunConfig, BUILTIN_PREFIX};
 use super::toolchain::Toolchain;
@@ -142,77 +143,34 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
-/// What a folder shows a project to be written in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Signs {
-    python: bool,
-    go: bool,
-    node: bool,
-    vue: bool,
-}
-
-impl Signs {
-    fn read(&mut self, folder: &Path) {
-        let has = |name: &str| folder.join(name).exists();
-        self.python |= [
-            "pyproject.toml",
-            "setup.py",
-            "setup.cfg",
-            "requirements.txt",
-            "Pipfile",
-        ]
-        .iter()
-        .any(|name| has(name))
-            || python_files(folder);
-        self.go |= has("go.mod");
-        if has("package.json") {
-            self.node = true;
-            let package = std::fs::read_to_string(folder.join("package.json")).unwrap_or_default();
-            self.vue |= package.contains("\"vue\"") || package.contains("\"nuxt\"");
+impl Group {
+    /// The language a project is written in when it has a use for the group.
+    pub fn language(self) -> ProjectLanguage {
+        match self {
+            Group::Python => ProjectLanguage::Python,
+            Group::Go => ProjectLanguage::Go,
+            Group::Node => ProjectLanguage::Node,
         }
     }
 }
 
-/// A folder of scripts names no project, and is Python all the same.
-fn python_files(folder: &Path) -> bool {
-    let inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    (inside.take(200)).any(|entry| entry.path().extension().is_some_and(|kind| kind == "py"))
-}
-
-/// The tools a project in `folder` has a use for, going by what is in the
-/// folder and in the folders right inside it (a repository often keeps its
-/// web and its service side by side): the files that name a Python project
-/// or Python files themselves,
-/// a `go.mod`, a `package.json`, and Vue among that package's dependencies.
-/// A test runner is left out, since which one a project uses is its choice.
-pub fn needed(folder: &Path) -> Vec<&'static Tool> {
-    let mut signs = Signs::default();
-    signs.read(folder);
-    let inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for entry in inside.take(200) {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let skipped =
-            name.starts_with('.') || matches!(&*name, "node_modules" | "vendor" | "target");
-        if !skipped && entry.path().is_dir() {
-            signs.read(&entry.path());
-        }
-    }
+/// The tools a project written in `languages` has a use for
+/// (`languages::detect`, as the project corrected it). A test runner is
+/// left out, since which one a project uses is its choice.
+pub fn needed(languages: Languages) -> Vec<&'static Tool> {
     (TOOLS.iter())
         .filter(|tool| match (tool.group, tool.id) {
             (_, "pytest") => false,
-            (Group::Python, _) => signs.python,
-            (Group::Go, _) => signs.go,
-            (Group::Node, "vue") => signs.vue,
-            (Group::Node, _) => signs.node,
+            (Group::Node, "vue") => languages.contains(ProjectLanguage::Vue),
+            (group, _) => languages.contains(group.language()),
         })
         .collect()
 }
 
-/// The tools a project in `folder` has a use for and does not have. As
-/// `survey`, not for the interface thread.
-pub fn missing(toolchain: &Toolchain, folder: &Path) -> Vec<&'static Tool> {
-    let needed = needed(folder);
+/// The tools a project in `folder`, written in `languages`, has a use for
+/// and does not have. As `survey`, not for the interface thread.
+pub fn missing(toolchain: &Toolchain, folder: &Path, languages: Languages) -> Vec<&'static Tool> {
+    let needed = needed(languages);
     if needed.is_empty() {
         return Vec::new();
     }
@@ -262,7 +220,7 @@ impl GroupState {
 }
 
 /// What the interpreter says it can import, of `modules`.
-fn importable(python: &Path, toolchain: &Toolchain, modules: &[&str]) -> Vec<String> {
+pub(super) fn importable(python: &Path, toolchain: &Toolchain, modules: &[&str]) -> Vec<String> {
     let script = "import importlib.util, sys\n\
                   for name in sys.argv[1:]:\n    \
                   print(name if importlib.util.find_spec(name) else '')";
@@ -343,7 +301,7 @@ pub fn survey(toolchain: &Toolchain, folder: &Path) -> Vec<GroupState> {
         .collect()
 }
 
-fn run(id: &str, name: String, command: String) -> RunConfig {
+pub(super) fn run(id: &str, name: String, command: String) -> RunConfig {
     RunConfig {
         id: format!("{BUILTIN_PREFIX}tools:{id}"),
         name,
@@ -352,7 +310,7 @@ fn run(id: &str, name: String, command: String) -> RunConfig {
     }
 }
 
-fn words(parts: &[&str]) -> String {
+pub(super) fn words(parts: &[&str]) -> String {
     let quoted: Vec<String> = parts.iter().map(|part| literal(part)).collect();
     quoted.join(" ")
 }
@@ -685,8 +643,11 @@ mod tests {
     fn a_project_needs_the_tools_of_the_languages_it_shows() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let ids =
-            |folder: &Path| -> Vec<&str> { needed(folder).iter().map(|tool| tool.id).collect() };
+        let ids = |folder: &Path| -> Vec<&str> {
+            (needed(super::super::languages::detect(folder)).iter())
+                .map(|tool| tool.id)
+                .collect()
+        };
         touch(&root.join("notes.md"));
         assert!(ids(root).is_empty());
         touch(&root.join("pyproject.toml"));

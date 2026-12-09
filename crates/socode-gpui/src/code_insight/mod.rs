@@ -7,6 +7,7 @@
 //! language servers chip and the project's "Code insight" settings.
 mod chip;
 mod convert;
+pub(crate) mod environments_page;
 mod outline;
 #[cfg(feature = "selftest")]
 pub(crate) mod probe;
@@ -50,6 +51,7 @@ pub(crate) fn init_with(manager: lsp::Manager, cx: &mut App) {
     chip::register(cx);
     settings::register(cx);
     tools_page::register(cx);
+    environments_page::register(cx);
 }
 
 fn manager(cx: &App) -> Option<lsp::Manager> {

@@ -48,6 +48,8 @@ an agent can run, inspect and debug the same way the user does.
 crates/socode-core/src/code/
   wire.rs        Content-Length framing shared by LSP and DAP
   toolchain.rs   a checkout's venv, interpreter and tool lookup
+  languages.rs   what a project is written in, and its corrections
+  environments.rs  a checkout's Python virtual environments
   spawn.rs       one resolved process to start
   run/           run configurations, variables, built-in Python tasks
   lsp/           language server client, registry and manager
@@ -470,7 +472,7 @@ installs itself with one line in `code_shell::register`, called once from `main.
 | `chips` | `register(FooterChip, cx)`: a footer chip drawn while its `state` returns something, with a list on click. `code_shell::refresh(cx)` redraws it. |
 | `processes` | `register(pid, label, kind) -> Registration`: a child process listed in the running work dialog with its memory and a Stop. |
 | `commands` | `register_commands(id, source, cx)` for the `>` palette; `register_mode(Mode, cx)` for a prefix mode (`@`) with asynchronous rows. |
-| `settings` | `register(SettingsPage, cx)`: a row in the project menu opening the feature's form in the project dialog; `PageHost::save` stores a JSON value per project and page, `settings::value` reads it. |
+| `settings` | `register(SettingsPage, cx)`: a row in the project menu opening the feature's form in the project dialog; `PageHost::save` stores a JSON value per project and page, `settings::value` reads it. `SettingsPage::languages` limits a page to projects written in those languages. |
 | `context` | `focused_checkout`, `focused_file`, `checkout_for_path`, `checkout_for_pane`, `terminal_setup`, `toolchain`, `open_file`, `open_url`; `events(cx)` emits `CodeEvent::{ProjectOpened, ProjectClosed, CheckoutAdded, CheckoutRemoved, FocusedFileChanged}`; `on_quit(cx, f)`. |
 | `rail` | `set_status(session, text, cx)`, `clear_status(session, cx)`: a status on the session's rail row in place of its age. `session_label(session, cx)`: the session's title as the rail shows it. |
 
@@ -1150,11 +1152,9 @@ lets the text beside it give way: the name, what it is needed for, and where it 
 found as a truncated line of its own.
 
 When a project opens (and for the ones open when the app starts), a watcher in the same
-file looks at it once per run of the app: `tools::needed(folder)` reads which languages
-the folder shows (the files that name a Python project or `.py` files, `go.mod`,
-`package.json`, Vue among that package's dependencies; in the folder and the folders
-right inside it), and `tools::missing` keeps the tools of those languages that `survey`
-did not find. A test runner is never asked for. What is missing is said in a card of
+file looks at it once per run of the app: `tools::needed(languages)` gives the tools of
+the languages the project is written in (see "A project's languages" below), and
+`tools::missing` keeps those that `survey` did not find. A test runner is never asked for. What is missing is said in a card of
 the notification stack (`notifications/tools_notice.rs`), one line per language, with
 "Show" (opens this page) and "Don't show again". The latter saves `{"quiet": true}` as
 the page's value for the project, and the watcher skips a quiet project; the page's
@@ -1171,3 +1171,72 @@ Go, npm and js-debug installs were never run (their commands are only compared a
 text) and `npm install -g` fails where the global folder needs root. The card and the
 page were looked at in a real window by the self-test's step 15 (`run.py --only tools`,
 not in the default run; pictures `tools-notice` and `tools-page`).
+
+### A project's languages
+
+`code::languages` is the one place that reads what a project is written in:
+`detect(folder)` gives a set of `ProjectLanguage` (Python, Go, Node, Vue, Rust) from the
+folder and the folders right inside it (the files that name a Python project or `.py`
+files, `go.mod`, `Cargo.toml`, `package.json`, Vue among that package's dependencies),
+and `at(folder)` the same for one folder. A project is a set of languages, not one, and
+detection errs both ways (one helper script makes a Rust project "Python"), so a project
+corrects it: `Languages::with(&Choices)` applies what it said, by language id (`true`
+counts whatever the folder shows, `false` never does). The choices are kept under the
+key `languages` beside the pages' values (`code_shell/languages.rs`: `of(project, cx)`
+is detection as corrected, `choose` saves a choice and forgets one that says what the
+folder says anyway; a look at a folder is trusted for 20 seconds).
+
+Three things follow it. `SettingsPage::languages` names the languages a page is for,
+and the project menu lists a page only in a project written in one of them
+(`settings::pages_for`; empty means every project). The "Language tools" page shows
+the groups of the project's languages only, under "Languages of this project" with one
+checkbox per group, which is where a project corrects the detection. And the card about
+missing tools asks for the tools of those languages. The Projects step of onboarding
+takes its language icons from `languages::at`.
+
+### Python environments
+
+`code::environments` is the one definition of a virtual environment. `is_environment`
+is true for a folder with a `pyvenv.cfg` (what `python -m venv`, uv and virtualenv
+write) or, for an older virtualenv, an `activate` script; the terminal setup's
+`find_venv`, the toolchain and the project scan all ask it. `read` gives what the
+`pyvenv.cfg` says (version, the Python it was made from, whether uv made it) without
+running the interpreter, and `find(folder, project)` lists a checkout's environments:
+the folders right inside it and inside those, under any name, and for a worktree the
+ones at the top of the project. `create` gives the run that makes one (`uv venv --seed
+[--python X] NAME`, where uv finds or downloads the Python; without uv `<python> -m venv
+NAME` from a version or path on the PATH of the project's terminals), `install` the run
+that fills one from the checkout's dependency files (`sources`: `requirements*.txt` at
+the top, `requirements/*.txt`, and `pyproject.toml` as `-e .`; pip, or `uv pip install
+--python` for an environment without pip), and `remove` deletes one, only if it is an
+environment inside the checkout or the project (a link is removed, never its target).
+
+Which environment is in use is not stored a second time: it is the project's terminal
+setup (`TerminalSetup::venv`), which terminals, agents and the toolchain already read.
+
+The dialog (`code_insight/environments_page.rs`, page `python-environments`, listed for
+Python projects only) is for the checkout in front. It lists the environments with
+their version and origin and marks the one in use; "Use" writes the environment into
+the terminal setup as a path relative to the checkout (`Shell::set_project_venv`), and
+"Activate in terminals" does the same for an environment the code features found by
+themselves while the setup has virtual environments off. "Recreate" (same folder, same
+Python version) and "Delete" ask first in the row. "New environment" takes a folder
+(`.venv` when empty) and a Python (a version, a path, or nothing), with the versions
+found on the PATH as buttons; the first environment of a checkout is put in use.
+"Dependencies" ticks the files a new environment is filled from, and installs them into
+the one in use. Everything runs in a terminal tab of the dock group "Tools", and after
+each change code insight restarts the project's servers with the interpreter they now
+have. Deleting the environment the setup names sets the setup back to Automatic.
+
+Verified: `code::languages` and `code::environments` tests (detection and corrections;
+`pyvenv.cfg` of venv, uv and an old virtualenv; the list for a project and a worktree;
+the commands word for word; the refusals of `remove`), and on a real shell
+`run_ui/tests/environments.rs` (the page listed for a Python project and not for a Rust
+one; Use, a refused name, an environment made and filled through a stand-in `uv` in
+dock tabs, Delete resetting the setup) and `run_ui/tests/tools.rs` (the groups shown
+follow the project's languages and its choices). Not verified: a real `uv venv` or
+`python -m venv` started from the dialog, a real dependency install and Recreate. The
+dialog and a row's Delete question were looked at in a real window by the self-test's
+step 15a (`run.py --only tools`; pictures `python-environments` and
+`python-environments-confirm`). Not there: environments outside the project (conda,
+pyenv, Poetry's cache) are not listed at all.

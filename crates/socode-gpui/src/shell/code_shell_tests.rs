@@ -747,6 +747,7 @@ fn a_settings_page_is_built_for_its_project_and_its_value_is_kept(cx: &mut TestA
                 id: "fake-run",
                 title: "Run configurations",
                 icon: "play",
+                languages: &[],
                 build: Rc::new(move |context, _, cx| {
                     *built.borrow_mut() = Some(context);
                     cx.new(|_| FakeView("fake-run-form")).into()
@@ -757,7 +758,7 @@ fn a_settings_page_is_built_for_its_project_and_its_value_is_kept(cx: &mut TestA
     });
     window
         .update(visual, |shell, _, cx| {
-            let rows = shell.code_settings_menu_items(cx);
+            let rows = shell.code_settings_menu_items(PROJECT, cx);
             assert!(matches!(
                 rows.as_slice(),
                 [MenuItem::Action(row)] if row.id == "code-settings:fake-run"
@@ -816,6 +817,7 @@ fn escape_closes_a_settings_page_with_a_field_focused(cx: &mut TestAppContext) {
                 id: "fake-run",
                 title: "Run configurations",
                 icon: "play",
+                languages: &[],
                 build: Rc::new(|_, window, cx| {
                     let field = cx.new(crate::input::Input::new);
                     window.focus(&field.focus_handle(cx), cx);
@@ -887,6 +889,7 @@ fn a_tall_settings_page_scrolls_inside_the_window_and_keeps_its_footer(cx: &mut 
                 id: "tall-page",
                 title: "Tall page",
                 icon: "play",
+                languages: &[],
                 build: Rc::new(|_, _, cx| cx.new(|_| TallPage).into()),
             },
             cx,

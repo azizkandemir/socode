@@ -20,6 +20,7 @@ pub(crate) mod chips;
 pub(crate) mod commands;
 pub(crate) mod context;
 pub(crate) mod dock;
+pub(crate) mod languages;
 pub(crate) mod launch;
 pub(crate) mod panel_tabs;
 pub(crate) mod processes;

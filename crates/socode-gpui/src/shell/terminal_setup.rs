@@ -38,6 +38,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Names the virtual environment the project's terminals, agents and
+    /// code features use, leaving the rest of its setup as it is: the
+    /// "Python environments" page's way to the one place that says which.
+    pub(crate) fn set_project_venv(
+        &mut self,
+        project: &str,
+        venv: socode_core::terminal_setup::Venv,
+        cx: &mut Context<Self>,
+    ) {
+        let mut setup = (self.project_terminal_setup(project).cloned()).unwrap_or_default();
+        setup.venv = venv;
+        self.set_project_terminal_setup(project, Some(setup), cx);
+    }
+
     /// Conversations read the setups to give their agents the same
     /// environment; they have no way to the workspace.
     pub(super) fn publish_terminal_setups(&self, cx: &mut Context<Self>) {

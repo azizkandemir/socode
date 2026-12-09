@@ -782,8 +782,9 @@ impl Shell {
     // Project settings pages.
 
     /// The pages' rows for the project menu, after "Terminal setup…".
-    pub(super) fn code_settings_menu_items(&self, cx: &App) -> Vec<MenuItem> {
-        (settings::pages(cx).into_iter())
+    /// A page for one language is listed only in a project written in it.
+    pub(super) fn code_settings_menu_items(&self, project: &str, cx: &App) -> Vec<MenuItem> {
+        (settings::pages_for(project, cx).into_iter())
             .map(|page| {
                 MenuAction::new(
                     SharedString::from(format!("code-settings:{}", page.id)),

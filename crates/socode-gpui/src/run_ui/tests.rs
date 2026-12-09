@@ -5,6 +5,7 @@
 //! dialogs, the chip and quick open. One test, gated on
 //! `SOCODE_TEST_PYTHON`, runs real pytest.
 mod dialog;
+mod environments;
 mod footer;
 mod groups;
 mod tools;

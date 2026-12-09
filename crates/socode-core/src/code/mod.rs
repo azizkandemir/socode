@@ -4,6 +4,8 @@
 pub mod bridge;
 mod child;
 pub mod dap;
+pub mod environments;
+pub mod languages;
 pub mod lsp;
 pub mod run;
 pub mod services;

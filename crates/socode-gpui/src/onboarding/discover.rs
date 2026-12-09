@@ -72,22 +72,29 @@ pub(crate) fn candidate(path: &Path, note: String) -> Candidate {
 }
 
 /// What a folder is made of, from the files at its root: bundled file icon
-/// keys, at most three.
+/// keys, at most three. The languages are the ones the rest of the app
+/// finds (`code::languages`); the rest is known by a file of its own.
 pub(crate) fn techs(path: &Path) -> Vec<String> {
-    const MARKERS: [(&str, &str); 10] = [
-        ("Cargo.toml", "rust"),
-        ("go.mod", "go"),
-        ("package.json", "nodejs"),
-        ("pyproject.toml", "python"),
-        ("requirements.txt", "python"),
+    use socode_core::code::languages::{self, ProjectLanguage};
+    const OTHERS: [(&str, &str); 5] = [
         ("manage.py", "django"),
         ("Gemfile", "ruby"),
         ("pom.xml", "java"),
         ("docker-compose.yml", "docker"),
         ("compose.yaml", "docker"),
     ];
-    let mut techs: Vec<String> = Vec::new();
-    for (file, icon) in MARKERS {
+    let written_in = languages::at(path);
+    let mut techs: Vec<String> = [
+        ProjectLanguage::Rust,
+        ProjectLanguage::Go,
+        ProjectLanguage::Node,
+        ProjectLanguage::Python,
+    ]
+    .into_iter()
+    .filter(|language| written_in.contains(*language))
+    .map(|language| language.icon().to_owned())
+    .collect();
+    for (file, icon) in OTHERS {
         if path.join(file).exists() && !techs.iter().any(|t| t == icon) {
             techs.push(icon.into());
         }

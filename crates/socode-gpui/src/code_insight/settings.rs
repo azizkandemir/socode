@@ -104,6 +104,7 @@ pub(super) fn register(cx: &mut App) {
             id: PAGE,
             title: "Code insight",
             icon: "code",
+            languages: &[],
             build: Rc::new(|page, window, cx| {
                 let view = cx.new(|cx| Page::new(page, window, cx));
                 #[cfg(test)]
