@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/browser-mode.gif" width="900" alt="SOCode switching to Browser mode while an agent turns on the dark theme of a settings page">
+  <img src="docs/media/showcase.gif" width="900" alt="A tour of SOCode: agents, Browser mode, the database view, project apps, plugins and the code editor">
 </p>
 
 SOCode is a native Rust + GPUI desktop app for working with coding agents:
