@@ -112,7 +112,11 @@ impl Session {
                 })
                 .collect(),
         };
-        self.store.report(path, &answers);
+        // A launcher holds breakpoints only to hand them on: what it says
+        // of them is provisional, and its children's word is what counts.
+        if !self.is_launcher() {
+            self.store.report(path, &answers);
+        }
     }
 
     pub(super) fn sync_exceptions(&self) {

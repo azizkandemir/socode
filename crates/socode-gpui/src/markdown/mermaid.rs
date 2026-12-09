@@ -287,8 +287,7 @@ impl RenderOnce for Diagram {
                     &fence,
                     0..fence.lines.len(),
                     None,
-                    "",
-                    false,
+                    None,
                     self.selection,
                 ))
                 .into_any_element()

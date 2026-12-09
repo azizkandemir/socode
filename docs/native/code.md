@@ -20,11 +20,18 @@ an agent can run, inspect and debug the same way the user does.
 ### Decided, do not reopen
 
 - **Own implementation.** Zed was studied as a design reference; no Zed crates or code.
-- **Python first** (basedpyright + ruff, debugpy). TypeScript/JavaScript, Go and Rust are
-  registered where it costs nothing, and are otherwise later work.
-- **Nothing is downloaded.** A tool is looked for at the path the user set, then in the
-  checkout's virtual environment, then on `PATH` (`code::toolchain::Toolchain`). A missing
-  tool is reported by name with what to install.
+- **Python first** (basedpyright + ruff, debugpy), then **Go** (gopls, Delve) and
+  **Node.js with TypeScript, JavaScript and Vue** (vtsls or typescript-language-server,
+  the Vue language server, js-debug), each run against its real tools. Rust is registered
+  where it costs nothing and is otherwise later work.
+- **Nothing is downloaded unasked.** A tool is looked for at the path the user set, then
+  where its installer puts it, then on `PATH` (`code::toolchain::Toolchain`): the
+  checkout's virtual environment for Python, `node_modules/.bin` of the file's folder and
+  of those above it up to the repository's top for Node packages (`node_tool`), `GOBIN`,
+  `GOPATH/bin` and `~/go/bin` for what `go install` builds (`go_tool`). A missing tool is
+  reported by name with what to install, and the project's "Language tools" page installs
+  it when the user presses its button (decided 2026-12-08, replacing "nothing is
+  downloaded"): the install is an ordinary run in a terminal tab, never a silent one.
 - **The interpreter comes from the project's terminal setup** (its venv), with `.venv` /
   `venv` found even when terminals do not activate one.
 - **No telemetry, no network calls** from any of this.
@@ -54,8 +61,14 @@ crates/socode-gpui/src/
 Core conventions: plain threads and channels as in `db_bridge.rs`; events reach the
 UI over `async_channel`; child processes go through `process::configure_child` and are
 killed when their owner is dropped. Every part has unit tests against a scripted fake
-peer. Tests that need real tools read `SOCODE_TEST_PYTHON` (a venv interpreter with
-basedpyright, ruff, debugpy and pytest installed) and pass trivially when it is unset.
+peer. Tests that need real tools pass trivially without the variable that names them:
+`SOCODE_TEST_PYTHON` (a venv interpreter with basedpyright, ruff, debugpy and pytest
+installed), `SOCODE_TEST_GO_BIN` (a folder with `gopls` and `dlv`; `go` on `PATH`),
+`SOCODE_TEST_NODE_MODULES` (a `node_modules` with `@vtsls/language-server`,
+`@vue/language-server`, `typescript`, `vue` and `tsx`) and `SOCODE_TEST_JS_DEBUG`
+(js-debug's `dapDebugServer.js`; `node` on `PATH`). The GPUI tests reach Delve and
+js-debug the way the app does, so they also want `GOBIN` and `SOCODE_JS_DEBUG` set to
+the same places.
 
 ## 3. Run
 
@@ -128,6 +141,16 @@ store one and it repeats in any checkout.
 | pytest file / class / test | `$PYTHON -m pytest <rel>[::Class][::test]` | checkout |
 | unittest file / class / test | `$PYTHON -m unittest <module>[.Class[.test]]` | module root |
 | Go | `go run .`, `go test .`, `go test -run '^Name$' .` | file's folder |
+| JS/TS file | `node <rel>`, or `npx --no-install tsx <rel>` where tsx is installed | package folder |
+| JS/TS test file / suite / test | by the package's runner: `npx --no-install vitest run [-t <pattern>] <rel>`, `… jest`, `… mocha --grep`, else `node --test [--test-name-pattern=^name$] <rel>` | package folder |
+| `package.json`, `.vue` | the package's scripts as `<npm\|pnpm\|yarn\|bun> run <script>`, the manager chosen by the lockfile | package folder |
+
+A Go file that is not in `package main` offers `go test .` only. The package of a
+JavaScript file is the nearest folder with a `package.json`; its runner is the first of
+vitest, jest and mocha among its dependencies. A test's name is matched whole, with the
+titles of the `describe` calls around it (`Runnable::class_name` joins them with
+`JS_SUITE_SEPARATOR`, since a title is free text). Nothing is installed by a task:
+`npx --no-install` fails with npm's own sentence when the runner is not there.
 | Rust | `cargo run`, `cargo test [mods::name]` | file's folder |
 | JS / TS | `node <rel>` / `npx tsx <rel>` | checkout |
 
@@ -185,17 +208,36 @@ servers. `lsp::Manager` is the only way in, for the editor and for the agents' t
 | --- | --- | --- | --- |
 | Python | `basedpyright` | `basedpyright-langserver --stdio`, `pyright-langserver --stdio` | everything |
 | Python | `ruff` | `ruff server` | diagnostics only |
-| TS/JS (+x) | `typescript` | `vtsls --stdio`, `typescript-language-server --stdio` | everything |
+| TS/JS (+x), Vue | `typescript` | `vtsls --stdio`, `typescript-language-server --stdio` | everything |
+| Vue | `vue` | `vue-language-server --stdio` | everything it has |
 | Go | `gopls` | `gopls` | everything |
 | Rust | `rust-analyzer` | `rust-analyzer` | everything |
 
 (based)pyright gets the interpreter as `python.pythonPath` and `diagnosticMode:
 openFilesOnly` through `workspace/configuration`, so a monorepo is not analysed whole.
 A path the user set for a server id (`ManagerOptions::tool_paths`) is used or nothing is.
-Only Python has been run against real servers; the others are registered and untested, so
-they are off by default and a project switches each on in its "Code insight" settings page
-(group "Other languages - not yet verified"). A language that is off has no server, no
+Each spec says where its executable is looked for (`Lookup`: `Path`, `NodePackage`,
+`GoInstall`; `places()` is the phrase a missing-tool notice uses). Python, Go, TypeScript,
+JavaScript and Vue have been run against their real servers and are on. Rust has not: it
+is off by default and a project switches it on in its "Code insight" settings page (group
+"Other languages - not yet verified"). A language that is off has no server, no
 providers, no chip entry and no missing-tool notice, for the editor and for the agents' tools.
+
+**Vue.** A `.vue` file is opened in two servers. The Vue server (v3) answers for the
+template and asks for everything about the script through a `tsserver/request`
+notification (`[[id, command, arguments]]`); the client reports it as
+`ClientEvent::TypeScriptRequest` and the manager passes it to the TypeScript server of the
+same root and toolchain as `workspace/executeCommand` `typescript.tsserverRequest`,
+answering with `tsserver/response` (`[[id, body]]`) from a thread of its own, since it
+waits for that server to be ready. The TypeScript server is given the Vue plugin
+(`@vue/typescript-plugin`, found inside the installed `@vue/language-server`) in its
+settings (vtsls) or initialization options (typescript-language-server), so that it reads
+`.vue` files. Where two servers answer for one file, a question the first answers with
+nothing goes to the next (`locations`, `hover`), completions are merged, and a
+completion is resolved by the server it came from.
+
+**Saves.** `Manager::saved(path)` sends `textDocument/didSave` to the servers that asked
+for it; gopls looks at the module again then.
 
 **Root and identity.** The root is the nearest folder at or above the file, inside the
 checkout, holding one of the server's markers (`pyproject.toml`, `setup.py`,
@@ -280,20 +322,56 @@ documents reopened and the servers stopped, which the interface does.
 `code::dap` is headless. The pane and the MCP tools call `Manager`, `Session` and
 `BreakpointStore`; nothing else needs to be touched.
 
-**Adapters.** `Adapter` (trait) + a static registry (`adapters()`, `adapter(id)`). Only
-`Debugpy` exists: it runs `<Toolchain::python()> -m debugpy.adapter` over stdio after asking
-that interpreter whether `debugpy` is importable; if not, `DapError::ToolMissing { tool:
-"debugpy", hint: "… -m pip install debugpy" }`. An adapter gives: how to start it
-(`AdapterStart`, stdio or a TCP port), the launch request for a `Spawn`, the attach-by-pid
-request, its names for the exception filters, and where a child session connects. Go, JS
-and LLDB are one more `impl Adapter` each.
+**Adapters.** `Adapter` (trait) + a static registry (`adapters()`, `adapter(id)`):
+`Debugpy`, `Delve` and `JsDebug`. An adapter gives: how to start it (`AdapterStart`,
+stdio or a TCP port), the launch request for a `Spawn`, the attach-by-pid request, its
+names for the exception filters, where a child session connects, the languages whose
+files hold its breakpoints (`languages()`; `dap::debugs(language)` asks all of them,
+`DEBUGGABLE` finishes "there is a debugger for …") and whether it only launches
+(`launcher()`). LLDB would be one more `impl Adapter`.
+
+- **`Debugpy`** runs `<Toolchain::python()> -m debugpy.adapter` over stdio after asking
+  that interpreter whether `debugpy` is importable; if not, `DapError::ToolMissing { tool:
+  "debugpy", hint: "… -m pip install debugpy" }`.
+- **`Delve`** (`delve.rs`) runs `dlv dap --listen=127.0.0.1:<port>` (`go_tool("dlv")`) in
+  the run's folder and connects to it. `go run [build flags] <package|files> [args]`
+  becomes `mode: debug`, `go test [flags] [package]` `mode: test` with the test flags as
+  `-test.*` arguments; build flags go to `buildFlags`, with `-buildvcs=false` added since
+  Delve builds with `go build`, which stamps the binary and fails where the repository
+  cannot be read. Delve starts the program itself and has no terminal to give it: output
+  comes as the session's (`outputMode: remote`) and the program has no input. A build
+  that fails refuses the launch and prints the compiler's words as output.
+- **`JsDebug`** (`js_debug.rs`) runs `node <dapDebugServer.js> <port> 127.0.0.1`. It is
+  looked for at `SOCODE_JS_DEBUG` (the script or the folder the release archive unpacks
+  to; when set, that or nothing), then as `js-debug-adapter` / `js-debug` on `PATH`, then
+  in `~/.local/share/js-debug`, Mason's package folder and the VS Code family's app
+  bundles. `node [options] file [args]` becomes `program` + `runtimeArgs` + `args`;
+  `npx`, `npm`, `pnpm`, `yarn`, `tsx`, `vitest`, `jest`, `mocha` and the like become
+  `runtimeExecutable` + `runtimeArgs`, and the Node processes they start are followed.
+  `-e`, `-p`, `--inspect*` and Bun or Deno are not debugged.
+
+**Launchers.** js-debug's first session only starts the program: every Node process is
+debugged in a session the adapter asks for with the `startDebugging` reverse request, on
+the same port (`Setup::endpoint`), nested where a process starts another (npx → tsx →
+node). Such a root never stops and its breakpoints are verified in the children, so it
+reports no breakpoint statuses itself. `Session::is_launcher()`, `lead()` (the stopped
+child, else the newest live one) and `wait_for_lead` are how a caller finds the session
+to read and steer; the pane's `Model::selected()` and the agents' tools both go through
+them. js-debug sends no exit code. It names a top-level function `global.<name>` and
+gives each block its own scope before the function's, so `stack_with_locals` gathers
+every scope the adapter marks as locals (`Scope::locals`), a name counting once.
+
+**Ports.** `free_port()` asks the system for a free port and remembers the last 64 it
+gave out: two sessions starting together were otherwise handed the same port, and one
+talked to the other's adapter.
 
 **Run → debug.** `derive(&Spawn, &LaunchOptions) -> Option<DebugRequest>`:
 `python file.py …` → `program`; `python -m mod …` / `-mmod` → `module`; `python -c code` →
 `code`; `pytest …`, `py.test …`, `python -m pytest …` → `module: pytest`. Interpreter
 options (`-u`, `-X dev`, `-W error`) go to `pythonArgs`; an interpreter named by path goes
 to `python`, a bare `python` means the adapter's own. `cwd` and `env` are the spawn's.
-`None` for anything else (`uv run …`, `node`, `python` with no program, `-m debugpy`).
+Each adapter is asked in turn; `None` for anything none takes (`uv run …`, `python` with
+no program, `-m debugpy`, `node -e`, `cargo test`).
 `LaunchOptions { console, just_my_code: true, stop_on_entry: false, subprocesses: true }`.
 `attach_to_process(pid, cwd, &options)` builds the attach-by-pid request; it is untested
 against a real process (debugpy injects with lldb, which macOS may refuse).
@@ -475,8 +553,14 @@ file name followed by the crumbs of the caret's enclosing symbols, the problem c
 
 **Symbols** (`code_editor::symbols`, Tree-sitter only): `outline(path, text)`,
 `chain_at(&outline, offset)`, `enclosing(path, text, offset)` for Python, JavaScript,
-TypeScript, Rust, Go, Java, C/C++ and Ruby, and `python_runnables(text)` with pytest and
-unittest rules plus the `__main__` guard. `FileEditor::outline()` is the open file's.
+TypeScript, Rust, Go, Java, C/C++ and Ruby, and `runnables(path, text)`: Python with
+pytest and unittest rules plus the `__main__` guard, Go's `TestXxx` functions and the
+`main` of `package main`, and the `test` / `it` / `describe` calls of JavaScript and
+TypeScript whose title is written out (a string without escapes or a template with
+nothing to fill in; `.only`, `.skip`, `.concurrent` and `.sequential` count, `.each`
+does not). `run_ui::core_runnable` keeps the tests of files a runner collects
+(`is_python_test_file`, `is_go_test_file`, `is_js_test_file`).
+`FileEditor::outline()` is the open file's.
 
 ### Run in the interface
 
@@ -672,8 +756,8 @@ markers for Go, Rust and JavaScript (their file tasks are in the header menu).
   install hint, a failed one its message, both copyable, and "Set its path…" opens the
   settings. "Look again" on either rebuilds the checkout's context from disk first.
   Running servers are registered with `code_shell::processes`.
-- **Settings** (`settings.rs`, page `code-insight`). Per project: on or off, each Python
-  server on or off, the other languages' servers (off until listed under `languages`), an
+- **Settings** (`settings.rs`, page `code-insight`). Per project: on or off, each
+  verified language's server on or off, Rust's (off until listed under `languages`), an
   executable per server. Saving applies it: the project's documents are
   closed, its servers stopped, and what may be open is opened again. The idle minutes
   and the server cap are the app's; saving them writes them to every open project.
@@ -996,9 +1080,94 @@ paged list, inline values, console evaluation, set variable, hover while paused 
 after, a step, a selected frame, F5 to the end, marks cleared); the `runInTerminal`
 request answered with the pid of a real dock run and that run stopped by closing the tab;
 an agent's session (tab not raised, rail status, controls off, Take over); the
-`SystemExit` rule both ways; the notice for a program that is not Python.
+`SystemExit` rule both ways; the notice for a program no debugger takes.
 `debug_ui/real_tests.rs`, with `SOCODE_TEST_PYTHON`, starts a script through
 `code_shell::launch::debug` under the real debugpy with its debuggee in a dock terminal:
-breakpoint, locals, step, restart in the same tab, run to exit code 0. What tests cannot
+breakpoint, locals, step, restart in the same tab, run to exit code 0. With
+`SOCODE_TEST_GO_BIN` and `SOCODE_TEST_JS_DEBUG` the same file does it for a Go
+program under Delve (output in the console) and a Node program under js-debug (in a
+dock terminal, stopped in the child session): breakpoint, the stop's mark, locals, a
+step, run to the end. What tests cannot
 show is how the tab looks: column proportions, colours, the icons chosen for the step
 buttons and the drag of the dividers were never seen.
+
+### Go, Node.js, TypeScript and Vue
+
+Run against the real tools (gopls 0.24, Delve 1.27, vtsls 0.3, @vue/language-server 3.4,
+js-debug 1.140, Node 26, Go 1.27), each test passing trivially without its variable:
+
+- `lsp/real_other_tests.rs`: gopls and the TypeScript server on a small module and package (diagnostics,
+  definition, references, hover, completion), and a Vue component whose script is answered
+  through the TypeScript server and whose template by the Vue server.
+- `dap/real_other_tests.rs`: a Go program built, stopped, inspected, stepped and run to
+  exit code 4; a Go test stopped inside `TestDouble` with the other test not run; a build
+  error said in the compiler's words; a Node program stopped in its child session,
+  stepped and run to its end; `node --test` stopped inside one test; TypeScript run by
+  `npx tsx` stopped on its own line through the source map; the adapter process gone
+  when the program ends.
+- `bridge/real_other_tests.rs`: `debug_start`, `debug_evaluate`, `debug_step`,
+  `debug_continue` and `debug_stop` over the bridge's wire for `go run .` and
+  `node app.js`, a conditional breakpoint in each.
+- `debug_ui/real_tests.rs`: both through the app's launcher (above).
+
+Not verified, or not there: the run markers and the Run and Debug rows of these
+languages were not looked at in the running app; Jest and Mocha commands are built by
+rule and were never run (Vitest and `node --test` shapes neither, beyond `node --test`
+under the debugger); a Vue application is not debugged (that is the browser's
+debugger, not Node's); a Go program under the debugger has no terminal and no input;
+js-debug gives no exit code; files an agent changes on disk reach gopls and the
+TypeScript server only once they are opened or saved in the editor, since no server is
+sent `workspace/didChangeWatchedFiles`; Rust stays as it was.
+
+### Language tools
+
+`code::tools` knows the tools the features above use, in three groups: Python
+(basedpyright, ruff, debugpy, pytest), Go (gopls, Delve) and TypeScript, JavaScript and
+Vue (vtsls, the Vue language server, js-debug). `survey(&Toolchain, folder)` says for
+each where it was found, looking the way the feature that uses it looks (the registry's
+`resolve` for a server, one run of the interpreter for what it can import, `go_tool`,
+`dap::find_js_debug`), and each group's base: `Ready` (the virtual environment's
+interpreter, `go`, `npm`), `NoEnvironment` (a Python that is not the checkout's) or
+`Missing`. `install(&[&Tool], &Toolchain)` gives the runs that install them, one per
+installer: `<python> -m pip install …` into the checkout's environment (`uv pip install
+--python <python> …` when the environment has no pip), `go install …@latest`,
+`npm install -g …`, and for js-debug a script that asks GitHub for the latest release's
+`js-debug-dap-*.tar.gz` and unpacks it in `~/.local/share`. Nothing is installed into a
+Python outside the project: without a virtual environment `install` refuses and
+`create_environment` gives the run that makes `.venv` (`uv venv --seed .venv` where uv
+is installed, else `python3 -m venv .venv`).
+
+The page (`code_insight/tools_page.rs`, page `code-tools`, "Language tools") is for the
+checkout in front, since an environment and a `node_modules` belong to a checkout. It
+lists each group with its base, each tool with where it was found or an Install button,
+"Install the N missing" per group, "Create .venv", and "Check again". An install is
+started with `run_ui::start_for_plugin` under the dock group "Tools"; the page follows
+the run in the registry, says which one failed, looks again and has code insight reopen
+the project's files, so a server that just arrived starts without a restart.
+
+A row keeps its status ("Installed", an Install button) at full width on the right and
+lets the text beside it give way: the name, what it is needed for, and where it was
+found as a truncated line of its own.
+
+When a project opens (and for the ones open when the app starts), a watcher in the same
+file looks at it once per run of the app: `tools::needed(folder)` reads which languages
+the folder shows (the files that name a Python project or `.py` files, `go.mod`,
+`package.json`, Vue among that package's dependencies; in the folder and the folders
+right inside it), and `tools::missing` keeps the tools of those languages that `survey`
+did not find. A test runner is never asked for. What is missing is said in a card of
+the notification stack (`notifications/tools_notice.rs`), one line per language, with
+"Show" (opens this page) and "Don't show again". The latter saves `{"quiet": true}` as
+the page's value for the project, and the watcher skips a quiet project; the page's
+checkbox "Tell me when this project's tools are missing" turns it back on. After an
+install the card is corrected or taken away, never raised anew.
+
+Verified: `code::tools` tests (lookup, the commands word for word, the refusals) and
+`run_ui/tests/tools.rs` on a real shell: the page opened from the project dialog, its
+groups and rows, the refusal without an environment and, with `SOCODE_TEST_INSTALL`
+(it downloads), `.venv` made and ruff installed into it and found; the card for a
+project with Python files and no tools, "Show" opening the page, and "Don't show again"
+saved and kept to on the next open. Not verified: the
+Go, npm and js-debug installs were never run (their commands are only compared as
+text) and `npm install -g` fails where the global folder needs root. The card and the
+page were looked at in a real window by the self-test's step 15 (`run.py --only tools`,
+not in the default run; pictures `tools-notice` and `tools-page`).

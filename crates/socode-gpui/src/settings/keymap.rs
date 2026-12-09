@@ -189,7 +189,8 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "workspace::NewTerminal" => "Terminal: New",
         "workspace::SplitTerminal" => "Terminal: Split Right",
         "workspace::ToggleTerminal" => "Terminal: Toggle Dock",
-        "file_editor::Find" => "Editor: Find",
+        // One shortcut finds in a file and in a conversation.
+        "file_editor::Find" | "transcript::Find" => "Editor: Find",
         "file_editor::NavigateBack" => "Editor: Back",
         "file_editor::NavigateForward" => "Editor: Forward",
         "file_editor::Replace" => "Editor: Replace",

@@ -30,19 +30,49 @@ pub(super) fn init(cx: &mut App) {
     launch::set_debugger(Rc::new(start), cx);
 }
 
-/// The program a file is debugged as: the checkout's interpreter on it.
+/// The program a file is debugged as: Python's interpreter or Node on it,
+/// or for Go the package it is in, its tests when it is a test file.
 pub(super) fn file_spawn(path: &str, checkout: &Checkout) -> Spawn {
-    let name = std::path::Path::new(path).file_name().map_or_else(
+    let file = std::path::Path::new(path);
+    let name = file.file_name().map_or_else(
         || path.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let mut cwd = PathBuf::from(&checkout.folder);
+    let words: Vec<&str> = match crate::editor_syntax::language_id(path) {
+        Some("go") => {
+            // Go builds a folder, not a file, and from inside its module.
+            if let Some(folder) = file.parent().filter(|folder| folder.is_dir()) {
+                cwd = folder.to_path_buf();
+            }
+            match socode_core::code::run::is_go_test_file(file) {
+                true => vec!["go", "test", "."],
+                false => vec!["go", "run", "."],
+            }
+        }
+        // Node runs TypeScript itself where it can; a project that has tsx
+        // runs it through that.
+        Some("typescript" | "typescriptreact") if has_tsx(file, &cwd) => {
+            vec!["npx", "--no-install", "tsx", path]
+        }
+        Some("javascript" | "typescript" | "typescriptreact") => vec!["node", path],
+        _ => vec!["python", path],
+    };
     Spawn {
         label: name,
-        command: "python".into(),
-        args: vec![path.to_owned()],
-        cwd: PathBuf::from(&checkout.folder),
+        command: words[0].to_owned(),
+        args: words[1..].iter().map(|word| word.to_string()).collect(),
+        cwd,
         env: Vec::new(),
     }
+}
+
+/// Whether tsx is installed for a file: in a `node_modules` beside it or
+/// above it, up to the checkout.
+fn has_tsx(file: &std::path::Path, checkout: &std::path::Path) -> bool {
+    (file.ancestors().skip(1))
+        .take_while(|folder| folder.starts_with(checkout))
+        .any(|folder| folder.join("node_modules/.bin/tsx").exists())
 }
 
 /// Debugs what `spawn` would run, with the debuggee in a terminal tab.
@@ -58,8 +88,9 @@ pub(super) fn start(mut spawn: Spawn, checkout: Checkout, window: &mut Window, c
     };
     if dap::derive(&spawn, &options).is_none() {
         let message = format!(
-            "\"{}\" cannot be debugged: only Python programs can for now.",
-            spawn.label
+            "\"{}\" cannot be debugged: there is a debugger for {}.",
+            spawn.label,
+            dap::DEBUGGABLE
         );
         show_notice(message, None, checkout, window, cx);
         return;

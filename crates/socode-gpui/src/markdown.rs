@@ -13,7 +13,10 @@ use gpui::{
     MouseButton, Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, div,
     prelude::*, px, rgb,
 };
-pub(crate) use search::{mark_row, mark_styles, row_text};
+pub(crate) use search::{
+    Marks, Matcher, SearchMark, Target, mark_row, mark_styles, mark_styles_counted, row_text,
+    search_background, search_segments,
+};
 
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = markdown, no_json)]
@@ -938,17 +941,14 @@ pub(crate) fn code_lines(
     fence: &Fence,
     range: Range<usize>,
     highlighted: Option<&HighlightedDocument>,
-    query: &str,
-    current: bool,
 ) -> Div {
-    code_lines_selected(fence, range, highlighted, query, current, None)
+    code_lines_selected(fence, range, highlighted, None, None)
 }
 pub(crate) fn code_lines_selected(
     fence: &Fence,
     range: Range<usize>,
     highlighted: Option<&HighlightedDocument>,
-    query: &str,
-    current: bool,
+    mut marks: Option<Marks>,
     selection: Option<TextSelection>,
 ) -> Div {
     let selection = selection.map(|selection| {
@@ -990,7 +990,9 @@ pub(crate) fn code_lines_selected(
                     )
                 })
                 .collect();
-            let styles = mark_styles(line, styles, query, current);
+            // A find's match is counted across the lines of the row.
+            let (styles, passed) = mark_styles_counted(line, styles, marks);
+            marks = marks.map(|marks| marks.after(passed));
             let text: SharedString = if line.is_empty() {
                 " ".into()
             } else {

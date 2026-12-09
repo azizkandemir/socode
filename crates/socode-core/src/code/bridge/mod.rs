@@ -32,6 +32,8 @@ mod tools;
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
+mod real_other_tests;
+#[cfg(test)]
 mod real_tests;
 #[cfg(test)]
 mod tests;
@@ -65,7 +67,7 @@ const MAX_SESSIONS: usize = 512;
 
 /// Said to the agent once, with the server.
 pub const INSTRUCTIONS: &str = "SOCode's code tools for this session's project: language \
-servers (code_*), runs (run_*) and the Python debugger (debug_*), the same ones the user sees \
+servers (code_*), runs (run_*) and the debugger for Python, Go and Node.js (debug_*), the same ones the user sees \
 in the app. Check your edits with code_diagnostics; find things with code_definition and \
 code_references instead of searching text; run tests with run_start and read them with \
 run_output; debug with debug_start and step from there. Paths are absolute or relative to \

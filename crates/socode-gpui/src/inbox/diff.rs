@@ -82,6 +82,7 @@ fn blocks(section: &str) -> Vec<Block> {
 }
 pub(super) fn models(diff: &Diff) -> Vec<DiffFile> {
     let sections = diff.patch.split("diff --git ").skip(1).collect::<Vec<_>>();
+    let paths: HashSet<&str> = diff.files.iter().map(|file| file.path.as_str()).collect();
     diff.files
         .iter()
         .enumerate()
@@ -90,7 +91,13 @@ pub(super) fn models(diff: &Diff) -> Vec<DiffFile> {
                 .iter()
                 .find(|section| patch_path(section).as_deref() == Some(file.path.as_str()))
                 .copied()
-                .or_else(|| sections.get(ix).copied())
+                // By position, unless that section is another file's: a
+                // truncated patch skips files.
+                .or_else(|| {
+                    sections.get(ix).copied().filter(|section| {
+                        patch_path(section).is_none_or(|path| !paths.contains(path.as_str()))
+                    })
+                })
                 .unwrap_or("");
             let binary = section.contains("Binary files ") || section.contains("GIT binary patch");
             DiffFile {
@@ -275,6 +282,19 @@ mod tests {
             additions,
             deletions,
         }
+    }
+
+    #[test]
+    fn a_file_left_out_of_a_truncated_patch_does_not_borrow_a_section() {
+        let diff = Diff {
+            files: vec![changed("big.md", 9, 0), changed("a.md", 1, 0)],
+            patch: "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -0,0 +1 @@\n+one\n".into(),
+            truncated: true,
+            ..Default::default()
+        };
+        let files = models(&diff);
+        assert!(files[0].too_large && files[0].blocks.is_empty());
+        assert!(!files[1].too_large && !files[1].blocks.is_empty());
     }
 
     #[test]

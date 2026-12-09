@@ -150,7 +150,8 @@ impl Sync {
             DocumentEvent::Changed { doc, text, version } => {
                 this.changed(&doc.path, text.clone(), *version)
             }
-            DocumentEvent::Saved { .. } => {}
+            // gopls and the like look at the folder again on a save.
+            DocumentEvent::Saved { doc, .. } => this.saved(&doc.path),
             DocumentEvent::Closed { doc } => this.closed(&doc.path, cx),
         });
         let shell = context::events(cx);
@@ -323,6 +324,13 @@ impl Sync {
             if let Some(found) = self.manager.document_diagnostics(path) {
                 *version = found.version;
             }
+        }
+    }
+
+    fn saved(&mut self, path: &Path) {
+        let open = (self.docs.get(path)).is_some_and(|doc| matches!(doc.phase, Phase::Open { .. }));
+        if open {
+            self.manager.saved(path);
         }
     }
 
@@ -610,18 +618,19 @@ mod tests {
         let saved = settings::InsightSettings::default();
         assert!(served(Path::new("/p/app.py"), &saved));
         assert!(!served(Path::new("/p/notes.md"), &saved));
-        // The other languages wait for the project to switch them on.
+        // Rust waits for the project to switch it on; the rest run unasked.
         let rust = settings::InsightSettings {
             languages: vec!["rust-analyzer".into()],
             ..Default::default()
         };
-        for other in ["/p/main.rs", "/p/main.go", "/p/app.ts", "/p/app.jsx"] {
-            assert!(!served(Path::new(other), &saved), "{other}");
-            assert_eq!(served(Path::new(other), &rust), other.ends_with(".rs"));
+        for other in ["/p/main.go", "/p/app.ts", "/p/app.jsx", "/p/App.vue"] {
+            assert!(served(Path::new(other), &saved), "{other}");
         }
-        let off = rust.for_manager().disabled_servers;
-        assert!(off.contains("gopls") && off.contains("typescript"));
-        assert!(!off.contains("rust-analyzer") && !off.contains("ruff"));
+        assert!(!served(Path::new("/p/main.rs"), &saved));
+        assert!(served(Path::new("/p/main.rs"), &rust));
+        let off = saved.for_manager().disabled_servers;
+        assert!(off.len() == 1 && off.contains("rust-analyzer"), "{off:?}");
+        assert!(rust.for_manager().disabled_servers.is_empty());
         assert!(!too_big("x = 1\n"));
         assert!(too_big(&"x".repeat(MAX_LINE_BYTES + 1)));
         assert!(too_big(&"x = 1\n".repeat(MAX_BYTES / 6 + 1)));

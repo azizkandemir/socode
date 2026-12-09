@@ -324,9 +324,15 @@ impl Model {
             .into_iter()
             .find(|session| session.id() == id)
     }
-    /// The session the columns show.
+    /// The session the columns show and the controls steer. Where the
+    /// debugger only launches the program (Node's), that is the session of
+    /// the process that runs, before it has stopped once too.
     pub(super) fn selected(&self) -> Arc<Session> {
-        self.find(self.session).unwrap_or_else(|| self.root.clone())
+        let session = self.find(self.session).unwrap_or_else(|| self.root.clone());
+        match session.is_launcher() {
+            true => session.lead().unwrap_or(session),
+            false => session,
+        }
     }
     pub(super) fn selected_frame_id(&self) -> Option<i64> {
         self.frame

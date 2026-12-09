@@ -28,6 +28,7 @@ mod debugging;
 mod insight;
 mod running;
 mod search;
+mod tools;
 
 type Cx = AsyncWindowContext;
 
@@ -83,6 +84,11 @@ impl Driver {
         let wanted = |part: &str| only.is_empty() || only.split(',').any(|name| name == part);
         if only.split(',').any(|name| name == "nodebugpy") {
             self.missing_adapter(cx).await;
+            return;
+        }
+        // Not in the default run: `--only tools`, in an empty environment.
+        if only.split(',').any(|name| name == "tools") {
+            self.tools(cx).await;
             return;
         }
         if wanted("insight") {

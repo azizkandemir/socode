@@ -9,4 +9,5 @@ pub mod run;
 pub mod services;
 pub mod spawn;
 pub mod toolchain;
+pub mod tools;
 pub mod wire;

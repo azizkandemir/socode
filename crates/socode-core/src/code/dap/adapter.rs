@@ -1,16 +1,20 @@
 //! The debug adapters the app knows and what each can debug. An adapter says
 //! how its process is started from a checkout's toolchain and turns a process
-//! to run into the launch request that debugs it. Only Python (debugpy) is
-//! here; another language is one more implementation of `Adapter` in the
-//! registry.
+//! to run into the launch request that debugs it. Python (debugpy) is here;
+//! Go (Delve) and Node.js (js-debug) are in `delve.rs` and `js_debug.rs`.
+//! Another language is one more implementation of `Adapter` in the registry.
 use super::breakpoints::ExceptionFilters;
 use super::client::{AdapterStart, Transport};
+use super::delve::Delve;
+use super::js_debug::JsDebug;
 use super::types::DapError;
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
 use serde_json::{json, Map, Value};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 /// Where the debuggee's input and output go.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,13 +105,82 @@ pub trait Adapter: Send + Sync {
         None
     }
 
-    /// Where a child session with this configuration connects.
+    /// Where a child session with this configuration connects, when the
+    /// configuration says so. Without it a child connects where its parent
+    /// did: the adapter serves all its sessions on one port.
     fn child_endpoint(&self, _configuration: &Map<String, Value>) -> Option<(String, u16)> {
         None
     }
+
+    /// Whether the session that launches only starts the program, and the
+    /// debugging of it happens in child sessions the adapter asks for, as
+    /// with js-debug. Such a session never stops and has no threads.
+    fn launcher(&self) -> bool {
+        false
+    }
+
+    /// The languages (as the editor names them) whose files this adapter
+    /// can hold breakpoints in.
+    fn languages(&self) -> &'static [&'static str];
 }
 
-static ADAPTERS: [&dyn Adapter; 1] = [&Debugpy];
+static ADAPTERS: [&dyn Adapter; 3] = [&Debugpy, &Delve, &JsDebug];
+
+/// What can be debugged, to finish "there is a debugger for ...".
+pub const DEBUGGABLE: &str = "Python, Go and Node.js programs";
+
+/// Whether some adapter holds breakpoints in files of `language`.
+pub fn debugs(language: &str) -> bool {
+    ADAPTERS
+        .iter()
+        .any(|adapter| adapter.languages().contains(&language))
+}
+
+/// A port nothing listens on, for an adapter that is told where to listen.
+/// It is free when asked and the adapter takes it a moment later, so one
+/// given out is not given again soon: the system may well name the same
+/// port twice in that moment, and two sessions starting together would
+/// then talk to each other's adapter.
+pub(super) fn free_port() -> Result<u16, DapError> {
+    static RECENT: Mutex<VecDeque<u16>> = Mutex::new(VecDeque::new());
+    const REMEMBERED: usize = 64;
+    let mut recent = RECENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut last = None;
+    for _ in 0..REMEMBERED * 2 {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|listener| listener.local_addr())
+            .map(|address| address.port())
+            .map_err(|error| DapError::Start(format!("No local port is free: {error}.")))?;
+        last = Some(port);
+        if !recent.contains(&port) {
+            break;
+        }
+    }
+    let port = last.ok_or_else(|| DapError::Start("No local port is free.".into()))?;
+    if recent.len() == REMEMBERED {
+        recent.pop_front();
+    }
+    recent.push_back(port);
+    Ok(port)
+}
+
+/// The last part of a command's path, without `.exe`.
+pub(super) fn command_name(command: &str) -> &str {
+    file_name(command)
+}
+
+/// A spawn's environment as a launch request carries it.
+pub(super) fn env_object(spawn: &Spawn) -> Value {
+    Value::Object(
+        spawn
+            .env
+            .iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect(),
+    )
+}
 
 pub fn adapters() -> &'static [&'static dyn Adapter] {
     &ADAPTERS
@@ -284,6 +357,10 @@ impl Adapter for Debugpy {
         let host = connect.get("host").and_then(Value::as_str)?;
         let port = connect.get("port").and_then(Value::as_u64)?;
         Some((host.to_string(), u16::try_from(port).ok()?))
+    }
+
+    fn languages(&self) -> &'static [&'static str] {
+        &["python"]
     }
 }
 
@@ -511,7 +588,7 @@ mod tests {
     #[test]
     fn other_runs_cannot_be_debugged() {
         let cases: &[(&str, &[&str])] = &[
-            ("node", &["server.js"]),
+            ("node", &["-e", "1"]),
             ("python", &[]),
             ("python", &["-"]),
             ("python", &["-m"]),
@@ -554,7 +631,8 @@ mod tests {
     #[test]
     fn exception_filters_and_child_endpoints_are_debugpys() {
         let adapter = adapter(DEBUGPY).unwrap();
-        assert!(adapters().len() == 1 && super::adapter("delve").is_none());
+        assert!(adapters().len() == 3 && super::adapter("lldb").is_none());
+        assert!(debugs("go") && debugs("typescript") && !debugs("rust"));
         assert_eq!(
             adapter.exception_filters(&ExceptionFilters::default()),
             ["uncaught"]

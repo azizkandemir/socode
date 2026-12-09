@@ -16,6 +16,7 @@ mod symbol_search;
 mod sync;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod tools_page;
 mod usages;
 
 use gpui::{App, AppContext, Entity, Global};
@@ -48,6 +49,7 @@ pub(crate) fn init_with(manager: lsp::Manager, cx: &mut App) {
     symbol_search::register(cx);
     chip::register(cx);
     settings::register(cx);
+    tools_page::register(cx);
 }
 
 fn manager(cx: &App) -> Option<lsp::Manager> {

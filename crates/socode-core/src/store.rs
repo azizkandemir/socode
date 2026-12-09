@@ -1,6 +1,8 @@
 //! Session storage. Desktop launches use SOCode's existing schema directly.
 mod app_access;
 pub mod backup;
+mod claude_import;
+pub use claude_import::{read_claude_export, ClaudeImport};
 mod contributions;
 mod managed_sessions;
 mod monocode_import;

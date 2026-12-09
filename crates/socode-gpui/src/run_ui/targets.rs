@@ -252,20 +252,24 @@ pub(super) fn choices(checkout: &Checkout, context: &RunContext, cx: &App) -> Ch
 }
 
 /// The editor's run marker as the core's runnable. Tests only count in a
-/// file the test runners collect; the main guard counts in any Python file
-/// and is named after it.
+/// file the test runners collect; an entry point counts in any file of its
+/// language and is named after the file.
 pub(crate) fn core_runnable(path: &Path, found: &symbols::Runnable) -> Option<Runnable> {
     use symbols::RunnableKind as Found;
-    let test_file = run::is_python_test_file(path);
+    let file_name = || Some(path.file_name()?.to_string_lossy().into_owned());
     let (kind, name) = match found.kind {
-        Found::TestFunction | Found::TestMethod if test_file => {
+        Found::TestFunction | Found::TestMethod if run::is_python_test_file(path) => {
             (RunnableKind::PythonTestFunction, found.name.clone())
         }
-        Found::TestClass if test_file => (RunnableKind::PythonTestClass, found.name.clone()),
-        Found::Main => (
-            RunnableKind::PythonMain,
-            path.file_name()?.to_string_lossy().into_owned(),
-        ),
+        Found::TestClass if run::is_python_test_file(path) => {
+            (RunnableKind::PythonTestClass, found.name.clone())
+        }
+        Found::Main => (RunnableKind::PythonMain, file_name()?),
+        Found::GoTest if run::is_go_test_file(path) => (RunnableKind::GoTest, found.name.clone()),
+        // A test file's `main` is not what `go run` starts.
+        Found::GoMain if !run::is_go_test_file(path) => (RunnableKind::GoMain, file_name()?),
+        Found::JsTest if run::is_js_test_file(path) => (RunnableKind::JsTest, found.name.clone()),
+        Found::JsSuite if run::is_js_test_file(path) => (RunnableKind::JsSuite, found.name.clone()),
         _ => return None,
     };
     Some(Runnable {
@@ -280,6 +284,15 @@ pub(crate) fn core_runnable(path: &Path, found: &symbols::Runnable) -> Option<Ru
 pub(super) fn qualified(runnable: &Runnable) -> Option<String> {
     match runnable.kind {
         RunnableKind::PythonMain | RunnableKind::GoMain | RunnableKind::RustMain => None,
+        // A JavaScript test's full name is its suites' titles and its own,
+        // a space between, which is how the runners match it.
+        RunnableKind::JsTest | RunnableKind::JsSuite => Some(
+            (runnable.class_name.iter())
+                .flat_map(|suites| suites.split(run::JS_SUITE_SEPARATOR))
+                .chain([runnable.name.as_str()])
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
         _ => Some(match &runnable.class_name {
             Some(classes) if !classes.is_empty() => format!("{classes}::{}", runnable.name),
             _ => runnable.name.clone(),

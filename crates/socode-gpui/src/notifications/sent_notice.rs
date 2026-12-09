@@ -39,6 +39,14 @@ impl NoticeKind {
         color: 0x93c5fd,
         title: "Plugin",
     };
+    /// What an import into Chats brought in (`shell::chats_import`).
+    pub(crate) const CHATS_IMPORT: Self = Self {
+        id: "chats-imported",
+        close: "chats-imported-close",
+        icon: "chat",
+        color: 0x34d399,
+        title: "Imported from claude.ai",
+    };
     pub(crate) const PROJECT_SLEEP: Self = Self {
         id: "project-slept",
         close: "project-slept-close",

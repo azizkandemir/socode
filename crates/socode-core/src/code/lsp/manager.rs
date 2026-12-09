@@ -47,6 +47,8 @@ const REACHED_LIMIT: usize = 4096;
 /// The server gave up on a request because the document moved on.
 const CONTENT_MODIFIED: i64 = -32801;
 const SERVER_CANCELLED: i64 = -32802;
+/// The registry id of the server the Vue server's questions are passed to.
+const TYPESCRIPT: &str = "typescript";
 /// How long a server started for an agent is kept after its last use by
 /// that agent, whatever the idle period says.
 pub const LEASE_PERIOD: Duration = Duration::from_secs(15 * 60);
@@ -384,6 +386,7 @@ impl Drop for Shared {
 /// A server and document picked for one question.
 struct Target {
     id: ServerId,
+    role: Role,
     /// The server's registry id, as its diagnostics are tagged.
     name: &'static str,
     client: Arc<Client>,
@@ -591,7 +594,7 @@ impl Shared {
         };
         let found = entry
             .spec
-            .resolve(&entry.key.toolchain, explicit.as_deref());
+            .resolve(&entry.key.toolchain, explicit.as_deref(), &entry.key.root);
         let Some((program, args)) = found else {
             entry.phase = Phase::ToolNotFound;
             state.status_changed(id);
@@ -816,6 +819,17 @@ impl Shared {
             }
             other => other,
         };
+        let event = match event {
+            ClientEvent::TypeScriptRequest {
+                id: request,
+                command,
+                arguments,
+            } => {
+                self.pass_to_typescript(id, generation, request, command, arguments);
+                return;
+            }
+            other => other,
+        };
         let mut state = self.state();
         let Some(entry) = state
             .entries
@@ -825,7 +839,7 @@ impl Shared {
             return;
         };
         match event {
-            ClientEvent::Diagnostics { .. } => {}
+            ClientEvent::Diagnostics { .. } | ClientEvent::TypeScriptRequest { .. } => {}
             ClientEvent::ProgressBegin { token, title } => {
                 entry.progress.retain(|(known, _)| *known != token);
                 entry.progress.push((token, title));
@@ -858,6 +872,81 @@ impl Shared {
                 }
             }
         }
+    }
+
+    /// Asks the TypeScript server beside server `id` what that server (the
+    /// Vue one) wants to know, and hands the answer back. The Vue server has
+    /// no TypeScript of its own: it sees a component's props, slots and
+    /// names through the TypeScript server's plugin, by way of its client.
+    /// Without a TypeScript server the answer is `null`, which it expects.
+    fn pass_to_typescript(
+        self: &Arc<Self>,
+        id: ServerId,
+        generation: u64,
+        request: Value,
+        command: String,
+        arguments: Value,
+    ) {
+        let weak = Arc::downgrade(self);
+        let timeout = self.options.request_timeout;
+        let work = move || {
+            let deadline = Instant::now() + timeout;
+            // The two start together, so the TypeScript server may still be
+            // in its handshake when the first question comes.
+            let (asker, peer) = loop {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let state = shared.state();
+                let Some(entry) = (state.entries.get(&id))
+                    .filter(|entry| entry.generation == generation && entry.live())
+                else {
+                    return;
+                };
+                let beside = |other: &&Entry| {
+                    other.spec.id == TYPESCRIPT
+                        && other.key.root == entry.key.root
+                        && other.key.toolchain == entry.key.toolchain
+                };
+                let peer = state.entries.values().find(beside);
+                let waiting = entry.client.is_none()
+                    || peer.is_some_and(|peer| matches!(peer.phase, Phase::Starting));
+                if !waiting || Instant::now() >= deadline {
+                    let Some(asker) = entry.client.clone() else {
+                        return;
+                    };
+                    break (asker, peer.and_then(|peer| peer.running().cloned()));
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                drop(
+                    shared
+                        .changed
+                        .wait_timeout(state, left.min(Duration::from_millis(200))),
+                );
+            };
+            let answer = peer.and_then(|peer| {
+                let params = json!({
+                    "command": "typescript.tsserverRequest",
+                    "arguments": [command, arguments],
+                });
+                peer.request(
+                    "workspace/executeCommand",
+                    params,
+                    timeout,
+                    &CancelToken::new(),
+                )
+                .ok()
+            });
+            let body = answer
+                .and_then(|answer| answer.get("body").cloned())
+                .unwrap_or(Value::Null);
+            // Sent as it came: one argument holding the pair.
+            asker.notify("tsserver/response", json!([[request, body]]));
+        };
+        // Without a thread the question stays open; the Vue server gives it up.
+        let _ = std::thread::Builder::new()
+            .name("lsp-vue-bridge".into())
+            .spawn(work);
     }
 
     /// A file's text: an open document's, else what is on disk.
@@ -1065,6 +1154,7 @@ impl Shared {
                     Some(client) if client.provides(provider) => {
                         found = Some(Target {
                             id: *id,
+                            role: entry.spec.role,
                             name: entry.spec.id,
                             client: client.clone(),
                             text: document.text.clone(),
@@ -1123,12 +1213,34 @@ impl Shared {
             entry.last_used = now;
             found.push(Target {
                 id,
+                role: entry.spec.role,
                 name: entry.spec.id,
                 client,
                 text: text.clone(),
                 uri: path_to_uri(path),
             });
         }
+        found
+    }
+
+    /// The document's other running insight servers that offer `provider`,
+    /// in the order they are asked after `first`. A Vue file has two: the
+    /// TypeScript server for its script and the Vue server for the rest.
+    fn others(&self, path: &Path, provider: &str, first: ServerId) -> Vec<Target> {
+        // Nearly every document has one insight server: no second look.
+        let several = {
+            let state = self.state();
+            let servers = state.documents.get(path).map(|document| &document.servers);
+            let insight = |id: &&ServerId| {
+                (state.entries.get(id)).is_some_and(|entry| entry.spec.role == Role::Insight)
+            };
+            servers.into_iter().flatten().filter(insight).count() > 1
+        };
+        if !several {
+            return Vec::new();
+        }
+        let mut found = self.targets(path, provider);
+        found.retain(|target| target.id != first && target.role == Role::Insight);
         found
     }
 

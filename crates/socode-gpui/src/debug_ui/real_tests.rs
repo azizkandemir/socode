@@ -141,3 +141,133 @@ fn a_script_is_debugged_through_the_launcher_with_the_real_debugpy(cx: &mut Test
     services().dap().remove(id);
     breakpoints::store().clear(Some(&script));
 }
+
+/// A program of another language through the same path: started from its
+/// file, stopped on a breakpoint, its locals read from the rows, stepped
+/// and run to its end.
+fn debug_a_file(
+    cx: &mut TestAppContext,
+    name: &str,
+    text: &str,
+    others: &[(&str, &str)],
+    line: u32,
+    locals: &[(&str, &str)],
+) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        crate::input::bind(cx);
+        crate::file_editor::bind(cx);
+        crate::popover::bind(cx);
+        super::init(cx);
+    });
+    let (window, _, _) = Shell::test_window(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let file = folder.join(name);
+    std::fs::write(&file, text).unwrap();
+    for (name, text) in others {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    breakpoints::store().set(&file, Breakpoint::at(line));
+    let checkout = Checkout {
+        project: PROJECT.into(),
+        folder: folder.to_string_lossy().into_owned(),
+    };
+    let spawn = file_spawn(&file.to_string_lossy(), &checkout);
+    assert!(visual.update(|window, cx| launch::debug(spawn, checkout, window, cx)));
+
+    let mut found = None;
+    wait(visual, "the session", |cx| {
+        found = cx.update(|_, cx| {
+            let models = sessions::debugger(cx)?.read(cx).models();
+            (models.into_iter()).find(|model| model.read(cx).root().request().cwd == folder)
+        });
+        found.is_some()
+    });
+    let model = found.unwrap();
+    let stopped_on = |line: u32, cx: &mut VisualTestContext| {
+        model.read_with(cx, |model, _| {
+            let state = model.selected().state();
+            state
+                .stop()
+                .is_some_and(|stop| stop.line == Some(line) && stop.path.as_ref() == Some(&file))
+        })
+    };
+    wait(visual, "the breakpoint", |cx| stopped_on(line, cx));
+    let marked = visual.update(|_, cx| code_editor::hub(cx).read(cx).line_decorations(&file));
+    assert_eq!(
+        marked.iter().map(|mark| mark.row).collect::<Vec<_>>(),
+        [line as usize - 1]
+    );
+    let local = |name: &str, cx: &mut VisualTestContext| {
+        model.read_with(cx, |model, _| {
+            (model.var_rows.iter())
+                .find(|row| row.name.as_ref() == name)
+                .map(|row| row.value.to_string())
+        })
+    };
+    for (name, value) in locals {
+        wait(visual, "the locals", |cx| local(name, cx).is_some());
+        assert_eq!(local(name, visual).as_deref(), Some(*value), "{name}");
+    }
+
+    assert!(visual.update(|_, cx| sessions::act(Control::StepOver, cx)));
+    wait(visual, "the step", |cx| stopped_on(line + 1, cx));
+    assert!(visual.update(|_, cx| sessions::act(Control::Continue, cx)));
+    wait(visual, "the end", |cx| {
+        model.read_with(cx, |model, _| model.root().state().is_terminated())
+    });
+    // What it printed is in its terminal tab, or in the console when the
+    // debugger gives the program no terminal.
+    wait(visual, "the program's output", |cx| {
+        model.read_with(cx, |model, cx| {
+            let terminal =
+                (model.terminal()).is_some_and(|run| run.read(cx).tail().contains("total 42"));
+            terminal || (model.console.iter()).any(|line| line.text.contains("total 42"))
+        })
+    });
+    wait(visual, "the marks to go", |cx| {
+        cx.update(|_, cx| {
+            code_editor::hub(cx)
+                .read(cx)
+                .line_decorations(&file)
+                .is_empty()
+        })
+    });
+    let id = model.read_with(visual, |model, _| model.root().id());
+    services().dap().remove(id);
+}
+
+/// With `SOCODE_TEST_GO_BIN` naming a folder with `dlv`, which `GOBIN`
+/// must name too so that the app finds it there.
+#[gpui::test]
+fn a_go_program_is_debugged_through_the_launcher_with_the_real_delve(cx: &mut TestAppContext) {
+    if std::env::var_os("SOCODE_TEST_GO_BIN").is_none() {
+        return;
+    }
+    let text = "package main\n\nimport \"fmt\"\n\nfunc work(n int) int {\n\ttotal := n * 2\n\tfmt.Println(\"total\", total)\n\treturn total\n}\n\nfunc main() {\n\twork(21)\n}\n";
+    let module = [("go.mod", "module example.com/sample\n\ngo 1.21\n")];
+    debug_a_file(
+        cx,
+        "main.go",
+        text,
+        &module,
+        7,
+        &[("n", "21"), ("total", "42")],
+    );
+}
+
+/// With `SOCODE_TEST_JS_DEBUG` naming js-debug's `dapDebugServer.js`,
+/// which `SOCODE_JS_DEBUG` must name too so that the app finds it.
+#[gpui::test]
+fn a_node_program_is_debugged_through_the_launcher_with_the_real_js_debug(cx: &mut TestAppContext) {
+    if std::env::var_os("SOCODE_TEST_JS_DEBUG").is_none() {
+        return;
+    }
+    let text = "function work(n) {\n  const total = n * 2;\n  console.log('total', total);\n  return total;\n}\n\nwork(21);\n";
+    debug_a_file(cx, "app.js", text, &[], 3, &[("n", "21"), ("total", "42")]);
+}

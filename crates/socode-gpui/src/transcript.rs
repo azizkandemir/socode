@@ -2,6 +2,7 @@ pub(crate) mod attachments;
 pub(crate) mod burst;
 pub(crate) mod dates;
 mod drafts;
+pub(crate) mod find;
 #[cfg(test)]
 mod follow_tests;
 pub(crate) mod git_turns;
@@ -742,6 +743,10 @@ pub(crate) struct TranscriptView {
     /// Finished replies fold their work under "worked for".
     fold_work: bool,
     search_match: Option<(usize, String)>,
+    /// The find bar, once it has been opened.
+    find: Option<find::FindBar>,
+    /// What the rows mark this frame: the find's matches, or a saved hit's.
+    mark: Option<markdown::SearchMark>,
     highlights: HashMap<u64, Option<Arc<HighlightedDocument>>>,
     highlighting: HashSet<u64>,
     highlight_queue: VecDeque<Arc<Fence>>,
@@ -842,6 +847,8 @@ impl TranscriptView {
         self.scroll_bound = false;
     }
     pub(crate) fn reveal_search(&mut self, row: usize, query: &str, cx: &mut Context<Self>) {
+        // A saved hit's marks replace an open find's.
+        self.forget_find();
         if row < self.history_start {
             self.history_search = Some((row, query.into()));
             self.list.pause_following_tail();
@@ -2530,6 +2537,8 @@ impl TranscriptView {
             collapse_groups: false,
             fold_work: true,
             search_match: None,
+            find: None,
+            mark: None,
             highlights: HashMap::new(),
             highlighting: HashSet::new(),
             highlight_queue: VecDeque::new(),
@@ -3095,6 +3104,7 @@ impl TranscriptView {
             start
         };
         self.rebuild(start, cx);
+        self.find_source_changed(start, cx);
     }
     fn rebuild(&mut self, start: usize, cx: &mut Context<Self>) {
         self.rebuild_rows(start, cx);
@@ -3665,22 +3675,7 @@ impl TranscriptView {
                     paced.words(word_cursor, now);
                 }
             } else {
-                let text_rows = if let Some(text) = display_text {
-                    let mut transcript = socode_core::transcript::Transcript::default();
-                    transcript.begin("user");
-                    transcript.append(&text);
-                    transcript
-                        .rows
-                        .into_iter()
-                        .map(|row| row.text)
-                        .collect::<Vec<_>>()
-                } else {
-                    self.source[at..end]
-                        .iter()
-                        .filter(|r| r.role != "mono-system")
-                        .map(|row| row.text.clone())
-                        .collect()
-                };
+                let text_rows = self.plain_chunks(at, end, display_text);
                 if role == "user" {
                     user_link = text_rows.iter().enumerate().find_map(|(chunk, text)| {
                         parse_user_message_link(text).map(|link| (chunk, Arc::new(link)))
@@ -4052,6 +4047,7 @@ impl TranscriptView {
             }
         }
         self.prune_reveals(now);
+        self.find_rows_changed();
     }
     fn prune_reveals(&mut self, now: Instant) {
         let latest = self
@@ -4637,10 +4633,7 @@ impl TranscriptView {
                         &fence,
                         lines,
                         self.highlights.get(&key).and_then(|v| v.as_deref()),
-                        self.search_match.as_ref().map_or("", |(_, q)| q.as_str()),
-                        self.search_match
-                            .as_ref()
-                            .is_some_and(|(start, _)| *start == self.rows[ix].key.0),
+                        self.mark.as_ref().map(|mark| mark.marks(self.rows[ix].key)),
                         self.text_selection(
                             self.rows[ix].key,
                             self.messages[self.rows[ix].message].start,
@@ -4958,7 +4951,14 @@ impl TranscriptView {
                                 .line_height(px(20.))
                                 .text_color(content(0.7))
                                 .when(!open, |d| d.max_h(px(80.)).overflow_hidden())
-                                .child(note.text.clone()),
+                                .child(
+                                    gpui::StyledText::new(SharedString::from(note.text.clone()))
+                                        .with_highlights(markdown::mark_styles(
+                                            &note.text,
+                                            Vec::new(),
+                                            self.mark.as_ref().map(|mark| mark.marks(row.key)),
+                                        )),
+                                ),
                         )
                     })
                     .when(long, |d| {
@@ -5210,6 +5210,11 @@ impl TranscriptView {
                 div()
                     .relative()
                     .w_full()
+                    // A find marks the whole row of a call whose caption matches.
+                    .when_some(self.find_tool_mark(message_start), |d, current| {
+                        d.rounded(px(6.))
+                            .bg(markdown::search_background(current).opacity(0.5))
+                    })
                     .when(group.is_some(), |d| {
                         d.pl(px(crate::activity::TILE_RAIL_INDENT))
                             .child(crate::activity::tile_rail(tail))
@@ -5476,12 +5481,7 @@ impl TranscriptView {
                                                 } else {
                                                     Vec::new()
                                                 },
-                                                self.search_match
-                                                    .as_ref()
-                                                    .map_or("", |(_, q)| q.as_str()),
-                                                self.search_match.as_ref().is_some_and(
-                                                    |(start, _)| *start == message_start,
-                                                ),
+                                                self.mark.as_ref().map(|mark| mark.marks(row.key)),
                                             ));
                                         let layout = styled.layout().clone();
                                         let child = styled.into_any_element();
@@ -5964,8 +5964,9 @@ impl Render for TranscriptView {
         for reveal in self.reveals.values_mut() {
             reveal.fades.advance(self.frame_now);
         }
+        self.sync_search_mark();
         self.markdown_cache
-            .begin_frame(&self.file_link_base, &self.search_match);
+            .begin_frame(&self.file_link_base, &self.mark);
         self.begin_measurements(window, cx);
         if let Some(focus) = self.render_subagent_focus(window, cx) {
             return focus;
@@ -6087,6 +6088,7 @@ impl Render for TranscriptView {
                         let _ = after.update(cx, |this, cx| {
                             this.update_jump(cx);
                             this.update_outline(cx);
+                            this.settle_find(cx);
                         });
                     },
                     |bounds, _, window, _| paint_edge_fade(bounds, false, window),
@@ -6100,6 +6102,7 @@ impl Render for TranscriptView {
             .children(self.selection_menu(cx))
             .child(self.link_overlays(cx))
             .children(self.work_item_card(window, cx))
+            .children(self.find_bar(cx))
             .when(self.show_jump, |d| {
                 // Centered, or the column's right end when the commit pill
                 // takes the left.

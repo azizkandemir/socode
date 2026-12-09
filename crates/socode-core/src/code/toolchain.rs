@@ -1,6 +1,9 @@
 //! Where a checkout's tools are: its Python interpreter, and the language
-//! servers and debug adapters installed for it. Nothing is ever downloaded;
-//! a tool that is not found is reported by name so the user can install it.
+//! servers and debug adapters installed for it, in its virtual environment,
+//! in a Node package's `node_modules/.bin`, where `go install` puts programs
+//! or on the path. Nothing is downloaded from here; a tool that is not found
+//! is reported by name, and `code::tools` has the command that installs it
+//! for when the user asks.
 use crate::terminal_setup::{find_venv, TerminalSetup, Venv};
 use std::path::{Path, PathBuf};
 
@@ -108,6 +111,46 @@ impl Toolchain {
         }
         std::env::split_paths(&self.search_path).find_map(|folder| executable(&folder, name))
     }
+
+    /// A variable of the project's terminal environment, else the app's own.
+    pub fn variable(&self, name: &str) -> Option<String> {
+        (self.environment.iter())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(name).ok())
+            .filter(|value| !value.is_empty())
+    }
+
+    /// A tool a Node package installs: in `node_modules/.bin` of `folder` or
+    /// of a folder above it, no further up than the repository's top, then
+    /// as any other tool.
+    pub fn node_tool(&self, folder: &Path, name: &str) -> Option<PathBuf> {
+        for at in folder.ancestors() {
+            if let Some(found) = executable(&at.join("node_modules").join(".bin"), name) {
+                return Some(found);
+            }
+            if at.join(".git").exists() {
+                break;
+            }
+        }
+        self.tool(None, name)
+    }
+
+    /// A tool `go install` builds: on the path, else in `GOBIN`, in the
+    /// `bin` of each `GOPATH` entry, or in `~/go/bin`, which is where it
+    /// lands when none of those is set and is rarely on the path.
+    pub fn go_tool(&self, name: &str) -> Option<PathBuf> {
+        if let Some(found) = self.tool(None, name) {
+            return Some(found);
+        }
+        let mut folders: Vec<PathBuf> = Vec::new();
+        folders.extend(self.variable("GOBIN").map(PathBuf::from));
+        if let Some(paths) = self.variable("GOPATH") {
+            folders.extend(std::env::split_paths(&paths).map(|path| path.join("bin")));
+        }
+        folders.extend(crate::accounts::home().map(|home| home.join("go").join("bin")));
+        folders.iter().find_map(|folder| executable(folder, name))
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +198,59 @@ mod tests {
             .environment
             .iter()
             .any(|(key, value)| key == "PATH" && value == &toolchain.search_path));
+    }
+
+    #[test]
+    fn node_and_go_tools_are_found_where_their_installers_put_them() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let package = repo.join("web/app");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        touch(&root.path().join("node_modules/.bin/vtsls"));
+        touch(&repo.join("node_modules/.bin/vue-language-server"));
+        touch(&package.join("node_modules/.bin/vtsls"));
+        touch(&root.path().join("path/gopls"));
+        touch(&root.path().join("gobin/dlv"));
+        touch(&root.path().join("gopath/bin/staticcheck"));
+        let mut toolchain = Toolchain {
+            venv: None,
+            search_path: root.path().join("path").to_string_lossy().into_owned(),
+            environment: vec![
+                (
+                    "GOBIN".into(),
+                    root.path().join("gobin").to_string_lossy().into_owned(),
+                ),
+                (
+                    "GOPATH".into(),
+                    root.path().join("gopath").to_string_lossy().into_owned(),
+                ),
+            ],
+        };
+        // The nearest package first, then the folders above it.
+        assert_eq!(
+            toolchain.node_tool(&package.join("src"), "vtsls"),
+            Some(package.join("node_modules/.bin/vtsls"))
+        );
+        assert_eq!(
+            toolchain.node_tool(&package, "vue-language-server"),
+            Some(repo.join("node_modules/.bin/vue-language-server"))
+        );
+        // Never above the repository's top.
+        assert_eq!(toolchain.node_tool(&repo.join("docs"), "vtsls"), None);
+        assert_eq!(
+            toolchain.go_tool("gopls"),
+            Some(root.path().join("path/gopls"))
+        );
+        assert_eq!(
+            toolchain.go_tool("dlv"),
+            Some(root.path().join("gobin/dlv"))
+        );
+        assert_eq!(
+            toolchain.go_tool("staticcheck"),
+            Some(root.path().join("gopath/bin/staticcheck"))
+        );
+        toolchain.environment.clear();
+        assert_eq!(toolchain.variable("GOBIN_OF_NOBODY"), None);
     }
 
     #[test]

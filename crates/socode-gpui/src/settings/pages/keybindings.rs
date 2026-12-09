@@ -315,7 +315,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         command: "Editor: Find",
         keys: "⌘F",
-        when: "editorFocus",
+        when: "editorFocus || sessionFocus",
         fixed: false,
     },
     Binding {

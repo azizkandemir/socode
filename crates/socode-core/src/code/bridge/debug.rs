@@ -10,7 +10,7 @@ use crate::code::dap::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_FRAMES: usize = 12;
 const MAX_LOCALS: usize = 40;
@@ -43,7 +43,8 @@ fn session(call: &Call) -> Result<Arc<Session>, String> {
     if let Some(id) = call.number("session")? {
         return manager
             .get(id)
-            .filter(|session| visible(call, session))
+            .filter(|session| visible(call, &top(call, session)))
+            .map(|session| session.lead().unwrap_or(session))
             .ok_or_else(|| {
                 format!("There is no debug session {id} in this project. See debug_sessions.")
             });
@@ -58,9 +59,74 @@ fn session(call: &Call) -> Result<Arc<Session>, String> {
         .or_else(|| sessions.iter().rev().find(alive))
         .or_else(|| sessions.last())
         .cloned()
+        // Where a debugger only launches the program (Node's), the session
+        // to read and steer is the one of the process that runs.
+        .map(|session| session.lead().unwrap_or(session))
         .ok_or_else(|| {
             "There is no debug session in this project. Start one with debug_start.".into()
         })
+}
+
+/// The session a tool's session was started as: itself, or the one above
+/// the subprocess it is.
+fn top(call: &Call, session: &Arc<Session>) -> Arc<Session> {
+    let manager = call.services.dap();
+    let mut top = session.clone();
+    while let Some(parent) = top.parent().and_then(|id| manager.get(id)) {
+        top = parent;
+    }
+    top
+}
+
+/// Waits for `root`'s program to stop or end, and gives the session that
+/// did: with a debugger that only launches, a stop is in a session under
+/// `root`, and which one is not known before it happens.
+fn settle(
+    call: &Call,
+    root: &Arc<Session>,
+    wait: Duration,
+) -> (Arc<Session>, Result<SessionState, DapError>) {
+    if !root.is_launcher() {
+        let outcome = root.wait_for_stop_unless(wait, call.abandoned);
+        return (root.clone(), outcome);
+    }
+    let deadline = Instant::now() + wait;
+    loop {
+        let lead = root.lead();
+        if let Some(lead) = &lead {
+            let state = lead.state();
+            if state.stop().is_some() {
+                return (lead.clone(), Ok(state));
+            }
+        }
+        let state = root.state();
+        if state.is_terminated() {
+            return (root.clone(), Ok(state));
+        }
+        if Instant::now() >= deadline || (call.abandoned)() {
+            return (
+                lead.unwrap_or_else(|| root.clone()),
+                Err(DapError::StillRunning),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `outcome` of letting `session` run, or, when it was one process of a
+/// program that goes on without it, what the program did next.
+fn followed(
+    call: &Call,
+    session: Arc<Session>,
+    outcome: Result<SessionState, DapError>,
+    wait: Duration,
+) -> (Arc<Session>, Result<SessionState, DapError>) {
+    let root = top(call, &session);
+    let over = matches!(outcome, Ok(SessionState::Terminated { .. }));
+    if over && root.is_launcher() && root.id() != session.id() {
+        return settle(call, &root, wait);
+    }
+    (session, outcome)
 }
 
 /// The session, if this agent is the one steering it.
@@ -226,10 +292,17 @@ fn ended(call: &Call, session: &Session, exit_code: Option<i32>) -> String {
     if let Some(failure) = session.failure() {
         text.push_str(&format!("\nIt could not start: {failure}"));
     }
-    if let Some(output) = new_output(call, session) {
-        text.push('\n');
-        text.push_str(&output);
+    // A program's processes each print in their own session.
+    fn outputs(call: &Call, session: &Session, text: &mut String) {
+        if let Some(output) = new_output(call, session) {
+            text.push('\n');
+            text.push_str(&output);
+        }
+        for child in session.children() {
+            outputs(call, &child, text);
+        }
     }
+    outputs(call, session, &mut text);
     text
 }
 
@@ -294,7 +367,7 @@ pub(super) fn start(call: &Call) -> Result<String, String> {
         .dap()
         .start(&spawn, &toolchain, &options, me(call))
         .map_err(|error| error.to_string())?;
-    let outcome = session.wait_for_stop_unless(wait, call.abandoned);
+    let (session, outcome) = settle(call, &session, wait);
     report(call, &session, outcome, wait)
 }
 
@@ -303,8 +376,12 @@ pub(super) fn resume(call: &Call) -> Result<String, String> {
     let session = steered(call)?;
     let outcome = match session.state() {
         SessionState::Stopped(_) => session.continue_and_wait_unless(wait, call.abandoned),
-        _ => session.wait_for_stop_unless(wait, call.abandoned),
+        _ => {
+            let (session, outcome) = settle(call, &top(call, &session), wait);
+            return report(call, &session, outcome, wait);
+        }
     };
+    let (session, outcome) = followed(call, session, outcome, wait);
     report(call, &session, outcome, wait)
 }
 
@@ -329,6 +406,7 @@ pub(super) fn step(call: &Call) -> Result<String, String> {
         }
     }
     let outcome = session.step_and_wait_unless(kind, wait, call.abandoned);
+    let (session, outcome) = followed(call, session, outcome, wait);
     report(call, &session, outcome, wait)
 }
 
@@ -408,7 +486,8 @@ pub(super) fn evaluate(call: &Call) -> Result<String, String> {
 }
 
 pub(super) fn stop(call: &Call) -> Result<String, String> {
-    let session = steered(call)?;
+    // Stopping ends the program, not one of its processes.
+    let session = top(call, &steered(call)?);
     if let SessionState::Terminated { exit_code } = session.state() {
         return Ok(ended(call, &session, exit_code));
     }

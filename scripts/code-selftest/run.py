@@ -144,7 +144,7 @@ def main():
     parser.add_argument(
         "--only",
         default="",
-        help="comma list of insight,run,debug,idle (in the window), nodebugpy, agent, sigkill",
+        help="comma list of insight,run,debug,idle (in the window), nodebugpy, tools, agent, sigkill",
     )
     args = parser.parse_args()
     if not os.path.exists(APP):
@@ -202,6 +202,9 @@ def main():
         steps += window(in_app)
     if do("nodebugpy"):
         steps += window(["nodebugpy"], venv_without_debugpy())
+    # Not in the default run: the card about missing language tools.
+    if "tools" in wanted:
+        steps += window(["tools"], venv_without_debugpy())
 
     if do("agent"):
         fresh_world()

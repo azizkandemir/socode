@@ -32,13 +32,16 @@ fn missing_servers(call: &Call, path: &Path) -> Vec<String> {
     let toolchain = call.context.toolchain();
     lsp::Registry::builtin()
         .for_language(language)
-        .filter(|spec| spec.resolve(&toolchain, None).is_none())
+        .filter(|spec| {
+            let root = lsp::registry::find_root(path, &call.context.checkout, spec.root_markers);
+            spec.resolve(&toolchain, None, &root).is_none()
+        })
         .map(|spec| {
             format!(
-                "{} is not installed (looked for {} in the project's virtual environment and \
-                 on the PATH). {}",
+                "{} is not installed (looked for {} {}). {}",
                 spec.id,
                 spec.executables().join(", "),
+                spec.lookup.places(),
                 spec.install_hint
             )
         })
@@ -49,8 +52,8 @@ fn missing_servers(call: &Call, path: &Path) -> Vec<String> {
 fn unserved(call: &Call, path: &Path) -> Option<String> {
     if Language::of(path).is_none() {
         return Some(format!(
-            "No language server is known for {}: code insight covers Python, TypeScript and \
-             JavaScript, Go and Rust files.",
+            "No language server is known for {}: code insight covers Python, Go, TypeScript, \
+             JavaScript, Vue and Rust files.",
             call.shown(path)
         ));
     }

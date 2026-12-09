@@ -12,6 +12,8 @@ mod manager_tests;
 pub mod position;
 mod protocol;
 #[cfg(test)]
+mod real_other_tests;
+#[cfg(test)]
 mod real_tests;
 pub mod registry;
 pub mod types;
@@ -22,7 +24,7 @@ pub use manager::{
     ProjectSettings, ServerDiagnostics,
 };
 pub use position::{Encoding, LineIndex, Point, Position, Span};
-pub use registry::{Language, Registry, Role, ServerSpec, Strictness};
+pub use registry::{Language, Lookup, Registry, Role, ServerSpec, Strictness};
 pub use types::{
     CodeAction, CompletionItem, CompletionKind, CompletionList, Diagnostic, DocumentChange,
     DocumentSymbol, Hover, Location, LspError, LspEvent, ParameterInfo, RenameTarget, ServerId,

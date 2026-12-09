@@ -2,9 +2,9 @@
 //! agents' tools to share. Sessions are started here from a run's process
 //! and live until they are removed or the manager is dropped, which ends
 //! their adapters and debuggees.
-use super::adapter::{adapter, derive, DebugRequest, LaunchOptions};
+use super::adapter::{adapter, derive, DebugRequest, LaunchOptions, DEBUGGABLE};
 use super::breakpoints::BreakpointStore;
-use super::client::{lock, Client};
+use super::client::{lock, Client, Transport};
 use super::session::{Session, SessionId, Setup};
 use super::types::{Actor, DapError};
 use crate::code::spawn::Spawn;
@@ -69,7 +69,9 @@ impl Manager {
         origin: Actor,
     ) -> Result<Arc<Session>, DapError> {
         let request = derive(spawn, options).ok_or_else(|| {
-            DapError::State("This run cannot be debugged: only Python programs can for now.".into())
+            DapError::State(format!(
+                "This run cannot be debugged: there is a debugger for {DEBUGGABLE}."
+            ))
         })?;
         self.start_request(request, toolchain, origin)
     }
@@ -143,6 +145,7 @@ impl Manager {
                 origin: origin.clone(),
                 driver: origin,
                 parent: None,
+                endpoint: None,
             },
         )?;
         self.adopt(session.clone(), Toolchain::default());
@@ -164,6 +167,10 @@ impl Manager {
         })?;
         let start = adapter.locate(toolchain, &request.cwd)?;
         let (client, incoming) = Client::start(&start)?;
+        let endpoint = match &start.transport {
+            Transport::Tcp { host, port } => Some((host.clone(), *port)),
+            Transport::Stdio => None,
+        };
         Session::open(
             client,
             incoming,
@@ -174,6 +181,7 @@ impl Manager {
                 origin,
                 driver,
                 parent: None,
+                endpoint,
             },
         )
     }

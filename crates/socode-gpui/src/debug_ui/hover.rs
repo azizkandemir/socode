@@ -43,6 +43,12 @@ impl HoverProvider for DebugHover {
     fn hover(&self, at: Position, cx: &mut App) -> Task<Option<Hover>> {
         let found = target(&at, cx);
         let text = at.text.clone();
+        // The fence the value is coloured by.
+        let fence = match at.doc.language {
+            Some("typescriptreact") => "typescript",
+            Some(language) => language,
+            None => "",
+        };
         let wrapped = self.inner.as_ref().map(|inner| inner.hover(at, cx));
         let Some((session, frame, range)) = found else {
             return wrapped.unwrap_or_else(|| Task::ready(None));
@@ -67,7 +73,7 @@ impl HoverProvider for DebugHover {
             if shown.len() < value.result.len() {
                 shown.push('…');
             }
-            let mut markdown = format!("```python\n{expression} = {shown}\n```");
+            let mut markdown = format!("```{fence}\n{expression} = {shown}\n```");
             if let Some(type_name) = value.type_name.filter(|name| !name.is_empty()) {
                 markdown.push_str(&format!("\n`{type_name}`, while paused"));
             }

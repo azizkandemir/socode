@@ -5,6 +5,8 @@
 pub mod adapter;
 pub mod breakpoints;
 pub mod client;
+mod delve;
+mod js_debug;
 mod manager;
 mod session;
 mod types;
@@ -14,16 +16,20 @@ mod types;
 #[doc(hidden)]
 pub mod fake;
 #[cfg(test)]
+mod real_other_tests;
+#[cfg(test)]
 mod real_tests;
 #[cfg(test)]
 mod session_tests;
 
 pub use adapter::{
-    attach_to_process, derive, Adapter, Console, DebugRequest, LaunchOptions, RequestKind,
+    attach_to_process, debugs, derive, Adapter, Console, DebugRequest, LaunchOptions, RequestKind,
+    DEBUGGABLE,
 };
 pub use breakpoints::{
     Breakpoint, BreakpointChange, BreakpointStatus, BreakpointStore, ExceptionFilters,
 };
+pub use js_debug::find as find_js_debug;
 pub use manager::{Manager, ManagerEvent};
 pub use session::{Refresh, Session, SessionEvent, SessionId, TerminalRequest};
 pub use types::{

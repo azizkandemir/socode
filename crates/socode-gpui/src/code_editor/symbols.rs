@@ -4,6 +4,7 @@
 //! the Tree-sitter grammars the editor already loads; nothing here needs a
 //! language server.
 use crate::editor_syntax::{self, Session};
+use socode_core::code::run::JS_SUITE_SEPARATOR;
 use std::{ops::Range, sync::Mutex};
 use tree_sitter::{Node, Tree};
 
@@ -50,6 +51,14 @@ pub(crate) enum RunnableKind {
     TestMethod,
     /// The `if __name__ == "__main__":` line.
     Main,
+    /// Go's `func TestXxx(t *testing.T)`.
+    GoTest,
+    /// Go's `func main()` in `package main`.
+    GoMain,
+    /// A `test(...)` or `it(...)` call with a literal title.
+    JsTest,
+    /// A `describe(...)` call with a literal title.
+    JsSuite,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,10 +66,13 @@ pub(crate) struct Runnable {
     pub kind: RunnableKind,
     pub name: String,
     /// The classes around a test method or a nested test class, outermost
-    /// first and joined with `::`.
+    /// first and joined with `::`. For a JavaScript test, the titles of the
+    /// `describe` calls around it, joined with `JS_SUITE_SEPARATOR`.
     pub class_name: Option<String>,
     /// Zero-based row of the `def`, `class` or `if` line.
     pub row: usize,
+    /// Zero-based row its last line is on.
+    pub end_row: usize,
 }
 
 /// Whether `outline` knows what a symbol is in `language`.
@@ -125,6 +137,33 @@ pub(crate) fn chain_at(symbols: &[Symbol], offset: usize) -> Vec<&Symbol> {
 pub(crate) fn enclosing(path: &str, text: &str, offset: usize) -> Vec<Symbol> {
     let symbols = outline(path, text);
     chain_at(&symbols, offset).into_iter().cloned().collect()
+}
+
+/// Whether `runnables` looks for anything in `language`.
+pub(crate) fn has_runnables(language: &str) -> bool {
+    matches!(
+        language,
+        "python" | "go" | "javascript" | "typescript" | "typescriptreact"
+    )
+}
+
+/// What can be run from a file's own lines: its tests and its entry point.
+/// The file's name is not judged here; a test only counts in a file its
+/// runner collects.
+pub(crate) fn runnables(path: &str, text: &str) -> Vec<Runnable> {
+    let Some(tree) = Session::new(path).and_then(|mut session| session.tree(text)) else {
+        return Vec::new();
+    };
+    match editor_syntax::language_id(path) {
+        Some("python") => python_runnables_in(&tree, text),
+        Some("go") => go_runnables_in(&tree, text),
+        Some("javascript" | "typescript" | "typescriptreact") => {
+            let mut runnables = Vec::new();
+            js_runnables_in(tree.root_node(), text, &mut Vec::new(), &mut runnables, 0);
+            runnables
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// What pytest and unittest would collect from a Python file, and its
@@ -358,6 +397,7 @@ fn python_test_class(node: Node, text: &str, outer: &[&str], runnables: &mut Vec
         name: class.to_owned(),
         class_name: joined(outer),
         row: node.start_position().row,
+        end_row: node.end_position().row,
     });
     let chain: Vec<&str> = outer.iter().copied().chain([class]).collect();
     for member in members {
@@ -368,6 +408,7 @@ fn python_test_class(node: Node, text: &str, outer: &[&str], runnables: &mut Vec
                     name: member.1.to_owned(),
                     class_name: joined(&chain),
                     row: member.0.start_position().row,
+                    end_row: member.0.end_position().row,
                 });
             }
         } else if member.0.kind() == "class_definition" {
@@ -394,6 +435,7 @@ fn python_runnables_in(tree: &Tree, text: &str) -> Vec<Runnable> {
                     name: name.to_owned(),
                     class_name: None,
                     row: node.start_position().row,
+                    end_row: node.end_position().row,
                 });
             }
             ("class_definition", Some(_)) => python_test_class(node, text, &[], &mut runnables),
@@ -412,6 +454,7 @@ fn python_runnables_in(tree: &Tree, text: &str) -> Vec<Runnable> {
                         name: "__main__".into(),
                         class_name: None,
                         row: node.start_position().row,
+                        end_row: node.end_position().row,
                     });
                 }
             }
@@ -421,9 +464,198 @@ fn python_runnables_in(tree: &Tree, text: &str) -> Vec<Runnable> {
     runnables
 }
 
+/// Go's tests (`func TestXxx(`, where what follows `Test` is not a lower
+/// case letter, as `go test` has it) and `func main()` of `package main`.
+fn go_runnables_in(tree: &Tree, text: &str) -> Vec<Runnable> {
+    let mut runnables = Vec::new();
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let mut main_package = false;
+    for child in root.named_children(&mut cursor) {
+        match child.kind() {
+            "package_clause" => {
+                let mut inner = child.walk();
+                main_package = child
+                    .named_children(&mut inner)
+                    .any(|name| text_of(name, text) == "main");
+            }
+            "function_declaration" => {
+                let Some(name) = child.child_by_field_name("name") else {
+                    continue;
+                };
+                let name = text_of(name, text);
+                let test = name
+                    .strip_prefix("Test")
+                    .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_lowercase));
+                let kind = match name {
+                    "main" if main_package => RunnableKind::GoMain,
+                    _ if test => RunnableKind::GoTest,
+                    _ => continue,
+                };
+                runnables.push(Runnable {
+                    kind,
+                    name: name.to_owned(),
+                    class_name: None,
+                    row: child.start_position().row,
+                    end_row: child.end_position().row,
+                });
+            }
+            _ => {}
+        }
+    }
+    runnables
+}
+
+/// A title written out in the source: a string without escapes, or a
+/// template with nothing to fill in. Any other title is only known when the
+/// tests run, so no command could name it.
+fn js_title(node: Node, text: &str) -> Option<String> {
+    let whole = text_of(node, text);
+    let inner = match node.kind() {
+        "string" => whole.get(1..whole.len().checked_sub(1)?)?,
+        "template_string" => {
+            let mut cursor = node.walk();
+            if node
+                .named_children(&mut cursor)
+                .any(|part| part.kind() == "template_substitution")
+            {
+                return None;
+            }
+            whole.get(1..whole.len().checked_sub(1)?)?
+        }
+        _ => return None,
+    };
+    (!inner.is_empty() && !inner.contains(['\\', '\n'])).then(|| inner.to_owned())
+}
+
+/// Whether a call is a test (`false`) or a suite (`true`) of the runners
+/// that share these names: Vitest, Jest, Mocha and `node:test`. A modifier
+/// that still runs the one test counts (`test.only`); `each` makes many
+/// under titles of its own.
+fn js_test_call(call: Node, text: &str) -> Option<bool> {
+    let mut function = call.child_by_field_name("function")?;
+    if function.kind() == "member_expression" {
+        let property = text_of(function.child_by_field_name("property")?, text);
+        if !matches!(property, "only" | "skip" | "concurrent" | "sequential") {
+            return None;
+        }
+        function = function.child_by_field_name("object")?;
+    }
+    if function.kind() != "identifier" {
+        return None;
+    }
+    match text_of(function, text) {
+        "describe" | "suite" => Some(true),
+        "test" | "it" => Some(false),
+        _ => None,
+    }
+}
+
+fn js_runnables_in(
+    node: Node,
+    text: &str,
+    suites: &mut Vec<String>,
+    runnables: &mut Vec<Runnable>,
+    depth: usize,
+) {
+    // Deeper than any test file nests; a generated file may not be one.
+    if depth > 120 {
+        return;
+    }
+    if node.kind() == "call_expression"
+        && let Some(suite) = js_test_call(node, text)
+        && let Some(arguments) = node.child_by_field_name("arguments")
+        && let Some(title) = arguments
+            .named_child(0)
+            .and_then(|first| js_title(first, text))
+    {
+        let around = suites.join(&JS_SUITE_SEPARATOR.to_string());
+        runnables.push(Runnable {
+            kind: match suite {
+                true => RunnableKind::JsSuite,
+                false => RunnableKind::JsTest,
+            },
+            name: title.clone(),
+            class_name: (!suites.is_empty()).then_some(around),
+            row: node.start_position().row,
+            end_row: node.end_position().row,
+        });
+        // A test holds no tests; a suite's are named after it.
+        if suite {
+            suites.push(title);
+            js_runnables_in(arguments, text, suites, runnables, depth + 1);
+            suites.pop();
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        js_runnables_in(child, text, suites, runnables, depth + 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_runnables_are_its_tests_and_the_main_of_a_main_package() {
+        let text = "package main\n\nimport \"testing\"\n\nfunc main() {\n}\n\nfunc TestPost(t *testing.T) {\n}\n\nfunc Testify() {}\n\nfunc Test_under(t *testing.T) {}\n\nfunc (s *Suite) TestMethod() {}\n\nfunc helper() {}\n";
+        let found: Vec<_> = runnables("x/main_test.go", text)
+            .into_iter()
+            .map(|r| (r.kind, r.name, r.row, r.end_row))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (RunnableKind::GoMain, "main".to_string(), 4, 5),
+                (RunnableKind::GoTest, "TestPost".to_string(), 7, 8),
+                (RunnableKind::GoTest, "Test_under".to_string(), 12, 12),
+            ]
+        );
+        // `main` of a library package starts nothing.
+        let library = "package api\n\nfunc main() {}\n";
+        assert!(runnables("x/api.go", library).is_empty());
+    }
+
+    #[test]
+    fn js_runnables_are_the_tests_and_suites_with_written_out_titles() {
+        let text = "import { describe, it, test } from 'vitest';\n\ntest('top level', () => {});\n\ndescribe('math', () => {\n  describe(`add`, function () {\n    it('adds (2 + 3)', async () => {\n      helper('not a test', () => {});\n    });\n    it.only(\"only this\", () => {});\n    it.each([1, 2])('case %i', () => {});\n    it(`computed ${name}`, () => {});\n    it(title, () => {});\n  });\n  test.skip('skipped', () => {});\n});\n";
+        let separator = JS_SUITE_SEPARATOR.to_string();
+        let found: Vec<_> = runnables("src/math.test.ts", text)
+            .into_iter()
+            .map(|r| (r.kind, r.name, r.class_name, r.row))
+            .collect();
+        let inner = Some(format!("math{separator}add"));
+        assert_eq!(
+            found,
+            [
+                (RunnableKind::JsTest, "top level".to_string(), None, 2),
+                (RunnableKind::JsSuite, "math".to_string(), None, 4),
+                (
+                    RunnableKind::JsSuite,
+                    "add".to_string(),
+                    Some("math".to_string()),
+                    5
+                ),
+                (
+                    RunnableKind::JsTest,
+                    "adds (2 + 3)".to_string(),
+                    inner.clone(),
+                    6
+                ),
+                (RunnableKind::JsTest, "only this".to_string(), inner, 9),
+                (
+                    RunnableKind::JsTest,
+                    "skipped".to_string(),
+                    Some("math".to_string()),
+                    14
+                ),
+            ]
+        );
+        assert_eq!(runnables("src/math.test.jsx", text).len(), 6);
+        assert!(runnables("notes.md", text).is_empty());
+    }
 
     fn names(symbols: &[Symbol]) -> Vec<(&str, SymbolKind, usize)> {
         symbols

@@ -125,7 +125,9 @@ impl TranscriptView {
         let before = self
             .history_search
             .as_ref()
-            .map_or(previous, |(row, _)| row.saturating_add(1).min(previous));
+            .map(|(row, _)| *row)
+            .or(self.find_awaited_row())
+            .map_or(previous, |row| row.saturating_add(1).min(previous));
         let start = page_start(&self.source, before);
         // Snapshot only this page. A render/scroll callback must never copy
         // the long-lived conversation or parse its Markdown synchronously.
@@ -148,6 +150,7 @@ impl TranscriptView {
                 if let Some((row, query)) = this.history_search.take() {
                     this.reveal_search(row, &query, cx);
                 }
+                this.find_history_loaded(cx);
             });
         })
         .detach();
@@ -155,7 +158,7 @@ impl TranscriptView {
     }
 
     /// Read the turns above the loaded rows from the store, off the main thread.
-    fn load_older_page(&mut self, all: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_older_page(&mut self, all: bool, cx: &mut Context<Self>) {
         let (Some(before), Some(pager)) = (self.history_before, self.history_pager.clone()) else {
             return;
         };
@@ -227,6 +230,7 @@ impl TranscriptView {
         self.prepared_parsers.extend(parsers);
         self.history_start = 0;
         self.rebuild(0, cx);
+        self.find_source_changed(0, cx);
     }
     /// Renumber every source-indexed piece of state; `None` drops it.
     fn shift_rows(&mut self, f: &dyn Fn(usize) -> Option<usize>) {
@@ -282,6 +286,7 @@ impl TranscriptView {
             .collect();
         pair(&mut self.history_search, f);
         pair(&mut self.search_match, f);
+        self.find_shifted(f);
         pair(&mut self.copied_response, f);
         pair(&mut self.hovered_action, f);
         pair(&mut self.target_action, f);
@@ -397,6 +402,8 @@ impl TranscriptView {
         let base = self.base;
         self.drop_older_history();
         self.selection.clear();
+        // The rows a find indexed are released with the rest.
+        self.forget_find();
         self.history_position = Some(HistoryPosition {
             key: self
                 .rows

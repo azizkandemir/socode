@@ -50,7 +50,7 @@ impl Document {
                         .rounded_md()
                         .bg(content(0.05))
                         .py_1()
-                        .child(markdown::code_lines(fence, lines.clone(), None, "", false))
+                        .child(markdown::code_lines(fence, lines.clone(), None))
                         .into_any_element(),
                     _ => markdown::body(row, row_id, Tone::Normal, None, Instant::now()),
                 };

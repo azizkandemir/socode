@@ -171,6 +171,14 @@ pub enum ClientEvent {
     PullDiagnosticsRegistered,
     /// Diagnostics pulled earlier may be out of date.
     DiagnosticsRefresh,
+    /// The Vue server has a question for the TypeScript server, which it
+    /// reaches through its client (`tsserver/request`); the answer goes
+    /// back as `tsserver/response` with the same `id`.
+    TypeScriptRequest {
+        id: Value,
+        command: String,
+        arguments: Value,
+    },
     /// The stream ended: the process exited or sent something unreadable.
     Closed,
 }
@@ -272,7 +280,7 @@ fn client_capabilities() -> Value {
         },
         "window": { "workDoneProgress": true },
         "textDocument": {
-            "synchronization": { "dynamicRegistration": false, "didSave": false },
+            "synchronization": { "dynamicRegistration": false, "didSave": true },
             "publishDiagnostics": {
                 "relatedInformation": true,
                 "versionSupport": true,
@@ -620,6 +628,21 @@ impl Shared {
                     self.log(&format!("[server] {text}"));
                 }
             }
+            "tsserver/request" => {
+                // One argument, itself the list `[id, command, arguments]`.
+                let tuple = match params.get(0) {
+                    Some(inner) if inner.is_array() => inner,
+                    _ => params,
+                };
+                let part = |at: usize| tuple.get(at).cloned().unwrap_or(Value::Null);
+                if let (id, Value::String(command)) = (part(0), part(1)) {
+                    (self.handler)(ClientEvent::TypeScriptRequest {
+                        id,
+                        command,
+                        arguments: part(2),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -836,6 +859,15 @@ impl Client {
                 .get("positionEncoding")
                 .and_then(Value::as_str),
         )
+    }
+
+    /// Whether the server wants to hear that a document was saved.
+    pub fn wants_saves(&self) -> bool {
+        let save = self
+            .capabilities()
+            .get("textDocumentSync")
+            .and_then(|sync| sync.get("save"));
+        !matches!(save, None | Some(Value::Null | Value::Bool(false)))
     }
 
     /// How the server wants to hear about edits: 0 not at all, 1 as the

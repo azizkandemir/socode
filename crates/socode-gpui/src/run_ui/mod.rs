@@ -59,6 +59,8 @@ fn test_header(cx: &App) -> Rc<header::RunHeader> {
     cx.global::<Installed>().header.clone()
 }
 
+pub(crate) use targets::core_runnable;
+
 pub(crate) fn init(cx: &mut App) {
     // A project going to sleep takes its runs with it, the ones an agent
     // started without a tab included.
@@ -94,7 +96,10 @@ pub(crate) fn init(cx: &mut App) {
     let markers = Rc::new(gutter::RunMarkers(marks));
     code_editor::register(cx, move |doc, providers, _| {
         providers.header.push(header.clone());
-        if doc.language == Some("python") {
+        if doc
+            .language
+            .is_some_and(code_editor::symbols::has_runnables)
+        {
             providers.run_markers = Some(markers.clone());
         }
     });

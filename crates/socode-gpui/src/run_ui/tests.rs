@@ -7,6 +7,7 @@
 mod dialog;
 mod footer;
 mod groups;
+mod tools;
 
 use super::{chip, gutter, header, output, start, targets};
 use crate::{

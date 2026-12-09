@@ -77,6 +77,9 @@ pub struct Scope {
     pub variables_reference: i64,
     /// Costly to fetch (globals of a big module): do not expand unasked.
     pub expensive: bool,
+    /// Said by the adapter to hold local variables. A frame can have
+    /// several: js-debug gives each block its own before the function's.
+    pub locals: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +267,7 @@ impl Scope {
                 name: text(scope, "name").unwrap_or_default(),
                 variables_reference: number(scope, "variablesReference"),
                 expensive: scope.get("expensive").and_then(Value::as_bool) == Some(true),
+                locals: text(scope, "presentationHint").as_deref() == Some("locals"),
             })
             .collect()
     }

@@ -293,6 +293,7 @@ fn setup(store: &BreakpointStore, console: Console) -> Setup {
         origin: Actor::Agent("agent-1".into()),
         driver: Actor::Agent("agent-1".into()),
         parent: None,
+        endpoint: None,
     }
 }
 

@@ -105,6 +105,8 @@ pub(crate) struct Setup {
     pub origin: Actor,
     pub driver: Actor,
     pub parent: Option<SessionId>,
+    /// Where the adapter listens, when it is reached over a socket.
+    pub endpoint: Option<(String, u16)>,
 }
 
 enum Job {
@@ -142,6 +144,7 @@ struct Cache {
 pub struct Session {
     id: SessionId,
     parent: Option<SessionId>,
+    endpoint: Option<(String, u16)>,
     adapter: &'static dyn Adapter,
     request: DebugRequest,
     client: Client,
@@ -176,6 +179,7 @@ impl Session {
         let session = Arc::new_cyclic(|this| Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             parent: setup.parent,
+            endpoint: setup.endpoint,
             adapter: setup.adapter,
             request: setup.request,
             client,
@@ -324,6 +328,54 @@ impl Session {
     /// until the next one starts.
     pub fn children(&self) -> Vec<Arc<Session>> {
         lock(&self.children).clone()
+    }
+
+    /// Whether this session only launched the program and its debugging
+    /// happens in `children()`, as with js-debug: it never stops itself.
+    pub fn is_launcher(&self) -> bool {
+        self.parent.is_none() && self.adapter.launcher()
+    }
+
+    /// The session to ask where the program is: this one, or for a
+    /// launcher the child that is stopped, else its newest live child, else
+    /// the newest of all. `None` while a launcher has no child yet.
+    pub fn lead(self: &Arc<Self>) -> Option<Arc<Session>> {
+        if !self.is_launcher() {
+            return Some(self.clone());
+        }
+        fn flat(session: &Session, all: &mut Vec<Arc<Session>>) {
+            for child in session.children() {
+                all.push(child.clone());
+                flat(&child, all);
+            }
+        }
+        let mut all = Vec::new();
+        flat(self, &mut all);
+        let stopped = |session: &&Arc<Session>| session.state().stop().is_some();
+        let live = |session: &&Arc<Session>| !session.state().is_terminated();
+        (all.iter().rev().find(stopped))
+            .or_else(|| all.iter().rev().find(live))
+            .or(all.last())
+            .cloned()
+    }
+
+    /// `lead`, waiting for a launcher's first child session. Gives the
+    /// launcher itself when it ended, or time ran out, before one came.
+    pub fn wait_for_lead(
+        self: &Arc<Self>,
+        timeout: Duration,
+        abandon: &dyn Fn() -> bool,
+    ) -> Arc<Session> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(lead) = self.lead() {
+                return lead;
+            }
+            if self.state().is_terminated() || Instant::now() >= deadline || abandon() {
+                return self.clone();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn origin(&self) -> &Actor {
@@ -545,12 +597,22 @@ impl Session {
             let mut locals = Vec::new();
             if index < frames {
                 let scopes = self.scopes(frame.id)?;
-                let scope = scopes
-                    .iter()
-                    .find(|scope| !scope.expensive)
-                    .or(scopes.first());
-                if let Some(scope) = scope {
-                    locals = self.variables(scope.variables_reference, None)?;
+                // The scopes the adapter calls local, innermost first, a
+                // name counting once; else the first that is cheap to read.
+                let mut local: Vec<&Scope> = scopes.iter().filter(|scope| scope.locals).collect();
+                if local.is_empty() {
+                    let first = scopes.iter().find(|scope| !scope.expensive);
+                    local.extend(first.or(scopes.first()));
+                }
+                for scope in local {
+                    for variable in self.variables(scope.variables_reference, None)? {
+                        if !locals
+                            .iter()
+                            .any(|known: &Variable| known.name == variable.name)
+                        {
+                            locals.push(variable);
+                        }
+                    }
                 }
             }
             result.push(FrameLocals { frame, locals });
@@ -833,7 +895,7 @@ impl Session {
             }
             other => {
                 if let Some(configuration) = self.adapter.child_from_event(other, body) {
-                    self.start_child(configuration);
+                    self.start_child(configuration, RequestKind::Attach);
                 }
             }
         }
@@ -881,10 +943,14 @@ impl Session {
                     .get("configuration")
                     .and_then(Value::as_object)
                     .cloned();
+                let kind = match request.arguments.get("request").and_then(Value::as_str) {
+                    Some("launch") => RequestKind::Launch,
+                    _ => RequestKind::Attach,
+                };
                 match configuration {
                     Some(configuration) => {
                         request.reply(Ok(json!({})));
-                        self.start_child(configuration);
+                        self.start_child(configuration, kind);
                     }
                     None => request.reply(Err("The request has no configuration.".into())),
                 }
@@ -895,7 +961,11 @@ impl Session {
 
     /// The adapter is ready for breakpoints; after them the debuggee runs.
     fn configure(&self) {
-        lock(&self.cache).configured = true;
+        // js-debug says it is ready twice, before and after the launch;
+        // the configuration is done once.
+        if std::mem::replace(&mut lock(&self.cache).configured, true) {
+            return;
+        }
         for path in self.store.files() {
             self.sync_file(&path);
         }
@@ -1114,11 +1184,11 @@ impl Session {
 
     // Child sessions.
 
-    fn start_child(&self, configuration: Map<String, Value>) {
+    fn start_child(&self, configuration: Map<String, Value>, kind: RequestKind) {
         let weak = self.this.clone();
         spawn_thread("dap-child", move || {
             let Some(parent) = weak.upgrade() else { return };
-            match parent.open_child(configuration) {
+            match parent.open_child(configuration, kind) {
                 Ok(child) => {
                     let id = child.id();
                     {
@@ -1136,12 +1206,22 @@ impl Session {
         });
     }
 
-    fn open_child(&self, mut configuration: Map<String, Value>) -> Result<Arc<Session>, DapError> {
-        let (host, port) = self.adapter.child_endpoint(&configuration).ok_or_else(|| {
-            DapError::Start("The debugger did not say where its subprocess listens.".into())
-        })?;
+    fn open_child(
+        &self,
+        mut configuration: Map<String, Value>,
+        kind: RequestKind,
+    ) -> Result<Arc<Session>, DapError> {
+        let (host, port) = (self.adapter.child_endpoint(&configuration))
+            .or_else(|| self.endpoint.clone())
+            .ok_or_else(|| {
+                DapError::Start("The debugger did not say where its subprocess listens.".into())
+            })?;
         let (client, incoming) = Client::connect(&host, port, REQUEST_TIMEOUT)?;
-        configuration.insert("request".into(), json!("attach"));
+        let request = match kind {
+            RequestKind::Launch => "launch",
+            RequestKind::Attach => "attach",
+        };
+        configuration.insert("request".into(), json!(request));
         let label = configuration
             .get("name")
             .and_then(Value::as_str)
@@ -1149,7 +1229,7 @@ impl Session {
             .to_string();
         let request = DebugRequest {
             adapter: self.request.adapter,
-            kind: RequestKind::Attach,
+            kind,
             label,
             cwd: self.request.cwd.clone(),
             arguments: configuration,
@@ -1164,6 +1244,7 @@ impl Session {
                 origin: self.origin.clone(),
                 driver: self.driver(),
                 parent: Some(self.id),
+                endpoint: Some((host, port)),
             },
         )
     }

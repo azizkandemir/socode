@@ -58,7 +58,7 @@ pub(super) fn store() -> &'static BreakpointStore {
 
 /// Whether a debug adapter could serve the file, which gives it the column.
 pub(super) fn serves(doc: &DocumentInfo) -> bool {
-    doc.language == Some("python")
+    doc.language.is_some_and(socode_core::code::dap::debugs)
 }
 
 pub(super) fn init(cx: &mut App) {

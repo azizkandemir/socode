@@ -1,6 +1,6 @@
-//! Run markers in the gutter of Python files: a mark beside every test,
-//! test class and `__main__` guard, found again whenever the document
-//! changes. A click runs the marker's first task; a right click lists all of
+//! Run markers in the gutter of Python, Go, JavaScript and TypeScript
+//! files: a mark beside every test, test class or suite and entry point,
+//! found again whenever the document changes. A click runs the marker's first task; a right click lists all of
 //! them, each also under the debugger when one is installed.
 use super::{start, targets};
 use crate::{
@@ -24,7 +24,7 @@ use std::{
     rc::Rc,
 };
 
-/// The runnables of the open Python files, in step with their marks.
+/// The runnables of the open files, in step with their marks.
 pub(super) struct Marks {
     hub: Entity<Hub>,
     files: HashMap<PathBuf, Vec<Runnable>>,
@@ -35,8 +35,10 @@ pub(super) struct Marks {
 
 fn tooltip(runnable: &Runnable) -> SharedString {
     match runnable.kind {
-        RunnableKind::PythonTestClass => format!("Run the tests in {}", runnable.name),
-        RunnableKind::PythonMain => format!("Run {}", runnable.name),
+        RunnableKind::PythonTestClass | RunnableKind::JsSuite => {
+            format!("Run the tests in {}", runnable.name)
+        }
+        RunnableKind::PythonMain | RunnableKind::GoMain => format!("Run {}", runnable.name),
         _ => format!(
             "Run {}",
             targets::qualified(runnable).unwrap_or_else(|| runnable.name.clone())
@@ -71,13 +73,14 @@ impl Marks {
         version: u64,
         cx: &mut Context<Self>,
     ) {
-        if doc.language != Some("python") {
+        if !doc.language.is_some_and(symbols::has_runnables) {
             return;
         }
+        let path = doc.path.clone();
+        let shown = path.to_string_lossy().into_owned();
         let found = cx
             .background_executor()
-            .spawn(async move { symbols::python_runnables(&text) });
-        let path = doc.path.clone();
+            .spawn(async move { symbols::runnables(&shown, &text) });
         let task = cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| this.found(&doc, version, found, cx));

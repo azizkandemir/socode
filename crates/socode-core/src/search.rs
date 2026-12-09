@@ -259,14 +259,81 @@ pub fn filenames(files: &[ProjectFile], query: &str, recent: &[String]) -> Vec<H
     hits
 }
 pub fn literal_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    if query.is_empty() {
-        return vec![];
+    Matcher::literal(query).map_or_else(Vec::new, |matcher| matcher.ranges(text))
+}
+/// What a find looks for: its text and how that text is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchOptions {
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+}
+/// A compiled find. Two are equal when they look for the same thing.
+#[derive(Clone, Debug)]
+pub struct Matcher {
+    query: std::sync::Arc<str>,
+    options: MatchOptions,
+    regex: std::sync::Arc<regex::Regex>,
+}
+impl PartialEq for Matcher {
+    fn eq(&self, other: &Self) -> bool {
+        self.options == other.options && self.query == other.query
     }
-    regex::RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-        .map(|r| r.find_iter(text).map(|m| m.range()).collect())
-        .unwrap_or_default()
+}
+impl Matcher {
+    /// `Ok(None)` for an empty query, `Err` for a pattern that does not parse.
+    pub fn new(query: &str, options: MatchOptions) -> Result<Option<Self>, String> {
+        if query.is_empty() {
+            return Ok(None);
+        }
+        let pattern = if options.regex {
+            query.to_owned()
+        } else {
+            regex::escape(query)
+        };
+        let pattern = if options.word {
+            format!(r"\b(?:{pattern})\b")
+        } else {
+            pattern
+        };
+        regex::RegexBuilder::new(&pattern)
+            .case_insensitive(!options.case)
+            .multi_line(true)
+            .build()
+            .map(|regex| {
+                Some(Self {
+                    query: query.into(),
+                    options,
+                    regex: regex.into(),
+                })
+            })
+            .map_err(|error| error.to_string())
+    }
+    /// The text as typed, in any letter case.
+    pub fn literal(query: &str) -> Option<Self> {
+        Self::new(query, MatchOptions::default()).ok().flatten()
+    }
+    pub fn is_literal(&self, query: &str) -> bool {
+        self.options == MatchOptions::default() && &*self.query == query
+    }
+    /// Every match in `text`. A pattern that can match nothing, such as
+    /// `a*`, finds no empty matches.
+    pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        self.regex
+            .find_iter(text)
+            .map(|m| m.range())
+            .filter(|range| !range.is_empty())
+            .collect()
+    }
+    pub fn count(&self, text: &str) -> usize {
+        self.regex
+            .find_iter(text)
+            .filter(|m| !m.range().is_empty())
+            .count()
+    }
+    pub fn is_match(&self, text: &str) -> bool {
+        self.regex.find_iter(text).any(|m| !m.range().is_empty())
+    }
 }
 pub fn snippet(text: &str, query: &str) -> String {
     let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");

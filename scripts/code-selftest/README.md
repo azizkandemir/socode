@@ -16,6 +16,7 @@ project's path; other processes are left alone).
         --profile native-dev --features selftest
     python3 scripts/code-selftest/run.py                 # everything, ~6 minutes
     python3 scripts/code-selftest/run.py --only run,debug
+    python3 scripts/code-selftest/run.py --only tools     # the missing-tools card and page
 
 `--only` takes `insight,run,debug,idle` (in the window), `nodebugpy` (a second
 project whose environment has no debugpy), `agent` (steps 11 and 12 with

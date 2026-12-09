@@ -177,14 +177,27 @@ impl FileEditor {
                     .next()?;
                 (task.id != file_task).then(|| (found.name.clone(), task, context))
             }
+            "javascript" | "typescript" | "typescriptreact" => {
+                // The innermost test or suite the caret's line is in.
+                let found = symbols::runnables(&self.path, text);
+                let inner = (found.iter().rev())
+                    .find(|runnable| (runnable.row..=runnable.end_row).contains(&line))?;
+                let runnable = crate::run_ui::core_runnable(Path::new(&self.path), inner)?;
+                context.symbol = Some(runnable.name.clone());
+                let task = run::runnable_tasks(&runnable, &context, runner)
+                    .into_iter()
+                    .next()?;
+                (task.id != file_task).then(|| (runnable.name.clone(), task, context))
+            }
             _ => None,
         }
     }
 
-    /// Whether Debug can start this file: a debugger is installed, and it
-    /// takes Python only.
+    /// Whether Debug can start this file: debugging is set up, and there is
+    /// a debugger for the file's language.
     fn debuggable(&self, cx: &App) -> bool {
-        launch::can_debug(cx) && self.extensions.doc.language == Some("python")
+        let language = self.extensions.doc.language;
+        launch::can_debug(cx) && language.is_some_and(socode_core::code::dap::debugs)
     }
 
     /// The code menu's Run and Debug rows; empty when the file cannot run.
@@ -282,7 +295,11 @@ impl FileEditor {
         } else if !launch::can_debug(cx) {
             self.show_notice("No debugger is installed.".into(), cx);
         } else if !self.debuggable(cx) {
-            self.show_notice("Only Python programs can be debugged for now.".into(), cx);
+            let message = format!(
+                "This file cannot be debugged: there is a debugger for {}.",
+                socode_core::code::dap::DEBUGGABLE
+            );
+            self.show_notice(message, cx);
         } else {
             crate::run_ui::debug(config, context, checkout, cx);
         }
@@ -593,7 +610,10 @@ mod tests {
         fx.visual.update(|_, cx| {
             assert_eq!(
                 editor.read(cx).error_text(),
-                Some("Only Python programs can be debugged for now.")
+                Some(
+                    "This file cannot be debugged: there is a debugger for Python, Go and \
+                     Node.js programs."
+                )
             );
             let (_, caret) = editor.read(cx).run_targets(cx);
             let command = caret.unwrap().config.command;

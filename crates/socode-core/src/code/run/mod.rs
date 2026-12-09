@@ -12,6 +12,7 @@ mod registry;
 mod resolve;
 mod sequence;
 mod tasks;
+pub(crate) use tasks::literal;
 mod variables;
 
 pub use config::{ProjectRuns, RunConfig, TestRunner, BUILTIN_PREFIX};
@@ -24,7 +25,8 @@ pub use registry::{registry, Registry, RunEvent, RunId, RunInfo, RunState, Start
 pub use resolve::{resolve, variables_used, Unresolved};
 pub use sequence::{port_open, Action as GroupAction, Event as GroupEvent, Phase, Sequence};
 pub use tasks::{
-    builtin_tasks, is_python_test_file, runnable_tasks, task_languages, Runnable, RunnableKind,
+    builtin_tasks, is_go_test_file, is_js_test_file, is_python_test_file, runnable_tasks,
+    task_languages, Runnable, RunnableKind, JS_SUITE_SEPARATOR,
 };
 pub use variables::{module_path, ModulePath, RunContext, Variable};
 

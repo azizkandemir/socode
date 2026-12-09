@@ -63,13 +63,15 @@ fn press(controls: &[Control], cx: &mut App) {
     }
 }
 
-fn python(path: &str) -> bool {
-    editor_syntax::language_id(path) == Some("python")
+/// Whether the file is in a language a debugger is known for.
+fn debugged(path: &str) -> bool {
+    editor_syntax::language_id(path).is_some_and(socode_core::code::dap::debugs)
 }
 
-/// Toggles a breakpoint on the caret's line of the focused Python file.
+/// Toggles a breakpoint on the caret's line of the focused file, when its
+/// language has a debugger.
 pub(super) fn toggle_at_caret(cx: &mut App) -> bool {
-    let Some(file) = context::focused_file(cx).filter(|file| python(&file.path)) else {
+    let Some(file) = context::focused_file(cx).filter(|file| debugged(&file.path)) else {
         return false;
     };
     let Some(editor) = file.editor.upgrade() else {
@@ -90,7 +92,7 @@ fn commands(_: &Scope, cx: &App) -> Vec<Command> {
         subtitle: subtitle.to_owned().into(),
         run,
     };
-    if let Some(file) = context::focused_file(cx).filter(|file| python(&file.path)) {
+    if let Some(file) = context::focused_file(cx).filter(|file| debugged(&file.path)) {
         let name = Path::new(&file.path).file_name().map_or_else(
             || file.path.clone(),
             |name| name.to_string_lossy().into_owned(),

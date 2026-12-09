@@ -323,6 +323,22 @@ impl Manager {
         shared.enforce_cap(&mut state, None);
     }
 
+    /// Tells the document's servers it was written to disk, those that want
+    /// to hear it: gopls checks a module again when its `go.mod` is saved.
+    pub fn saved(&self, path: &Path) {
+        let state = self.shared.state();
+        let servers = state.documents.get(path).map(|document| &document.servers);
+        for id in servers.into_iter().flatten() {
+            let running = state.entries.get(id).and_then(Entry::running);
+            if let Some(client) = running.filter(|client| client.wants_saves()) {
+                client.notify(
+                    "textDocument/didSave",
+                    json!({ "textDocument": { "uri": path_to_uri(path) } }),
+                );
+            }
+        }
+    }
+
     pub fn is_open(&self, path: &Path) -> bool {
         self.shared.state().documents.contains_key(path)
     }
@@ -377,25 +393,38 @@ impl Manager {
         extra: Option<(&str, Value)>,
         cancel: &CancelToken,
     ) -> Result<Vec<Location>, LspError> {
-        let target = self.shared.target(path, provider)?;
-        let found = self.shared.ask(
-            path,
-            &target,
-            method,
-            |converter| {
-                let mut params = json!({
-                    "textDocument": { "uri": target.uri },
-                    "position": converter.position(path, offset),
-                });
-                if let Some((name, value)) = extra {
-                    params[name] = value;
+        let first = self.shared.target(path, provider)?;
+        let ask = |target: &Target| {
+            self.shared.ask(
+                path,
+                target,
+                method,
+                |converter| {
+                    let mut params = json!({
+                        "textDocument": { "uri": target.uri },
+                        "position": converter.position(path, offset),
+                    });
+                    if let Some((name, value)) = &extra {
+                        params[*name] = value.clone();
+                    }
+                    params
+                },
+                cancel,
+                protocol::locations,
+            )
+        };
+        let mut from = first.id;
+        let mut found = ask(&first)?;
+        if found.is_empty() {
+            // The place may be another server's: a tag in a Vue template.
+            for other in self.shared.others(path, provider, first.id) {
+                if let Some(more) = ask(&other).ok().filter(|more| !more.is_empty()) {
+                    (from, found) = (other.id, more);
+                    break;
                 }
-                params
-            },
-            cancel,
-            protocol::locations,
-        )?;
-        self.shared.remember_reached(target.id, &found);
+            }
+        }
+        self.shared.remember_reached(from, &found);
         Ok(found)
     }
 
@@ -720,20 +749,28 @@ impl Manager {
         offset: usize,
         cancel: &CancelToken,
     ) -> Result<Option<Hover>, LspError> {
-        let target = self.shared.target(path, "hoverProvider")?;
-        self.shared.ask(
-            path,
-            &target,
-            "textDocument/hover",
-            |converter| {
-                json!({
-                    "textDocument": { "uri": target.uri },
-                    "position": converter.position(path, offset),
-                })
-            },
-            cancel,
-            |converter, result| protocol::hover(converter, path, result),
-        )
+        let first = self.shared.target(path, "hoverProvider")?;
+        let ask = |target: &Target| {
+            self.shared.ask(
+                path,
+                target,
+                "textDocument/hover",
+                |converter| {
+                    json!({
+                        "textDocument": { "uri": target.uri },
+                        "position": converter.position(path, offset),
+                    })
+                },
+                cancel,
+                |converter, result| protocol::hover(converter, path, result),
+            )
+        };
+        let mut found = ask(&first)?;
+        if found.is_none() {
+            let others = self.shared.others(path, "hoverProvider", first.id);
+            found = (others.iter()).find_map(|other| ask(other).ok().flatten());
+        }
+        Ok(found)
     }
 
     /// What could be typed at byte `offset`. `trigger` is the character just
@@ -745,29 +782,46 @@ impl Manager {
         trigger: Option<char>,
         cancel: &CancelToken,
     ) -> Result<CompletionList, LspError> {
-        let target = self.shared.target(path, "completionProvider")?;
+        let first = self.shared.target(path, "completionProvider")?;
         let timeout = COMPLETION_TIMEOUT.min(self.shared.options.request_timeout);
-        self.shared.ask_within(
-            path,
-            &target,
-            "textDocument/completion",
-            timeout,
-            |converter| {
-                json!({
-                    "textDocument": { "uri": target.uri },
-                    "position": converter.position(path, offset),
-                    "context": match trigger {
-                        Some(character) => json!({
-                            "triggerKind": 2,
-                            "triggerCharacter": character.to_string(),
-                        }),
-                        None => json!({ "triggerKind": 1 }),
-                    },
-                })
-            },
-            cancel,
-            |converter, result| protocol::completions(converter, path, result, target.id),
-        )
+        let ask = |target: &Target| {
+            // A server is only told of a trigger character it asked for.
+            let triggers = &target.client.capabilities()["completionProvider"]["triggerCharacters"];
+            let trigger = trigger.map(String::from).filter(|typed| {
+                (triggers.as_array().into_iter().flatten()).any(|known| known == typed.as_str())
+            });
+            self.shared.ask_within(
+                path,
+                target,
+                "textDocument/completion",
+                timeout,
+                |converter| {
+                    json!({
+                        "textDocument": { "uri": target.uri },
+                        "position": converter.position(path, offset),
+                        "context": match &trigger {
+                            Some(character) => json!({
+                                "triggerKind": 2,
+                                "triggerCharacter": character,
+                            }),
+                            None => json!({ "triggerKind": 1 }),
+                        },
+                    })
+                },
+                cancel,
+                |converter, result| protocol::completions(converter, path, result, target.id),
+            )
+        };
+        let mut list = ask(&first)?;
+        // What the document's other servers offer is added: in a Vue file
+        // the tags and attributes of the template are the Vue server's.
+        for other in self.shared.others(path, "completionProvider", first.id) {
+            if let Ok(more) = ask(&other) {
+                list.is_incomplete |= more.is_incomplete;
+                list.items.extend(more.items);
+            }
+        }
+        Ok(list)
     }
 
     /// Fills in what the server left out of a completion item, usually its
@@ -779,11 +833,22 @@ impl Manager {
         item: &CompletionItem,
         cancel: &CancelToken,
     ) -> Result<CompletionItem, LspError> {
-        let target = self.shared.target(path, "completionProvider")?;
+        let first = self.shared.target(path, "completionProvider")?;
+        // Asked of the server the item came from.
+        let target = match first.id == item.server {
+            true => first,
+            false => {
+                let others = self.shared.others(path, "completionProvider", first.id);
+                match others.into_iter().find(|other| other.id == item.server) {
+                    Some(other) => other,
+                    None => return Ok(item.clone()),
+                }
+            }
+        };
         let resolves = target.client.capabilities()["completionProvider"]["resolveProvider"]
             .as_bool()
             .unwrap_or(false);
-        if !resolves || target.id != item.server {
+        if !resolves {
             return Ok(item.clone());
         }
         self.shared.ask(

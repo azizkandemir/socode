@@ -5,6 +5,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 const MAX_PR_DIFF_BYTES: usize = 2 * 1024 * 1024;
+/// The budget of a patch put together from the paged files API, which serves
+/// the pull requests too large for GitHub's own diff. Files past it are left
+/// out one by one, so the others still show.
+const MAX_PAGED_PR_DIFF_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubLabel {
@@ -1066,9 +1070,9 @@ pub(super) fn git_github_pr_diff_for(
     let repo = format!("{owner}/{name}");
     let number = number.to_string();
     let fields = if full_context {
-        "files,additions,deletions,baseRefOid,headRefOid"
+        "files,additions,deletions,changedFiles,baseRefOid,headRefOid"
     } else {
-        "files,additions,deletions"
+        "files,additions,deletions,changedFiles"
     };
     let view = || {
         gh_run(
@@ -1088,17 +1092,49 @@ pub(super) fn git_github_pr_diff_for(
             (json, patch.join())
         });
         let patch = patch.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        (json?, Some(patch?))
+        (json?, Some(patch))
     };
-    let mut diff = parse_github_pr_diff_meta(&json)?;
+    let (mut diff, changed_files) = parse_github_pr_diff_meta(&json)?;
+    // `gh pr view` lists at most 100 files and `gh pr diff` fails over 300
+    // (HTTP 406): the paged files API has every file, up to 3000, each with
+    // its own patch.
+    let patch_failed = matches!(patch, Some(Err(_)));
+    let paged = if patch_failed || changed_files > diff.files.len() as i64 {
+        let endpoint = format!("repos/{repo}/pulls/{number}/files?per_page=100");
+        match gh_run(root, &["api", "--paginate", &endpoint], false)
+            .and_then(|json| parse_github_pr_files(&json, MAX_PAGED_PR_DIFF_BYTES))
+        {
+            Ok(paged) => Some(paged),
+            Err(_) if !patch_failed => None,
+            Err(error) => {
+                return Err(match patch {
+                    Some(Err(first)) => first,
+                    _ => error,
+                })
+            }
+        }
+    } else {
+        None
+    };
     let (patch, truncated) = match patch {
-        Some(patch) => (patch, false),
+        Some(Ok(patch)) => (patch, false),
+        Some(Err(error)) => match &paged {
+            Some(paged) => (paged.patch.clone(), paged.truncated),
+            None => return Err(error),
+        },
         None => {
             let (base, head) = parse_github_pr_oids(&json)?;
             git_diff_full_context(root, &base, &head)?
         }
     };
-    if truncated || patch.len() > MAX_PR_DIFF_BYTES {
+    if let Some(paged) = paged {
+        diff.files = paged.files;
+    }
+    if patch_failed {
+        // A paged patch is cut file by file, so what fits is kept.
+        diff.patch = patch;
+        diff.truncated = truncated;
+    } else if truncated || patch.len() > MAX_PR_DIFF_BYTES {
         diff.truncated = true;
     } else {
         diff.patch = patch;
@@ -1260,7 +1296,75 @@ fn github_check_conclusion_state(value: &str) -> String {
     }
 }
 
-fn parse_github_pr_diff_meta(json: &str) -> Result<GitHubPrDiff, String> {
+struct PagedPrFiles {
+    files: Vec<GitHubPrFile>,
+    patch: String,
+    truncated: bool,
+}
+
+/// The pages of `gh api --paginate repos/o/r/pulls/n/files` as a file list
+/// and one unified patch, a section per file whose patch GitHub sent and that
+/// still fits `budget`.
+fn parse_github_pr_files(json: &str, budget: usize) -> Result<PagedPrFiles, String> {
+    #[derive(Deserialize)]
+    struct Row {
+        filename: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        additions: i64,
+        #[serde(default)]
+        deletions: i64,
+        #[serde(default)]
+        previous_filename: Option<String>,
+        #[serde(default)]
+        patch: Option<String>,
+    }
+    let mut paged = PagedPrFiles {
+        files: vec![],
+        patch: String::new(),
+        truncated: false,
+    };
+    // Each page is its own JSON array, one after the other.
+    for page in serde_json::Deserializer::from_str(json).into_iter::<Vec<Row>>() {
+        for row in page.map_err(|error| error.to_string())? {
+            let old = row.previous_filename.as_deref().unwrap_or(&row.filename);
+            let mut section = format!(
+                "diff --git a/{old} b/{new}\n--- a/{old}\n+++ b/{new}\n",
+                new = row.filename
+            );
+            let mut known = true;
+            match row.patch.as_deref() {
+                Some(text) if !text.is_empty() => {
+                    section.push_str(text);
+                    if !text.ends_with('\n') {
+                        section.push('\n');
+                    }
+                }
+                // No patch and changed lines: a text file GitHub found too large.
+                _ if row.additions + row.deletions > 0 => known = false,
+                _ if row.status == "renamed" => {}
+                _ => section.push_str(&format!(
+                    "Binary files a/{old} and b/{} differ\n",
+                    row.filename
+                )),
+            }
+            if known && paged.patch.len() + section.len() <= budget {
+                paged.patch.push_str(&section);
+            } else {
+                paged.truncated = true;
+            }
+            paged.files.push(GitHubPrFile {
+                path: row.filename,
+                additions: row.additions,
+                deletions: row.deletions,
+            });
+        }
+    }
+    Ok(paged)
+}
+
+fn parse_github_pr_diff_meta(json: &str) -> Result<(GitHubPrDiff, i64), String> {
     #[derive(Deserialize)]
     struct FileRow {
         path: String,
@@ -1275,11 +1379,14 @@ fn parse_github_pr_diff_meta(json: &str) -> Result<GitHubPrDiff, String> {
         additions: i64,
         #[serde(default)]
         deletions: i64,
+        #[serde(default, rename = "changedFiles")]
+        changed_files: i64,
         #[serde(default)]
         files: Vec<FileRow>,
     }
     let row: Row = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    Ok(GitHubPrDiff {
+    let changed_files = row.changed_files;
+    let diff = GitHubPrDiff {
         additions: row.additions,
         deletions: row.deletions,
         files: row
@@ -1293,7 +1400,8 @@ fn parse_github_pr_diff_meta(json: &str) -> Result<GitHubPrDiff, String> {
             .collect(),
         patch: String::new(),
         truncated: false,
-    })
+    };
+    Ok((diff, changed_files))
 }
 
 fn parse_github_work_items(
@@ -1399,7 +1507,37 @@ fn git_diff_full_context(root: &Path, base: &str, head: &str) -> Result<(String,
 
 #[cfg(test)]
 mod tests {
-    use super::{issues_disabled, parse_github_work_item_details};
+    use super::{issues_disabled, parse_github_pr_files, parse_github_work_item_details};
+
+    #[test]
+    fn paged_pull_request_files_become_one_patch_cut_file_by_file() {
+        // Two pages, as `gh api --paginate` writes them.
+        let json = r#"[{"filename":"a.md","status":"added","additions":1,"deletions":0,
+                "patch":"@@ -0,0 +1 @@\n+one"},
+               {"filename":"logo.png","status":"added","additions":0,"deletions":0}]
+              [{"filename":"new.md","previous_filename":"old.md","status":"renamed",
+                "additions":0,"deletions":0},
+               {"filename":"huge.md","status":"modified","additions":9,"deletions":9}]"#;
+        let paged = parse_github_pr_files(json, usize::MAX).unwrap();
+        let paths: Vec<_> = paged.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["a.md", "logo.png", "new.md", "huge.md"]);
+        assert!(paged.patch.contains("+++ b/a.md\n@@ -0,0 +1 @@\n+one\n"));
+        assert!(paged
+            .patch
+            .contains("Binary files a/logo.png and b/logo.png differ"));
+        assert!(paged.patch.contains("diff --git a/old.md b/new.md\n"));
+        // GitHub sent no patch for a changed text file: it is left out.
+        assert!(!paged.patch.contains("huge.md"));
+        assert!(paged.truncated);
+
+        // Over the budget, the files that fit are kept.
+        let first = paged.patch.find("diff --git a/logo.png").unwrap();
+        let cut = parse_github_pr_files(json, first).unwrap();
+        assert!(cut.truncated);
+        assert_eq!(cut.files.len(), 4);
+        assert!(cut.patch.contains("+++ b/a.md"));
+        assert!(!cut.patch.contains("logo.png"));
+    }
 
     #[test]
     fn pull_request_details_carry_whether_github_can_merge() {

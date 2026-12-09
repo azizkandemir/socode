@@ -1020,6 +1020,11 @@ impl Inbox {
                                 }),
                             ),
                     )
+                    .children(
+                        (is_pr && item.provider == "github")
+                            .then(|| self.pr_action_notes(&item))
+                            .flatten(),
+                    )
                     .when(is_pr, |d| {
                         d.child(
                             div()
@@ -1312,12 +1317,32 @@ impl Inbox {
                     }))
                 }),
             )
+            .into_any_element()
+    }
+
+    /// What the actions have to say, on lines of their own under the row of
+    /// buttons: inside the row they would stretch it and push the buttons
+    /// after it out of place.
+    fn pr_action_notes(&self, item: &Item) -> Option<AnyElement> {
+        let conflicting = item.state.eq_ignore_ascii_case("open")
+            && item.provider == "github"
+            && self.details.as_ref().is_some_and(|d| d.conflicting());
+        let base = (self.details.as_ref())
+            .map(|d| d.base_ref_name.clone())
+            .unwrap_or_default();
+        let error = (self.action_error.clone()).filter(|_| self.confirm_action.is_none());
+        if !conflicting && self.action_notice.is_none() && error.is_none() {
+            return None;
+        }
+        let notes = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(11.))
             .when(conflicting, |d| {
                 d.child(
                     div()
                         .debug_selector(|| "inbox-pr-conflicts".into())
-                        .w_full()
-                        .text_size(px(11.))
                         .text_color(rgb(0xfbbf24))
                         .child(if item.project_path.is_empty() {
                             format!(
@@ -1333,29 +1358,13 @@ impl Inbox {
                 )
             })
             .when_some(self.action_notice.clone(), |d, notice| {
-                d.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(content(0.55))
-                        .child(notice),
-                )
+                d.child(div().text_color(content(0.55)).child(notice))
             })
             // A failed checkout has no dialog of its own to show its error in.
-            .when_some(
-                self.action_error
-                    .clone()
-                    .filter(|_| self.confirm_action.is_none()),
-                |d, text| {
-                    d.child(
-                        div()
-                            .w_full()
-                            .text_size(px(11.))
-                            .text_color(rgb(0xf87171))
-                            .child(text),
-                    )
-                },
-            )
-            .into_any_element()
+            .when_some(error, |d, text| {
+                d.child(div().text_color(rgb(0xf87171)).child(text))
+            });
+        Some(notes.into_any_element())
     }
 
     fn comment_card(
@@ -3494,6 +3503,7 @@ mod tests {
                     .flex()
                     .flex_col()
                     .child(inbox.pr_actions(&self.item, cx))
+                    .children(inbox.pr_action_notes(&self.item))
                     .child(inbox.summary_view(&self.item, window, cx))
             })
         }

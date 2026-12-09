@@ -208,3 +208,36 @@ fn unopened_titles_are_searchable_and_the_reader_sees_new_writes() {
             row: 1
         }));
 }
+
+#[test]
+fn a_find_reads_its_text_as_its_options_say() {
+    let text = "Needle needles NEEDLE re-needle a.b axb";
+    let count = |query: &str, case, word, regex| {
+        Matcher::new(query, MatchOptions { case, word, regex })
+            .unwrap()
+            .map_or(0, |matcher| matcher.count(text))
+    };
+    assert_eq!(count("needle", false, false, false), 4);
+    assert_eq!(count("needle", true, false, false), 2);
+    assert_eq!(count("needle", false, true, false), 3);
+    assert_eq!(count("a.b", false, false, false), 1, "a literal dot");
+    assert_eq!(count("a.b", false, false, true), 2);
+    assert_eq!(count("", false, false, false), 0);
+    assert!(Matcher::new("(", MatchOptions::default())
+        .unwrap()
+        .is_some());
+    let pattern = MatchOptions {
+        regex: true,
+        ..Default::default()
+    };
+    assert!(Matcher::new("(", pattern).is_err());
+    // A pattern that can match nothing finds nothing to step to.
+    let empty = Matcher::new("x*", pattern).unwrap().unwrap();
+    assert!(empty.ranges("abc").is_empty());
+    assert!(!empty.is_match("abc"));
+    assert_eq!(literal_ranges("An é needle", "NEEDLE"), [6..12]);
+    let literal = Matcher::literal("needle").unwrap();
+    assert!(literal.is_literal("needle"));
+    assert!(literal == Matcher::literal("needle").unwrap());
+    assert!(literal != Matcher::literal("Needle").unwrap());
+}

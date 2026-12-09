@@ -21,6 +21,7 @@ pub(crate) mod browser_links;
 mod browser_panes;
 mod browser_presence;
 mod chats;
+mod chats_import;
 #[cfg(test)]
 mod chats_tests;
 mod classic_sidebar;
@@ -6126,6 +6127,9 @@ impl Shell {
                     MenuAction::new("show-archived", "Show archived…")
                         .icon("archive")
                         .into(),
+                    MenuAction::new("import-claude", "Import from claude.ai…")
+                        .icon("arrow-down-circle")
+                        .into(),
                     MenuItem::Separator,
                     self.project_notification_menu(path).into(),
                     MenuAction::new("reveal", REVEAL_LABEL)
@@ -6389,6 +6393,8 @@ impl Shell {
                     );
                 } else if action == "show-archived" {
                     self.open_archive(Some(path), None, window, cx);
+                } else if action == "import-claude" {
+                    self.import_claude_chats(window, cx);
                 } else if action == "archive" {
                     self.archive_project(&path, window, cx);
                 } else if action == "delete" {

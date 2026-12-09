@@ -29,6 +29,11 @@ pub enum RunnableKind {
     RustTest,
     /// `fn main()` at the top level.
     RustMain,
+    /// A `test(...)` or `it(...)` call with a literal name, in a JavaScript
+    /// or TypeScript test file.
+    JsTest,
+    /// A `describe(...)` call with a literal name.
+    JsSuite,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,10 +42,39 @@ pub struct Runnable {
     /// The function or class name; the file's name for a main block.
     pub name: String,
     /// The classes around it, outermost first and joined with `::`
-    /// (`TestOrders`, `Outer::Inner`). For Rust, the modules around a test.
+    /// (`TestOrders`, `Outer::Inner`). For Rust, the modules around a test;
+    /// for JavaScript, the names of the `describe` calls around it, joined
+    /// with `JS_SUITE_SEPARATOR` since such a name is free text.
     pub class_name: Option<String>,
     /// The line the marker is drawn on, from 0. Not used for the command.
     pub row: u32,
+}
+
+/// What joins the suite names in a JavaScript runnable's `class_name`: a
+/// character no test title holds.
+pub const JS_SUITE_SEPARATOR: char = '\u{1f}';
+
+/// Whether the JavaScript test runners collect `path` by their default
+/// rules: `*.test.*` and `*.spec.*` files, and anything under `__tests__`.
+pub fn is_js_test_file(path: &Path) -> bool {
+    let script = (path.extension().and_then(|extension| extension.to_str()))
+        .is_some_and(|extension| JS_EXTENSIONS.contains(&extension));
+    if !script {
+        return false;
+    }
+    let named = (path.file_stem().and_then(|stem| stem.to_str()))
+        .is_some_and(|stem| stem.ends_with(".test") || stem.ends_with(".spec"));
+    named
+        || path.parent().is_some_and(|folder| {
+            folder
+                .components()
+                .any(|part| part.as_os_str() == "__tests__")
+        })
+}
+
+/// Whether `go test` compiles `path`: a `_test.go` file.
+pub fn is_go_test_file(path: &Path) -> bool {
+    (path.file_name().and_then(|name| name.to_str())).is_some_and(|name| name.ends_with("_test.go"))
 }
 
 /// Whether pytest's default rules collect `path`: `test_*.py` or `*_test.py`.
@@ -65,9 +99,13 @@ struct Target<'a> {
     runner: TestRunner,
 }
 
+const JS_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
+
 struct Provider {
     language: &'static str,
     extensions: &'static [&'static str],
+    /// Whole file names the provider takes whatever their extension.
+    names: &'static [&'static str],
     /// The tasks for the file, the most specific first.
     file_tasks: fn(&Target) -> Vec<RunConfig>,
     runnable_tasks: fn(&Runnable, &Target) -> Vec<RunConfig>,
@@ -77,25 +115,44 @@ const PROVIDERS: &[Provider] = &[
     Provider {
         language: "python",
         extensions: &["py"],
+        names: &[],
         file_tasks: python_file_tasks,
         runnable_tasks: python_runnable_tasks,
     },
     Provider {
         language: "go",
         extensions: &["go"],
+        names: &[],
         file_tasks: go_file_tasks,
         runnable_tasks: go_runnable_tasks,
     },
     Provider {
         language: "rust",
         extensions: &["rs"],
+        names: &[],
         file_tasks: rust_file_tasks,
         runnable_tasks: rust_runnable_tasks,
     },
     Provider {
         language: "javascript",
-        extensions: &["js", "mjs", "cjs", "ts", "mts", "cts", "tsx"],
+        extensions: JS_EXTENSIONS,
+        names: &[],
         file_tasks: javascript_file_tasks,
+        runnable_tasks: javascript_runnable_tasks,
+    },
+    // A component is not run by itself: its package's scripts are.
+    Provider {
+        language: "vue",
+        extensions: &["vue"],
+        names: &[],
+        file_tasks: |target| package_tasks(target, COMPONENT_SCRIPTS),
+        runnable_tasks: |_, _| Vec::new(),
+    },
+    Provider {
+        language: "node",
+        extensions: &[],
+        names: &["package.json"],
+        file_tasks: |target| package_tasks(target, &[]),
         runnable_tasks: |_, _| Vec::new(),
     },
 ];
@@ -103,7 +160,7 @@ const PROVIDERS: &[Provider] = &[
 /// One word of a command line that must come out exactly as `text`:
 /// quoted for the splitting, and with its dollar signs doubled so that a
 /// file called `$FILE.py` is not taken for a variable.
-fn literal(text: &str) -> String {
+pub(crate) fn literal(text: &str) -> String {
     let quoted = match shlex::try_quote(text) {
         Ok(quoted) => quoted.into_owned(),
         Err(_) => text.to_owned(),
@@ -140,9 +197,15 @@ fn with_target<T>(
         return Vec::new();
     };
     let extension = file.extension().and_then(|extension| extension.to_str());
-    let Some(provider) = PROVIDERS
-        .iter()
-        .find(|provider| extension.is_some_and(|found| provider.extensions.contains(&found)))
+    let file_name = file.file_name().and_then(|name| name.to_str());
+    let takes = |provider: &&Provider| {
+        file_name.is_some_and(|name| provider.names.contains(&name))
+            || extension.is_some_and(|found| provider.extensions.contains(&found))
+    };
+    // A file's whole name decides before its extension does.
+    let by_name =
+        |provider: &&Provider| file_name.is_some_and(|name| provider.names.contains(&name));
+    let Some(provider) = (PROVIDERS.iter().find(by_name)).or_else(|| PROVIDERS.iter().find(takes))
     else {
         return Vec::new();
     };
@@ -387,10 +450,41 @@ fn go_run(target: &Target) -> RunConfig {
     )
 }
 
+/// Whether a Go file belongs to a program: `package main`. A file that
+/// cannot be read is taken for one, as its name alone cannot say.
+fn go_main_package(file: &Path) -> bool {
+    let Some(text) = read_head(file, 64 * 1024) else {
+        return true;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("package ") {
+            let name = name
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next();
+            return name == Some("main");
+        }
+    }
+    true
+}
+
 fn go_file_tasks(target: &Target) -> Vec<RunConfig> {
-    match target.name.ends_with("_test.go") {
-        true => vec![go_test(target, None)],
-        false => vec![go_run(target)],
+    if is_go_test_file(&target.file) {
+        let mut tasks = Vec::new();
+        // The test the caret is in comes first.
+        let test = target
+            .symbol
+            .filter(|symbol| symbol.starts_with("Test") && !symbol.contains("::"));
+        if let Some(name) = test {
+            tasks.push(go_test(target, Some(name)));
+        }
+        tasks.push(go_test(target, None));
+        return tasks;
+    }
+    match go_main_package(&target.file) {
+        true => vec![go_run(target)],
+        // A library has nothing to run but its tests.
+        false => vec![go_test(target, None)],
     }
 }
 
@@ -447,23 +541,280 @@ fn rust_runnable_tasks(runnable: &Runnable, target: &Target) -> Vec<RunConfig> {
     }
 }
 
-// JavaScript and TypeScript
+// JavaScript, TypeScript and the packages they live in
 
-fn javascript_file_tasks(target: &Target) -> Vec<RunConfig> {
-    let typescript = [".ts", ".mts", ".cts", ".tsx"]
+/// The start of a file, for the few facts a task depends on.
+fn read_head(file: &Path, limit: u64) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(limit)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+/// A Node package: the nearest folder at or above a file, inside the
+/// checkout, that has a `package.json`.
+struct Package {
+    folder: PathBuf,
+    manifest: serde_json::Value,
+}
+
+const MANIFEST_LIMIT: u64 = 1024 * 1024;
+
+impl Package {
+    fn of(target: &Target) -> Option<Self> {
+        let mut folder = target.file.parent();
+        while let Some(at) = folder {
+            if !at.starts_with(target.checkout) {
+                break;
+            }
+            let manifest = at.join("package.json");
+            if manifest.is_file() {
+                let manifest = read_head(&manifest, MANIFEST_LIMIT)
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(serde_json::Value::Null);
+                return Some(Self {
+                    folder: at.to_path_buf(),
+                    manifest,
+                });
+            }
+            folder = at.parent();
+        }
+        None
+    }
+
+    fn depends_on(&self, name: &str) -> bool {
+        ["devDependencies", "dependencies", "peerDependencies"]
+            .iter()
+            .any(|section| self.manifest[section].get(name).is_some())
+    }
+
+    /// The `scripts` in the order the file has them.
+    fn scripts(&self) -> Vec<&str> {
+        (self.manifest["scripts"].as_object().into_iter().flatten())
+            .filter(|(_, command)| command.is_string())
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    /// The package manager the checkout is installed with, by the lock file
+    /// beside the manifest or above it.
+    fn manager(&self, checkout: &Path) -> &'static str {
+        for at in self.folder.ancestors() {
+            if !at.starts_with(checkout) {
+                break;
+            }
+            let has = |name: &str| at.join(name).is_file();
+            if has("pnpm-lock.yaml") {
+                return "pnpm";
+            }
+            if has("yarn.lock") {
+                return "yarn";
+            }
+            if has("bun.lock") || has("bun.lockb") {
+                return "bun";
+            }
+            if has("package-lock.json") {
+                break;
+            }
+        }
+        "npm"
+    }
+
+    /// Whether a tool is installed for the package: in its own
+    /// `node_modules/.bin` or a workspace's above it.
+    fn has_tool(&self, name: &str, checkout: &Path) -> bool {
+        self.folder
+            .ancestors()
+            .take_while(|at| at.starts_with(checkout))
+            .any(|at| at.join("node_modules").join(".bin").join(name).is_file())
+    }
+
+    fn test_runner(&self) -> JsRunner {
+        let script = self.manifest["scripts"]["test"].as_str().unwrap_or("");
+        let uses = |name: &str| self.depends_on(name) || script.contains(name);
+        if uses("vitest") {
+            JsRunner::Vitest
+        } else if uses("jest") {
+            JsRunner::Jest
+        } else if uses("mocha") {
+            JsRunner::Mocha
+        } else {
+            JsRunner::Node
+        }
+    }
+}
+
+/// What runs a package's tests: the runner it depends on, else Node's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JsRunner {
+    Vitest,
+    Jest,
+    Mocha,
+    Node,
+}
+
+fn typescript(name: &str) -> bool {
+    [".ts", ".mts", ".cts", ".tsx"]
         .iter()
-        .any(|extension| target.name.ends_with(extension));
-    let runner = match typescript {
-        true => "npx tsx",
+        .any(|extension| name.ends_with(extension))
+}
+
+/// A test title as a pattern that matches exactly it.
+fn pattern_of(title: &str) -> String {
+    regex::escape(title)
+}
+
+/// The test tasks of a file in a package: the whole file, or what a
+/// `filter` names. `suites` are the `describe` titles around `title`.
+fn js_test(
+    target: &Target,
+    package: Option<&Package>,
+    filter: Option<(&[&str], &str, RunnableKind)>,
+) -> RunConfig {
+    let folder = package.map_or(target.checkout, |package| package.folder.as_path());
+    let file = (target.file.strip_prefix(folder)).map_or_else(
+        |_| target.relative.clone(),
+        |relative| relative.to_string_lossy().into_owned(),
+    );
+    let runner = package.map_or(JsRunner::Node, Package::test_runner);
+    // The runners that know a test by its full title join the suites'
+    // titles and its own with spaces; Node matches each title by itself.
+    let full = |suites: &[&str], title: &str| {
+        let mut words: Vec<&str> = suites.to_vec();
+        words.push(title);
+        words.join(" ")
+    };
+    let pattern = filter.map(|(suites, title, kind)| match (runner, kind) {
+        (JsRunner::Node, _) => format!("^{}$", pattern_of(title)),
+        (_, RunnableKind::JsSuite) => format!("^{} ", pattern_of(&full(suites, title))),
+        _ => format!("^{}$", pattern_of(&full(suites, title))),
+    });
+    let (tool, mut command) = match runner {
+        JsRunner::Vitest => ("vitest", "npx --no-install vitest run".to_owned()),
+        JsRunner::Jest => ("jest", "npx --no-install jest".to_owned()),
+        JsRunner::Mocha => ("mocha", "npx --no-install mocha".to_owned()),
+        JsRunner::Node => {
+            let through_tsx = typescript(&target.name)
+                && package.is_some_and(|package| package.has_tool("tsx", target.checkout));
+            match through_tsx {
+                true => ("node", "npx --no-install tsx --test".to_owned()),
+                false => ("node", "node --test".to_owned()),
+            }
+        }
+    };
+    if let Some(pattern) = &pattern {
+        let option = match runner {
+            JsRunner::Vitest | JsRunner::Jest => format!(" -t {}", literal(pattern)),
+            JsRunner::Mocha => format!(" --grep {}", literal(pattern)),
+            JsRunner::Node => format!(" {}", literal(&format!("--test-name-pattern={pattern}"))),
+        };
+        command.push_str(&option);
+    }
+    command.push(' ');
+    command.push_str(&literal(&file));
+    let shown = match filter {
+        Some((_, title, _)) => title.to_owned(),
+        None => target.name.clone(),
+    };
+    let id = match filter {
+        Some((suites, title, _)) => format!("{}:{}", target.relative, full(suites, title)),
+        None => target.relative.clone(),
+    };
+    in_folder(
+        task(
+            "javascript",
+            "test",
+            &id,
+            format!("{tool} test {shown}"),
+            command,
+        ),
+        cwd_of(folder, target.checkout),
+    )
+}
+
+fn javascript_run(target: &Target, package: Option<&Package>) -> RunConfig {
+    // Node runs TypeScript itself only in recent versions; a package that
+    // installed tsx means to use it.
+    let through_tsx = typescript(&target.name)
+        && package.is_some_and(|package| package.has_tool("tsx", target.checkout));
+    let runner = match through_tsx {
+        true => "npx --no-install tsx",
         false => "node",
     };
-    vec![task(
+    task(
         "javascript",
         "file",
         &target.relative,
         format!("Run {}", target.name),
         format!("{runner} {}", literal(&target.relative)),
-    )]
+    )
+}
+
+fn javascript_file_tasks(target: &Target) -> Vec<RunConfig> {
+    let package = Package::of(target);
+    let mut tasks = Vec::new();
+    if is_js_test_file(&target.file) {
+        tasks.push(js_test(target, package.as_ref(), None));
+    }
+    tasks.push(javascript_run(target, package.as_ref()));
+    tasks
+}
+
+fn javascript_runnable_tasks(runnable: &Runnable, target: &Target) -> Vec<RunConfig> {
+    if !matches!(runnable.kind, RunnableKind::JsTest | RunnableKind::JsSuite) {
+        return Vec::new();
+    }
+    let package = Package::of(target);
+    let suites: Vec<&str> = (runnable.class_name.as_deref())
+        .filter(|suites| !suites.is_empty())
+        .map(|suites| suites.split(JS_SUITE_SEPARATOR).collect())
+        .unwrap_or_default();
+    vec![
+        js_test(
+            target,
+            package.as_ref(),
+            Some((&suites, &runnable.name, runnable.kind)),
+        ),
+        js_test(target, package.as_ref(), None),
+    ]
+}
+
+/// The scripts a component's file offers: what serves or checks the app.
+const COMPONENT_SCRIPTS: &[&str] = &["dev", "serve", "start", "preview", "build", "test"];
+
+/// The scripts of the file's package as tasks, `only` those named when it
+/// names any, in that order; else all, as the manifest lists them.
+fn package_tasks(target: &Target, only: &[&str]) -> Vec<RunConfig> {
+    let Some(package) = Package::of(target) else {
+        return Vec::new();
+    };
+    let manager = package.manager(target.checkout);
+    let cwd = cwd_of(&package.folder, target.checkout);
+    let scripts = package.scripts();
+    let offered: Vec<&str> = match only.is_empty() {
+        true => scripts,
+        false => (only.iter().copied())
+            .filter(|name| scripts.contains(name))
+            .collect(),
+    };
+    (offered.into_iter())
+        .map(|script| {
+            in_folder(
+                task(
+                    "node",
+                    "script",
+                    &format!("{cwd}:{script}"),
+                    format!("{manager} run {script}"),
+                    format!("{manager} run {}", literal(script)),
+                ),
+                cwd.clone(),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -891,9 +1242,9 @@ mod tests {
             ),
             (
                 "scripts/seed data.ts",
-                &[("Run seed data.ts", "npx tsx 'scripts/seed data.ts'", "")],
+                &[("Run seed data.ts", "node 'scripts/seed data.ts'", "")],
             ),
-            ("web/App.tsx", &[("Run App.tsx", "npx tsx web/App.tsx", "")]),
+            ("web/App.tsx", &[("Run App.tsx", "node web/App.tsx", "")]),
         ];
         for (file, expected) in file_cases {
             let tasks = builtin_tasks(&context(checkout, file), TestRunner::Pytest);
@@ -942,5 +1293,254 @@ mod tests {
         assert_eq!(spawn.command, "go");
         assert_eq!(spawn.args, ["test", "-run", "^TestPost$", "."]);
         assert_eq!(spawn.cwd, PathBuf::from("/work/tree/pkg/orders"));
+    }
+
+    fn write(root: &Path, file: &str, text: &str) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_go_file_runs_as_a_program_or_as_its_packages_tests() {
+        let folder = tempfile::tempdir().unwrap();
+        let checkout = folder.path();
+        write(
+            checkout,
+            "cmd/api/main.go",
+            "// Command api.\npackage main\n\nfunc main() {}\n",
+        );
+        write(checkout, "pkg/orders/orders.go", "package orders\n");
+        write(checkout, "pkg/orders/orders_test.go", "package orders\n");
+        let tasks = |file: &str, symbol: Option<&str>| {
+            let mut context = context(checkout, file);
+            context.symbol = symbol.map(str::to_owned);
+            builtin_tasks(&context, TestRunner::Pytest)
+        };
+        assert_eq!(
+            shape(&tasks("cmd/api/main.go", None)),
+            [("go run cmd/api", "go run .", "cmd/api")]
+        );
+        // A library file has no program: its package's tests instead.
+        assert_eq!(
+            shape(&tasks("pkg/orders/orders.go", None)),
+            [("go test pkg/orders", "go test .", "pkg/orders")]
+        );
+        // In a test file the caret's test comes first.
+        assert_eq!(
+            shape(&tasks("pkg/orders/orders_test.go", Some("TestPost"))),
+            [
+                (
+                    "go test TestPost",
+                    "go test -run '^TestPost$$' .",
+                    "pkg/orders"
+                ),
+                ("go test pkg/orders", "go test .", "pkg/orders"),
+            ]
+        );
+        assert_eq!(
+            shape(&tasks("pkg/orders/orders_test.go", Some("helper"))),
+            [("go test pkg/orders", "go test .", "pkg/orders")]
+        );
+        assert!(is_go_test_file(Path::new("a/b_test.go")));
+        assert!(!is_go_test_file(Path::new("a/test.go")));
+    }
+
+    #[test]
+    fn javascript_tests_run_with_the_packages_runner() {
+        use RunnableKind::*;
+        let folder = tempfile::tempdir().unwrap();
+        let checkout = folder.path();
+        write(
+            checkout,
+            "web/package.json",
+            r#"{ "scripts": { "test": "vitest" }, "devDependencies": { "vitest": "^3" } }"#,
+        );
+        write(checkout, "web/src/math.test.ts", "");
+        write(checkout, "web/src/math.ts", "");
+        write(checkout, "web/node_modules/.bin/tsx", "");
+        write(
+            checkout,
+            "api/package.json",
+            r#"{ "devDependencies": { "jest": "^29" } }"#,
+        );
+        write(checkout, "api/__tests__/orders.js", "");
+        write(checkout, "tools/package.json", r#"{ "name": "tools" }"#);
+        write(checkout, "tools/sum.spec.mjs", "");
+        write(checkout, "loose/check.test.js", "");
+
+        for (path, test) in [
+            ("a/math.test.ts", true),
+            ("a/math.spec.jsx", true),
+            ("a/__tests__/math.js", true),
+            ("a/math.ts", false),
+            ("a/test.ts", false),
+            ("a/__tests__/notes.md", false),
+            ("a/math.test.py", false),
+        ] {
+            assert_eq!(is_js_test_file(Path::new(path)), test, "{path}");
+        }
+
+        let file = |name: &str| builtin_tasks(&context(checkout, name), TestRunner::Pytest);
+        assert_eq!(
+            shape(&file("web/src/math.test.ts")),
+            [
+                (
+                    "vitest test math.test.ts",
+                    "npx --no-install vitest run src/math.test.ts",
+                    "web"
+                ),
+                (
+                    "Run math.test.ts",
+                    "npx --no-install tsx web/src/math.test.ts",
+                    ""
+                ),
+            ]
+        );
+        // tsx only where the package installed it.
+        assert_eq!(
+            shape(&file("web/src/math.ts")),
+            [("Run math.ts", "npx --no-install tsx web/src/math.ts", "")]
+        );
+        assert_eq!(
+            shape(&file("api/__tests__/orders.js")),
+            [
+                (
+                    "jest test orders.js",
+                    "npx --no-install jest __tests__/orders.js",
+                    "api"
+                ),
+                ("Run orders.js", "node api/__tests__/orders.js", ""),
+            ]
+        );
+        // No runner among the dependencies: Node's own.
+        assert_eq!(
+            shape(&file("tools/sum.spec.mjs"))[0],
+            (
+                "node test sum.spec.mjs",
+                "node --test sum.spec.mjs",
+                "tools"
+            )
+        );
+        // No package at all: from the checkout.
+        assert_eq!(
+            shape(&file("loose/check.test.js"))[0],
+            (
+                "node test check.test.js",
+                "node --test loose/check.test.js",
+                ""
+            )
+        );
+
+        let marker = |name: &str, runnable: &Runnable| {
+            runnable_tasks(runnable, &context(checkout, name), TestRunner::Pytest)
+        };
+        let suites = format!("math{JS_SUITE_SEPARATOR}add");
+        let nested = runnable(JsTest, "adds (2 + 3)", Some(&suites));
+        let tasks = marker("web/src/math.test.ts", &nested);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].name, "vitest test adds (2 + 3)");
+        let run = context(checkout, "web/src/math.test.ts");
+        let spawn = resolve(&tasks[0], &run, &Toolchain::default()).unwrap();
+        assert_eq!(spawn.command, "npx");
+        assert_eq!(
+            spawn.args,
+            [
+                "--no-install",
+                "vitest",
+                "run",
+                "-t",
+                r"^math add adds \(2 \+ 3\)$",
+                "src/math.test.ts"
+            ]
+        );
+        assert_eq!(spawn.cwd, checkout.join("web"));
+        assert_eq!(
+            tasks[1].command,
+            "npx --no-install vitest run src/math.test.ts"
+        );
+        // A suite takes everything under its title.
+        let suite = runnable(JsSuite, "add", Some("math"));
+        let spawn = resolve(
+            &marker("api/__tests__/orders.js", &suite)[0],
+            &run,
+            &Toolchain::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            spawn.args,
+            [
+                "--no-install",
+                "jest",
+                "-t",
+                "^math add ",
+                "__tests__/orders.js"
+            ]
+        );
+        // Node matches a title by itself.
+        let spawn = resolve(
+            &marker("tools/sum.spec.mjs", &nested)[0],
+            &run,
+            &Toolchain::default(),
+        )
+        .unwrap();
+        assert_eq!(spawn.command, "node");
+        assert_eq!(
+            spawn.args,
+            [
+                "--test",
+                r"--test-name-pattern=^adds \(2 \+ 3\)$",
+                "sum.spec.mjs"
+            ]
+        );
+        // Markers of another language have nothing here.
+        assert!(marker("web/src/math.test.ts", &runnable(GoTest, "TestX", None)).is_empty());
+    }
+
+    #[test]
+    fn a_packages_scripts_are_its_tasks() {
+        let folder = tempfile::tempdir().unwrap();
+        let checkout = folder.path();
+        write(
+            checkout,
+            "web/package.json",
+            r#"{ "scripts": { "lint": "eslint .", "dev": "vite", "build": "vite build", "odd name": "x", "broken": 3 } }"#,
+        );
+        write(checkout, "pnpm-lock.yaml", "");
+        write(checkout, "web/src/App.vue", "");
+        write(checkout, "docs/Page.vue", "");
+        write(
+            checkout,
+            "api/package.json",
+            r#"{ "scripts": { "start": "node ." } }"#,
+        );
+        write(checkout, "api/package-lock.json", "{}");
+        let file = |name: &str| builtin_tasks(&context(checkout, name), TestRunner::Pytest);
+        // The manifest lists every script, in its own order.
+        assert_eq!(
+            shape(&file("web/package.json")),
+            [
+                ("pnpm run lint", "pnpm run lint", "web"),
+                ("pnpm run dev", "pnpm run dev", "web"),
+                ("pnpm run build", "pnpm run build", "web"),
+                ("pnpm run odd name", "pnpm run 'odd name'", "web"),
+            ]
+        );
+        // A component offers what serves and builds the app, serving first.
+        assert_eq!(
+            shape(&file("web/src/App.vue")),
+            [
+                ("pnpm run dev", "pnpm run dev", "web"),
+                ("pnpm run build", "pnpm run build", "web"),
+            ]
+        );
+        assert_eq!(file("web/src/App.vue")[0].id, "builtin:node:script:web:dev");
+        // Its own lock file decides for a package that has one.
+        assert_eq!(
+            shape(&file("api/package.json")),
+            [("npm run start", "npm run start", "api")]
+        );
+        assert!(file("docs/Page.vue").is_empty());
+        assert!(task_languages().contains(&"vue"));
     }
 }

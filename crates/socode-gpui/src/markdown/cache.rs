@@ -90,7 +90,7 @@ pub(crate) struct RenderCache {
     entries: HashMap<(usize, usize), Entry>,
     frame: u64,
     base: Option<String>,
-    search: Option<(usize, String)>,
+    search: Option<SearchMark>,
 }
 const CACHE_ROWS: usize = 128;
 const CACHE_BYTES: usize = 2 * 1024 * 1024;
@@ -122,10 +122,20 @@ impl RenderCache {
     pub fn retained_bytes(&self) -> usize {
         self.entries.values().map(|entry| entry.bytes).sum()
     }
-    pub fn begin_frame(&mut self, base: &Option<String>, search: &Option<(usize, String)>) {
-        if &self.base != base || &self.search != search {
+    pub fn begin_frame(&mut self, base: &Option<String>, search: &Option<SearchMark>) {
+        if &self.base != base {
             self.entries.clear();
             self.base.clone_from(base);
+        }
+        if &self.search != search {
+            match (&self.search, search) {
+                // Stepping to the next match re-marks only the rows it left
+                // and reached.
+                (Some(old), Some(new)) if old.matcher == new.matcher => self
+                    .entries
+                    .retain(|key, _| old.current(*key) == new.current(*key)),
+                _ => self.entries.clear(),
+            }
             self.search.clone_from(search);
         }
         let previous = self.frame;
@@ -151,8 +161,8 @@ impl RenderCache {
             if let Some(base) = &self.base {
                 resolve_file_links(&mut row, base);
             }
-            if let Some((at, query)) = &self.search {
-                mark_row(&mut row, query, *at == key.0);
+            if let Some(search) = &self.search {
+                mark_row(&mut row, search.marks(key));
             }
             Arc::new(row)
         } else {
@@ -260,7 +270,13 @@ mod tests {
             assert!(cache.entries.len() <= CACHE_ROWS);
             assert!(cache.retained_bytes() <= CACHE_BYTES);
         }
-        cache.begin_frame(&None, &Some((2, "café".into())));
+        cache.begin_frame(
+            &None,
+            &Some(SearchMark {
+                matcher: Matcher::literal("café").unwrap(),
+                target: Target::Message(2),
+            }),
+        );
         let prepared = cache.get((2, 16), &row("read café"));
         assert!(
             prepared

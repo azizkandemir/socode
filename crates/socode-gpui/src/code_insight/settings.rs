@@ -32,8 +32,9 @@ pub(super) struct InsightSettings {
     /// Executables by registry id.
     pub tool_paths: BTreeMap<String, String>,
     /// Registry ids of the servers of the other languages switched on.
-    /// Only Python has been run against real servers, so the rest stay off
-    /// until a project asks for them.
+    /// Python, Go, TypeScript, JavaScript and Vue have been run against
+    /// their real servers; Rust has not, so it stays off until a project
+    /// asks for it.
     pub languages: Vec<String>,
     /// How much the servers report (`lsp::Strictness::id`); empty for the
     /// essentials, which is where a project starts.
@@ -43,8 +44,9 @@ pub(super) struct InsightSettings {
 }
 
 impl InsightSettings {
-    /// Whether a server may run for this project: Python's unless switched
-    /// off one by one, another language's only once it was switched on.
+    /// Whether a server may run for this project: a verified language's
+    /// unless switched off one by one, another's only once it was switched
+    /// on.
     pub(super) fn runs(&self, spec: &ServerSpec) -> bool {
         !unverified(spec) || self.languages.iter().any(|on| on == spec.id)
     }
@@ -80,7 +82,7 @@ impl InsightSettings {
 
 /// Whether a server is for a language nobody has run it for yet.
 fn unverified(spec: &ServerSpec) -> bool {
-    !spec.languages.contains(&Language::Python)
+    spec.languages.contains(&Language::Rust)
 }
 
 /// What `project` saved; the defaults when it saved nothing.
@@ -171,6 +173,7 @@ impl Page {
                             "python" => "Python",
                             "go" => "Go",
                             "rust" => "Rust",
+                            "vue" => "Vue",
                             _ => "TypeScript and JavaScript",
                         };
                         if !names.contains(&name) {
@@ -348,7 +351,7 @@ impl Page {
     }
 }
 
-fn check(
+pub(super) fn check(
     id: impl Into<gpui::ElementId>,
     label: SharedString,
     on: bool,

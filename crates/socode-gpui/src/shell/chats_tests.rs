@@ -339,3 +339,94 @@ fn a_chat_moves_to_a_project_and_opens_there(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn a_claude_export_lands_in_one_closed_folder_of_chats(cx: &mut TestAppContext) {
+    let window = window(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let message = |id: &str, parent: &str, sender: &str, text: &str| {
+        serde_json::json!({"uuid": id, "parent_message_uuid": parent, "sender": sender,
+            "text": text, "created_at": "2025-01-08T09:58:26Z",
+            "content": [{"type": "text", "text": text}], "attachments": [], "files": []})
+    };
+    let chat = |uuid: &str, name: &str, messages: Vec<serde_json::Value>| {
+        serde_json::json!({"uuid": uuid, "name": name, "created_at": "2025-01-08T09:58:26Z",
+            "updated_at": "2025-01-08T10:00:00Z", "chat_messages": messages})
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let export = dir.path().join("conversations.json");
+    let first = chat(
+        "one",
+        "Holiday plans",
+        vec![
+            message("q", "root", "human", "Where to?"),
+            message("a", "q", "assistant", "Somewhere warm."),
+        ],
+    );
+    let write = |chats: Vec<&serde_json::Value>| {
+        std::fs::write(&export, serde_json::to_string(&chats).unwrap()).unwrap()
+    };
+    write(vec![&first, &chat("none", "Never sent", vec![])]);
+    window
+        .update(visual, |shell, _, cx| {
+            shell.import_claude_files(vec![export.clone()], cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let imported = window
+        .update(visual, |shell, _, cx| {
+            let folders = &shell.groups[CHATS].folders;
+            assert_eq!(folders.len(), 1);
+            let folder = &folders[0];
+            assert_eq!(folder.name, super::chats_import::FOLDER);
+            assert!(folder.collapsed);
+            let [id] = folder.session_ids[..] else {
+                panic!("one conversation, not {:?}", folder.session_ids);
+            };
+            let summary = &shell.session_summaries[&id];
+            assert_eq!(
+                (summary.title.as_str(), summary.cwd.as_str()),
+                ("Holiday plans", CHATS)
+            );
+            assert_eq!(summary.provider_id, None);
+            // Good news is a quiet notice, not the error card.
+            assert_eq!(shell.error, None);
+            assert_eq!(
+                shell.notification_state.chats_imported.read(cx).message(),
+                Some("1 conversation now in the claude.ai folder of Chats.")
+            );
+            let rows = locked(&shell.store).unwrap().load(id).unwrap().rows;
+            let texts: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+            assert_eq!(texts, ["Where to?", "Somewhere warm."]);
+            id
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    // A newer export adds only what is new, to the same folder.
+    let second = chat("two", "", vec![message("q", "root", "human", "And then?")]);
+    write(vec![&first, &second]);
+    window
+        .update(visual, |shell, _, cx| {
+            shell.import_claude_files(vec![export.clone()], cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            let folders = &shell.groups[CHATS].folders;
+            assert_eq!(folders.len(), 1);
+            assert_eq!(folders[0].session_ids.len(), 2);
+            assert_eq!(folders[0].session_ids[0], imported);
+            let added = &shell.session_summaries[&folders[0].session_ids[1]];
+            assert_eq!(added.title, "And then?");
+            assert_eq!(
+                shell.notification_state.chats_imported.read(cx).message(),
+                Some(
+                    "1 conversation now in the claude.ai folder of Chats. Skipped 1 conversation already there."
+                )
+            );
+        })
+        .unwrap();
+}
