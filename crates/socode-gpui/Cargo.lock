@@ -6564,7 +6564,7 @@ dependencies = [
 
 [[package]]
 name = "socode-ai"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -6574,7 +6574,7 @@ dependencies = [
 
 [[package]]
 name = "socode-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cssparser",
  "lol_html",
@@ -6589,7 +6589,7 @@ dependencies = [
 
 [[package]]
 name = "socode-cef"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -6606,7 +6606,7 @@ dependencies = [
 
 [[package]]
 name = "socode-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "async-channel",
@@ -6654,7 +6654,7 @@ dependencies = [
 
 [[package]]
 name = "socode-gpui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -6720,7 +6720,7 @@ dependencies = [
 
 [[package]]
 name = "socode-plugins"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
