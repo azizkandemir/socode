@@ -24,7 +24,8 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
 };
 use socode_core::code::dap::{
-    EvaluateContext, Evaluation, JsonRepresentation, SessionId, evaluation_to_json, looks_truncated,
+    EvaluateContext, Evaluation, JsonAvailability, JsonRepresentation, SessionId,
+    evaluation_to_json_at_epoch, json_preview_availability, looks_truncated,
 };
 use std::{rc::Rc, sync::Mutex};
 
@@ -41,6 +42,8 @@ pub(super) enum ResultView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum JsonState {
+    /// Eligible plain container whose children are fetched only if JSON is opened.
+    Idle,
     Loading,
     Ready(JsonRepresentation),
 }
@@ -188,6 +191,13 @@ impl EvaluateDialog {
                     this.last_invalidated = invalidated;
                     this.tree.clear_requests();
                 }
+                if matches!(this.json_state, Some(JsonState::Idle | JsonState::Loading))
+                    && !this.outcome_matches_current(cx)
+                {
+                    this.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
+                        reason: "Result expired because the selected frame or stop changed.".into(),
+                    }));
+                }
                 this.rebuild_rows(cx);
                 cx.notify();
             }),
@@ -295,14 +305,34 @@ impl EvaluateDialog {
                             viewer.set_editor_analysis(Analysis::default(), cx);
                         });
                         let expandable = evaluation.is_expandable();
+                        let preview = json_preview_availability(&evaluation);
                         this.view = if expandable {
                             ResultView::Tree
                         } else {
                             ResultView::Raw
                         };
-                        this.json_state = Some(JsonState::Loading);
-                        let eval_for_json = evaluation.clone();
-                        let session_for_json = session.clone();
+                        match preview {
+                            JsonAvailability::Ready(repr) => {
+                                if let JsonRepresentation::Available { text, .. } = &repr {
+                                    let analysis = highlight_json(text);
+                                    let formatted = text.clone();
+                                    this.json_viewer.update(cx, |viewer, cx| {
+                                        viewer.set_text(formatted, cx);
+                                        viewer.set_editor_analysis(analysis, cx);
+                                    });
+                                    let trimmed = text.trim_start();
+                                    if !expandable
+                                        && (trimmed.starts_with('{') || trimmed.starts_with('['))
+                                    {
+                                        this.view = ResultView::Json;
+                                    }
+                                }
+                                this.json_state = Some(JsonState::Ready(repr));
+                            }
+                            JsonAvailability::NeedsFetch => {
+                                this.json_state = Some(JsonState::Idle);
+                            }
+                        }
                         this.outcome = Some(DialogOutcome::Value {
                             expression: asked_expr.into(),
                             session: session_id,
@@ -312,7 +342,6 @@ impl EvaluateDialog {
                         });
                         this.rebuild_rows(cx);
                         this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        this.prepare_json(request_id, session_for_json, eval_for_json, cx);
                     }
                     Err(error) => {
                         this.json_state = None;
@@ -330,20 +359,74 @@ impl EvaluateDialog {
         cx.notify();
     }
 
-    fn prepare_json(
-        &mut self,
-        request_id: u64,
-        session: std::sync::Arc<socode_core::code::dap::Session>,
-        evaluation: Evaluation,
-        cx: &mut Context<Self>,
-    ) {
-        let task = cx
-            .background_executor()
-            .spawn(async move { evaluation_to_json(Some(&session), &evaluation) });
+    fn outcome_matches_current(&self, cx: &App) -> bool {
+        let Some(DialogOutcome::Value {
+            session,
+            stop_epoch,
+            frame,
+            ..
+        }) = &self.outcome
+        else {
+            return false;
+        };
+        let model = self.model.read(cx);
+        let current = model.selected();
+        current.id() == *session
+            && model.selected_frame_id() == *frame
+            && current.state().stop().is_some()
+            && current.stop_epoch() == *stop_epoch
+    }
+
+    fn prepare_json(&mut self, cx: &mut Context<Self>) {
+        let Some(DialogOutcome::Value {
+            session: session_id,
+            stop_epoch,
+            frame,
+            evaluation,
+            ..
+        }) = self.outcome.clone()
+        else {
+            return;
+        };
+        if !self.outcome_matches_current(cx) {
+            self.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
+                reason: "Result expired because the selected frame or stop changed.".into(),
+            }));
+            return;
+        }
+        let Some(session) = self.model.read(cx).find_session(session_id) else {
+            self.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
+                reason: "Variable reference has expired.".into(),
+            }));
+            return;
+        };
+        let request_id = self.request_id;
+        self.json_state = Some(JsonState::Loading);
+        let task = cx.background_executor().spawn(async move {
+            evaluation_to_json_at_epoch(Some(&session), Some(stop_epoch), &evaluation)
+        });
         cx.spawn(async move |this, cx| {
             let repr = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.request_id != request_id {
+                    return;
+                }
+                let still_matches = this.model.read_with(cx, |model, _| {
+                    let current = model.selected();
+                    current.id() == session_id
+                        && model.selected_frame_id() == frame
+                        && current.state().stop().is_some()
+                        && current.stop_epoch() == stop_epoch
+                });
+                if !still_matches {
+                    this.json_viewer.update(cx, |viewer, cx| {
+                        viewer.set_text(String::new(), cx);
+                        viewer.set_editor_analysis(Analysis::default(), cx);
+                    });
+                    this.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
+                        reason: "Result expired because the selected frame or stop changed.".into(),
+                    }));
+                    cx.notify();
                     return;
                 }
                 if let JsonRepresentation::Available { text, .. } = &repr {
@@ -353,17 +436,6 @@ impl EvaluateDialog {
                         viewer.set_text(formatted, cx);
                         viewer.set_editor_analysis(analysis, cx);
                     });
-                    let is_primitive = matches!(
-                        &this.outcome,
-                        Some(DialogOutcome::Value { evaluation, .. }) if !evaluation.is_expandable()
-                    );
-                    let trimmed = text.trim_start();
-                    if is_primitive
-                        && this.view == ResultView::Raw
-                        && (trimmed.starts_with('{') || trimmed.starts_with('['))
-                    {
-                        this.view = ResultView::Json;
-                    }
                 }
                 this.json_state = Some(JsonState::Ready(repr));
                 cx.notify();
@@ -377,6 +449,9 @@ impl EvaluateDialog {
             return;
         }
         self.view = view;
+        if view == ResultView::Json && self.json_state == Some(JsonState::Idle) {
+            self.prepare_json(cx);
+        }
         cx.notify();
     }
 
@@ -388,10 +463,21 @@ impl EvaluateDialog {
             ResultView::Tree => evaluation.is_expandable(),
             ResultView::Json => matches!(
                 &self.json_state,
-                Some(JsonState::Ready(JsonRepresentation::Available { .. }))
+                Some(
+                    JsonState::Idle
+                        | JsonState::Loading
+                        | JsonState::Ready(JsonRepresentation::Available { .. })
+                )
             ),
             ResultView::Raw => true,
         }
+    }
+
+    fn json_ready(&self) -> bool {
+        matches!(
+            &self.json_state,
+            Some(JsonState::Ready(JsonRepresentation::Available { .. }))
+        )
     }
 
     fn json_unavailable_reason(&self) -> Option<SharedString> {
@@ -400,7 +486,8 @@ impl EvaluateDialog {
             Some(JsonState::Ready(JsonRepresentation::Unavailable { reason })) => {
                 Some(reason.clone().into())
             }
-            Some(JsonState::Ready(JsonRepresentation::Available { .. })) | None => None,
+            Some(JsonState::Idle | JsonState::Ready(JsonRepresentation::Available { .. }))
+            | None => None,
         }
     }
 
@@ -545,7 +632,7 @@ impl EvaluateDialog {
                 .into(),
         ];
         let is_root = row.depth == 0;
-        let json_available = is_root && self.view_available(ResultView::Json);
+        let json_available = is_root && self.json_ready();
         if is_root {
             items.push(
                 MenuAction::new("copy-raw", "Copy Raw Result")
@@ -791,7 +878,7 @@ impl Render for EvaluateDialog {
                 .or_else(|| Some("JSON representation is incomplete.".into())),
             _ => None,
         };
-        let json_available = self.view_available(ResultView::Json);
+        let json_available = self.json_ready();
         let copy_label = match self.view {
             ResultView::Json => "Copy JSON",
             ResultView::Raw => "Copy Raw",
@@ -838,19 +925,35 @@ impl Render for EvaluateDialog {
                     .into_any_element(),
                 Some(DialogOutcome::Value { .. }) => match self.view {
                     ResultView::Tree => self.render_tree(expired, cx),
-                    ResultView::Json => div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .children(json_note.map(|note| banner(format!("Incomplete JSON: {note}"))))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .child(self.json_viewer.clone()),
-                        )
-                        .into_any_element(),
+                    ResultView::Json => match &self.json_state {
+                        Some(JsonState::Loading) => div()
+                            .p_3()
+                            .text_size(px(12.))
+                            .text_color(content(0.5))
+                            .child("Preparing JSON view…")
+                            .into_any_element(),
+                        Some(JsonState::Ready(JsonRepresentation::Unavailable { reason })) => div()
+                            .p_3()
+                            .text_size(px(12.))
+                            .text_color(content(0.5))
+                            .child(SharedString::from(reason.clone()))
+                            .into_any_element(),
+                        _ => div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .children(
+                                json_note.map(|note| banner(format!("Incomplete JSON: {note}"))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(self.json_viewer.clone()),
+                            )
+                            .into_any_element(),
+                    },
                     ResultView::Raw => div()
                         .size_full()
                         .flex()

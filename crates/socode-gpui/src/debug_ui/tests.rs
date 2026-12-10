@@ -1572,6 +1572,8 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
     let visual = &mut visual;
     let (_dir, path) = app_file();
     let app_path = path.to_string_lossy().into_owned();
+    let nested_fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let nested_fetches_script = nested_fetches.clone();
     let request = DebugRequest {
         adapter: DEBUGPY,
         kind: RequestKind::Launch,
@@ -1586,6 +1588,7 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         .dap()
         .start_scripted(request, Actor::User, move |peer| {
             let mut launch = None;
+            let mut line = 10;
             while let Some(message) = peer.next() {
                 if message["type"] != json!("request") {
                     continue;
@@ -1612,7 +1615,7 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
                     "stackTrace" => peer.respond(
                         &message,
                         json!({ "stackFrames": [
-                            { "id": 1010, "name": "work", "line": 10, "column": 1,
+                            { "id": 1000 + line, "name": "work", "line": line, "column": 1,
                               "source": { "path": app_path } },
                         ] }),
                     ),
@@ -1632,12 +1635,20 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
                                 "namedVariables": 2,
                             }),
                         ),
-                        "fn_obj" => peer.respond(
+                        "point_obj" => peer.respond(
                             &message,
                             json!({
-                                "result": "<function work at 0xdeadbeef>",
-                                "type": "function",
+                                "result": "Point(x=1, y=2)",
+                                "type": "Point",
                                 "variablesReference": 610,
+                            }),
+                        ),
+                        "step_mid_walk" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'nested': {'k': 1}}",
+                                "type": "dict",
+                                "variablesReference": 620,
                             }),
                         ),
                         "long_str" => peer.respond(
@@ -1661,12 +1672,27 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
                                 { "name": "'user'", "value": "{'name': 'Ada'}", "type": "dict", "variablesReference": 601 },
                             ] }),
                         ),
-                        601 => peer.respond(
-                            &message,
-                            json!({ "variables": [
-                                { "name": "'name'", "value": "'Ada'", "type": "str", "variablesReference": 0 },
-                            ] }),
-                        ),
+                        601 => {
+                            nested_fetches_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "'name'", "value": "'Ada'", "type": "str", "variablesReference": 0 },
+                                ] }),
+                            );
+                        }
+                        620 => {
+                            // Step to a new stop while JSON view is walking this reference.
+                            line += 1;
+                            peer.event("continued", json!({ "threadId": 1 }));
+                            peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                            peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "'nested'", "value": "{'k': 1}", "type": "dict", "variablesReference": 621 },
+                                ] }),
+                            );
+                        }
                         _ => peer.respond(&message, json!({ "variables": [] })),
                     },
                     "disconnect" => {
@@ -1691,10 +1717,39 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         .downcast::<EvaluateDialog>()
         .unwrap();
 
-    // Structured plain-data dict: Tree by default, JSON formatted + highlighted, Raw unchanged.
+    // Structured plain-data dict: Tree by default, JSON stays Idle (no eager nested walk).
     dialog.update(visual, |dialog, cx| {
         dialog.set_expression("response".into(), cx);
         dialog.evaluate(cx);
+    });
+    wait(visual, "tree rows loaded", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            dialog
+                .rows()
+                .iter()
+                .any(|row| row.name.as_ref() == "'status'")
+        })
+    });
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.active_view(), ResultView::Tree);
+        assert_eq!(dialog.json_state(), Some(&JsonState::Idle));
+        assert!(dialog.view_available(ResultView::Tree));
+        assert!(dialog.view_available(ResultView::Json));
+        assert!(dialog.view_available(ResultView::Raw));
+        assert_eq!(
+            dialog.raw_text(cx),
+            "{'status': 200, 'user': {'name': 'Ada'}}"
+        );
+    });
+    assert_eq!(
+        nested_fetches.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "JSON view must not walk nested variables before the JSON tab is opened"
+    );
+
+    // Opening JSON builds it on demand, highlights it, and copies full formatted JSON.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_view(ResultView::Json, cx);
     });
     wait(visual, "JSON representation ready", |cx| {
         dialog.read_with(cx, |dialog, _| {
@@ -1705,25 +1760,12 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         })
     });
     dialog.read_with(visual, |dialog, cx| {
-        assert_eq!(dialog.active_view(), ResultView::Tree);
-        assert!(dialog.view_available(ResultView::Tree));
-        assert!(dialog.view_available(ResultView::Json));
-        assert!(dialog.view_available(ResultView::Raw));
         assert!(
             dialog.json_tokens_count(cx) > 0,
             "JSON view must be syntax highlighted with editor_syntax"
         );
-        assert_eq!(
-            dialog.raw_text(cx),
-            "{'status': 200, 'user': {'name': 'Ada'}}"
-        );
     });
-
-    // Switching to JSON copies formatted JSON in full; Raw copies original unchanged text.
-    dialog.update(visual, |dialog, cx| {
-        dialog.set_view(ResultView::Json, cx);
-        dialog.copy_result(cx);
-    });
+    dialog.update(visual, |dialog, cx| dialog.copy_result(cx));
     let copied_json = visual.read_from_clipboard().and_then(|c| c.text()).unwrap();
     let parsed: Value = serde_json::from_str(&copied_json).unwrap();
     assert_eq!(parsed, json!({ "status": 200, "user": { "name": "Ada" } }));
@@ -1737,12 +1779,12 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         Some("{'status': 200, 'user': {'name': 'Ada'}}".to_owned())
     );
 
-    // Non-JSON function object: JSON view disabled with reason; Raw unchanged.
+    // Arbitrary class instance: JSON view is refused immediately; Raw unchanged.
     dialog.update(visual, |dialog, cx| {
-        dialog.set_expression("fn_obj".into(), cx);
+        dialog.set_expression("point_obj".into(), cx);
         dialog.evaluate(cx);
     });
-    wait(visual, "non-JSON ready", |cx| {
+    wait(visual, "non-JSON class instance ready", |cx| {
         dialog.read_with(cx, |dialog, _| {
             matches!(
                 dialog.json_state(),
@@ -1754,7 +1796,7 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         assert!(!dialog.view_available(ResultView::Json));
         assert!(dialog.view_available(ResultView::Tree));
         assert!(dialog.view_available(ResultView::Raw));
-        assert_eq!(dialog.raw_text(cx), "<function work at 0xdeadbeef>");
+        assert_eq!(dialog.raw_text(cx), "Point(x=1, y=2)");
     });
 
     // Truncated non-JSON string: Tree disabled, JSON disabled with truncation reason, Raw unchanged.
@@ -1777,6 +1819,29 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         assert!(!dialog.view_available(ResultView::Json));
         assert!(looks_truncated(&dialog.raw_text(cx)));
         assert_eq!(dialog.raw_text(cx), "'prefix of a very long value...");
+    });
+
+    // Stepping mid-walk discards the JSON result and marks it expired.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("step_mid_walk".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "step_mid_walk outcome", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "step_mid_walk")
+        })
+    });
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_view(ResultView::Json, cx);
+    });
+    wait(visual, "stepped mid walk and JSON expired", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Unavailable { reason }))
+                    if reason.contains("expired")
+            )
+        })
     });
 
     finish(&session, script);
