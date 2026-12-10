@@ -130,8 +130,24 @@ Type `r` then Enter in the terminal to rebuild and restart. The current app stay
 open until the new build succeeds. Ctrl+C stops the app and runner. There is no
 hot reload or automatic rebuild on save.
 
-On macOS, the command packages and launches `SOCode.app`. Other
-platforms launch the executable directly.
+On macOS, the command packages and launches `SOCode Dev.app` with the dedicated
+development icon (`crates/socode-gpui/icons/socode-dev.icns`, generated from
+`crates/socode-gpui/icons/socode-dev.png`). Development bundles omit the
+production `Assets.car` catalog and `CFBundleIconName`, and ignore the light/dark
+Dock icon preference at run time so they stay distinct from an installed
+`SOCode.app`. Other platforms launch the executable directly.
+
+If `crates/socode-gpui/icons/socode-dev.png` is updated, regenerate the `.icns`
+on macOS and commit both files:
+
+```sh
+scripts/dev-icon.sh
+```
+
+If Finder or the Dock briefly shows a previously cached icon for an existing
+`SOCode Dev.app` after updating a checkout, refresh the macOS icon cache
+manually (for example `touch crates/socode-gpui/target/native-dev/SOCode\ Dev.app`
+or `killall Finder Dock`); the build scripts do not reset global icon caches.
 
 ## Build
 

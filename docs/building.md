@@ -10,7 +10,10 @@ scripts/dev.sh     # run with a separate development database; r + Enter rebuild
 scripts/build.sh   # optimized build; on macOS also the SOCode.app bundle
 ```
 
-On macOS the bundle is `crates/socode-gpui/target/release/SOCode.app`.
+On macOS, `scripts/build.sh` produces `crates/socode-gpui/target/release/SOCode.app`
+and `scripts/dev.sh` produces `crates/socode-gpui/target/native-dev/SOCode Dev.app`
+with the development icon (`crates/socode-gpui/icons/socode-dev.icns`;
+regenerate from `socode-dev.png` with `scripts/dev-icon.sh`).
 Builds are signed with the local certificate `scripts/signing-cert.sh` makes
 (run it once), or ad hoc when it is missing. They are not notarized, and the
 app does not update itself: rebuild to update.
