@@ -34,5 +34,5 @@ pub use manager::{Manager, ManagerEvent};
 pub use session::{Refresh, Session, SessionEvent, SessionId, TerminalRequest};
 pub use types::{
     Actor, DapError, EvaluateContext, Evaluation, Frame, FrameLocals, Output, OutputCategory, Page,
-    Scope, SessionState, StepKind, Stop, Thread, Variable,
+    PresentationHint, Scope, SessionState, StepKind, Stop, Thread, Variable,
 };

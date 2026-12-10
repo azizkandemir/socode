@@ -147,6 +147,7 @@ mod tests {
             named_children: None,
             indexed_children: None,
             evaluate_name: None,
+            presentation_hint: None,
         }
     }
 

@@ -82,6 +82,49 @@ pub struct Scope {
     pub locals: bool,
 }
 
+/// Display hints attached to a variable or evaluation result by the adapter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresentationHint {
+    pub kind: Option<String>,
+    pub attributes: Vec<String>,
+    pub visibility: Option<String>,
+    pub lazy: bool,
+}
+
+impl PresentationHint {
+    pub(crate) fn from_value(value: Option<&Value>) -> Option<Self> {
+        let hint = value?.as_object()?;
+        let kind = hint.get("kind").and_then(Value::as_str).map(str::to_string);
+        let attributes: Vec<String> = hint
+            .get("attributes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect();
+        let visibility = hint
+            .get("visibility")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let lazy = hint.get("lazy").and_then(Value::as_bool) == Some(true);
+        let parsed = Self {
+            kind,
+            attributes,
+            visibility,
+            lazy,
+        };
+        (!parsed.is_empty()).then_some(parsed)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kind.is_none() && self.attributes.is_empty() && self.visibility.is_none() && !self.lazy
+    }
+
+    pub fn has_attribute(&self, attribute: &str) -> bool {
+        self.attributes.iter().any(|known| known == attribute)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
@@ -94,6 +137,7 @@ pub struct Variable {
     pub indexed_children: Option<u64>,
     /// The expression that reaches this value from the frame, if known.
     pub evaluate_name: Option<String>,
+    pub presentation_hint: Option<PresentationHint>,
 }
 
 /// A slice of a variable's indexed children.
@@ -108,6 +152,21 @@ pub struct Evaluation {
     pub result: String,
     pub type_name: Option<String>,
     pub variables_reference: i64,
+    pub named_children: Option<u64>,
+    pub indexed_children: Option<u64>,
+    pub presentation_hint: Option<PresentationHint>,
+}
+
+impl Evaluation {
+    pub fn is_expandable(&self) -> bool {
+        self.variables_reference > 0
+    }
+
+    pub fn is_lazy(&self) -> bool {
+        self.presentation_hint
+            .as_ref()
+            .is_some_and(|hint| hint.lazy)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +343,7 @@ impl Variable {
                 named_children: variable.get("namedVariables").and_then(Value::as_u64),
                 indexed_children: variable.get("indexedVariables").and_then(Value::as_u64),
                 evaluate_name: text(variable, "evaluateName"),
+                presentation_hint: PresentationHint::from_value(variable.get("presentationHint")),
             })
             .collect()
     }
@@ -298,6 +358,9 @@ impl Evaluation {
                 .unwrap_or_default(),
             type_name: text(body, "type"),
             variables_reference: number(body, "variablesReference"),
+            named_children: body.get("namedVariables").and_then(Value::as_u64),
+            indexed_children: body.get("indexedVariables").and_then(Value::as_u64),
+            presentation_hint: PresentationHint::from_value(body.get("presentationHint")),
         }
     }
 }

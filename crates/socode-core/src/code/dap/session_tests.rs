@@ -918,3 +918,241 @@ fn a_session_that_ends_ends_its_adapter() {
     drop(session);
     adapter.join().unwrap();
 }
+
+#[test]
+fn evaluation_keeps_structure_metadata_and_tracks_variable_errors_and_epochs() {
+    use super::types::PresentationHint;
+
+    let (client, incoming, adapter) = fake(|peer| {
+        let mut launch = None;
+        let mut repl_runs = 0;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportsVariablePaging": true,
+                    }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "setExceptionBreakpoints" => peer.respond(&message, json!({})),
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [{
+                        "id": 100, "name": "handle", "line": 4, "column": 1,
+                        "source": { "path": APP }
+                    }] }),
+                ),
+                "evaluate" => {
+                    let expr = arguments["expression"].as_str().unwrap();
+                    let context = arguments["context"].as_str().unwrap();
+                    if context == "repl" {
+                        repl_runs += 1;
+                    }
+                    match expr {
+                        "response.data" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Object",
+                                "type": "dict",
+                                "variablesReference": 200,
+                                "namedVariables": 2,
+                                "indexedVariables": 0,
+                                "presentationHint": {
+                                    "kind": "data",
+                                    "attributes": ["readOnly", "hasObjectId"],
+                                    "visibility": "public",
+                                    "lazy": false,
+                                },
+                            }),
+                        ),
+                        "lazy_prop" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "(click to evaluate)",
+                                "type": "property",
+                                "variablesReference": 201,
+                                "presentationHint": { "lazy": true },
+                            }),
+                        ),
+                        "items" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array(5)",
+                                "type": "list",
+                                "variablesReference": 202,
+                                "indexedVariables": 5,
+                            }),
+                        ),
+                        "42" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "42",
+                                "type": "int",
+                                "variablesReference": 0,
+                            }),
+                        ),
+                        _ => peer.respond(
+                            &message,
+                            json!({ "result": format!("ok-{repl_runs}"), "variablesReference": 0 }),
+                        ),
+                    }
+                }
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    200 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "status", "value": "200", "type": "int", "variablesReference": 0,
+                              "presentationHint": { "kind": "property", "attributes": ["readOnly"] } },
+                            { "name": "user", "value": "Object", "type": "dict", "variablesReference": 210,
+                              "namedVariables": 1 },
+                        ] }),
+                    ),
+                    202 => {
+                        let start = arguments["start"].as_u64().unwrap_or(0);
+                        let count = arguments["count"].as_u64().unwrap_or(5);
+                        let list: Vec<Value> = (start..(start + count).min(5))
+                            .map(|i| json!({ "name": i.to_string(), "value": format!("v{i}"), "variablesReference": 0 }))
+                            .collect();
+                        peer.respond(&message, json!({ "variables": list }));
+                    }
+                    210 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "name", "value": "\"Ada\"", "type": "str", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    999 => peer.refuse(&message, "Unknown variablesReference 999"),
+                    _ => peer.refuse(&message, "Reference expired"),
+                },
+                "next" => {
+                    peer.respond(&message, json!({}));
+                    peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    let session = Session::open(
+        client,
+        incoming,
+        setup(&BreakpointStore::new(), Console::InternalConsole),
+    )
+    .unwrap();
+    session.wait_for_stop(SOON).unwrap();
+    let epoch1 = session.stop_epoch();
+    assert_eq!(epoch1, 1);
+
+    // Structured evaluation keeps metadata and presentationHint.
+    let eval = session
+        .evaluate("response.data", Some(100), EvaluateContext::Watch)
+        .unwrap();
+    assert_eq!(eval.result, "Object");
+    assert_eq!(eval.type_name.as_deref(), Some("dict"));
+    assert_eq!(eval.variables_reference, 200);
+    assert!(eval.is_expandable());
+    assert!(!eval.is_lazy());
+    assert_eq!(eval.named_children, Some(2));
+    assert_eq!(eval.indexed_children, Some(0));
+    assert_eq!(
+        eval.presentation_hint,
+        Some(PresentationHint {
+            kind: Some("data".into()),
+            attributes: vec!["readOnly".into(), "hasObjectId".into()],
+            visibility: Some("public".into()),
+            lazy: false,
+        })
+    );
+
+    let lazy = session
+        .evaluate("lazy_prop", Some(100), EvaluateContext::Watch)
+        .unwrap();
+    assert!(lazy.is_expandable());
+    assert!(lazy.is_lazy());
+
+    let primitive = session
+        .evaluate("42", Some(100), EvaluateContext::Watch)
+        .unwrap();
+    assert!(!primitive.is_expandable());
+    assert_eq!(primitive.presentation_hint, None);
+
+    // Nested children and paging work on evaluated references.
+    let children = session.variables(eval.variables_reference, None).unwrap();
+    assert_eq!(children.len(), 2);
+    assert!(children[0]
+        .presentation_hint
+        .as_ref()
+        .is_some_and(|hint| hint.has_attribute("readOnly")));
+    let nested = session
+        .variables(children[1].variables_reference, None)
+        .unwrap();
+    assert_eq!(nested[0].name, "name");
+    assert_eq!(nested[0].value, "\"Ada\"");
+
+    let items = session
+        .evaluate("items", Some(100), EvaluateContext::Watch)
+        .unwrap();
+    assert_eq!(items.indexed_children, Some(5));
+    let page = session
+        .variables(items.variables_reference, Some(Page { start: 2, count: 2 }))
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(),
+        ["v2", "v3"]
+    );
+
+    // Invalid reference records a cached error via refresh without emitting a session failure.
+    let events = session.subscribe();
+    session.refresh(Refresh::Variables(999, None));
+    wait_until("cached variable error", || {
+        session.cached_variable_error(999, None).is_some()
+    });
+    assert_eq!(
+        session.cached_variable_error(999, None).as_deref(),
+        Some("Unknown variablesReference 999")
+    );
+    let seen = drain(&events);
+    assert!(seen.contains(&"variables 999".to_string()), "{seen:?}");
+    assert!(
+        !seen.iter().any(|line| line.starts_with("failed")),
+        "{seen:?}"
+    );
+
+    // Repl evaluation clears cached variables and errors while keeping stop_epoch unchanged.
+    session
+        .evaluate("mutate()", Some(100), EvaluateContext::Repl)
+        .unwrap();
+    assert_eq!(session.stop_epoch(), epoch1);
+    assert!(session.cached_variables(200, None).is_none());
+    assert!(session.cached_variable_error(999, None).is_none());
+
+    // Stepping advances stop_epoch and clears caches.
+    session.step_and_wait(StepKind::Over, SOON).unwrap();
+    assert_eq!(session.stop_epoch(), epoch1 + 1);
+    assert!(session.cached_variables(200, None).is_none());
+
+    drop(session);
+    adapter.join().unwrap();
+}

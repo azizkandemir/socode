@@ -123,6 +123,7 @@ struct Cache {
     stacks: HashMap<i64, Vec<Frame>>,
     scopes: HashMap<i64, Vec<Scope>>,
     variables: HashMap<(i64, Option<Page>), Vec<Variable>>,
+    variable_errors: HashMap<(i64, Option<Page>), String>,
     output: VecDeque<Output>,
     output_bytes: usize,
     /// Bytes of output ever received, kept or not: what a reader counts
@@ -195,6 +196,7 @@ impl Session {
                 stacks: HashMap::new(),
                 scopes: HashMap::new(),
                 variables: HashMap::new(),
+                variable_errors: HashMap::new(),
                 output: VecDeque::new(),
                 output_bytes: 0,
                 output_total: 0,
@@ -425,6 +427,11 @@ impl Session {
         lock(&self.cache).state.clone()
     }
 
+    /// Counts stops in this session; variable references belong to one stop.
+    pub fn stop_epoch(&self) -> u64 {
+        lock(&self.cache).stops
+    }
+
     /// Why the session could not start, once it has failed.
     pub fn failure(&self) -> Option<String> {
         lock(&self.cache).failure.clone()
@@ -444,6 +451,13 @@ impl Session {
 
     pub fn cached_variables(&self, reference: i64, page: Option<Page>) -> Option<Vec<Variable>> {
         lock(&self.cache).variables.get(&(reference, page)).cloned()
+    }
+
+    pub fn cached_variable_error(&self, reference: i64, page: Option<Page>) -> Option<String> {
+        lock(&self.cache)
+            .variable_errors
+            .get(&(reference, page))
+            .cloned()
     }
 
     /// What the debuggee and the debugger printed, oldest first.
@@ -474,7 +488,10 @@ impl Session {
             Refresh::Stack(thread_id) => session.fetch_stack(thread_id).map(drop),
             Refresh::Scopes(frame_id) => session.fetch_scopes(frame_id).map(drop),
             Refresh::Variables(reference, page) => {
-                session.fetch_variables(reference, page).map(drop)
+                // Variable errors are recorded in the cache and announced via
+                // `SessionEvent::Variables` so callers can show them inline.
+                let _ = session.fetch_variables(reference, page);
+                Ok(())
             }
         });
     }
@@ -762,7 +779,19 @@ impl Session {
             arguments["start"] = json!(page.start);
             arguments["count"] = json!(page.count);
         }
-        let mut variables = Variable::list(&self.ask("variables", arguments)?);
+        let body = match self.ask("variables", arguments) {
+            Ok(body) => body,
+            Err(error) => {
+                self.keep(epoch, |cache| {
+                    cache
+                        .variable_errors
+                        .insert((reference, page), error.to_string());
+                });
+                self.emit(SessionEvent::Variables { reference });
+                return Err(error);
+            }
+        };
+        let mut variables = Variable::list(&body);
         if let (Some(page), None) = (page, paged) {
             // The adapter sent everything; the page is cut here.
             let start = usize::try_from(page.start).unwrap_or(usize::MAX);
@@ -770,7 +799,8 @@ impl Session {
             variables = variables.into_iter().skip(start).take(count).collect();
         }
         self.keep(epoch, |cache| {
-            cache.variables.insert((reference, page), variables.clone())
+            cache.variable_errors.remove(&(reference, page));
+            cache.variables.insert((reference, page), variables.clone());
         });
         self.emit(SessionEvent::Variables { reference });
         Ok(variables)
@@ -787,11 +817,18 @@ impl Session {
     fn forget_variables(&self, reference: Option<i64>) {
         let references: HashSet<i64> = {
             let mut cache = lock(&self.cache);
-            cache
+            let mut refs: HashSet<i64> = cache
                 .variables
                 .drain()
                 .map(|((reference, _), _)| reference)
-                .collect()
+                .collect();
+            refs.extend(
+                cache
+                    .variable_errors
+                    .drain()
+                    .map(|((reference, _), _)| reference),
+            );
+            refs
         };
         for reference in references.into_iter().chain(reference) {
             self.emit(SessionEvent::Variables { reference });
@@ -988,6 +1025,7 @@ impl Session {
             cache.stacks.clear();
             cache.scopes.clear();
             cache.variables.clear();
+            cache.variable_errors.clear();
         }
         let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
         let reason = text("reason").unwrap_or_default();
