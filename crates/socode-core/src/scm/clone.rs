@@ -220,6 +220,7 @@ fn into_new_folder(
     let cancelled = || cancel.load(Ordering::Relaxed);
     let ran = crate::worktree::live(
         command,
+        None,
         &mut || cancelled().then(|| CLONE_CANCELLED.to_owned()),
         &mut |line| {
             if let Some(progress) = progress(line) {

@@ -302,6 +302,11 @@ fn is_github_host(root: &Path, host: &str) -> bool {
     if host == "github.com" {
         return true;
     }
+    if let Some(selected) = crate::github_auth::project_account_for(root) {
+        if selected.host.eq_ignore_ascii_case(host) {
+            return true;
+        }
+    }
     type Known = HashMap<String, (bool, Instant)>;
     static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
     let known = KNOWN.get_or_init(Default::default);
@@ -309,6 +314,11 @@ fn is_github_host(root: &Path, host: &str) -> bool {
         if github || at.elapsed() < NOT_GITHUB_KEEP {
             return github;
         }
+    }
+    if crate::github_auth::project_account_for(root).is_some() {
+        // An explicit project account for a different host must not poison the
+        // shared host cache with a negative answer for `host`.
+        return false;
     }
     let github = valid_host(host).is_ok()
         && gh_run_with(
@@ -384,16 +394,27 @@ fn gh_host_output(
     root: &Path,
     host: &str,
     args: &[&str],
-) -> Result<(std::process::Output, Vec<String>), String> {
+) -> Result<
+    (
+        std::process::Output,
+        Vec<String>,
+        Option<crate::github_auth::AppliedAuth>,
+    ),
+    String,
+> {
     let host = valid_host(host)?;
     let (args, set_host) = gh_host_args(host, args);
     let envs: &[(&str, &str)] = if set_host { &[("GH_HOST", host)] } else { &[] };
-    let output = gh_output(root, &args, envs)?;
-    Ok((output, args.iter().map(|s| s.to_string()).collect()))
+    let (output, applied) = gh_output_for_host(root, Some(host), &args, envs)?;
+    Ok((
+        output,
+        args.iter().map(|s| s.to_string()).collect(),
+        applied,
+    ))
 }
 
 fn gh_host(root: &Path, host: &str, args: &[&str]) -> Result<String, String> {
-    let (output, args) = gh_host_output(root, host, args)?;
+    let (output, args, applied) = gh_host_output(root, host, args)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if output.status.success() {
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -402,7 +423,10 @@ fn gh_host(root: &Path, host: &str, args: &[&str]) -> Result<String, String> {
         }
         return Ok(text);
     }
-    Err(gh_failure(&output, &args))
+    Err(crate::github_auth::sanitize_optional_error(
+        applied.as_ref(),
+        gh_failure(&output, &args),
+    ))
 }
 
 /// Run `gh` with a temporary JSON file passed as `--input` (request bodies carry
@@ -478,12 +502,15 @@ fn graphql(root: &Path, host: &str, query: &str, variables: Value) -> Result<Gql
     let body = json!({ "query": query, "variables": variables });
     with_json_input(&body, |path| {
         let args = ["api", "graphql", "--input", path];
-        let (output, _) = gh_host_output(root, host, &args)?;
+        let (output, _, applied) = gh_host_output(root, host, &args)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(gql) = parse_graphql(&stdout) {
             return Ok(gql);
         }
-        Err(gh_failure(&output, &args))
+        Err(crate::github_auth::sanitize_optional_error(
+            applied.as_ref(),
+            gh_failure(&output, &args),
+        ))
     })
 }
 

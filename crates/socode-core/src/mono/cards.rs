@@ -99,14 +99,20 @@ pub fn pull_request(cwd: &str, repo: Option<&str>, number: u64) -> Result<Value,
     }
     cmd.env("GH_PROMPT_DISABLED", "1");
     crate::scm::shell::apply_gui_env(&mut cmd);
-    crate::scm::shell::apply_gh_env(&mut cmd, std::path::Path::new(cwd));
+    let applied = crate::github_auth::apply_gh_auth(&mut cmd, std::path::Path::new(cwd), None)?;
     crate::process::configure_child(&mut cmd);
-    let output = crate::process::output(&mut cmd).map_err(|e| e.to_string())?;
+    let output = crate::process::output(&mut cmd).map_err(|e| {
+        crate::github_auth::sanitize_optional_error(applied.as_ref(), e.to_string())
+    })?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr)
+        let raw: String = String::from_utf8_lossy(&output.stderr)
             .chars()
             .take(1000)
-            .collect());
+            .collect();
+        return Err(crate::github_auth::sanitize_optional_error(
+            applied.as_ref(),
+            raw,
+        ));
     }
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }

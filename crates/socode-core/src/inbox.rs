@@ -821,15 +821,26 @@ impl Service {
             "azuredevops" => convert(azure_devops::azure_devops_status(self.data_dir.clone())?),
             _ => {
                 let installed = crate::scm::resolve_gui_binary("gh").is_some();
-                // github.com, or a GitHub Enterprise host the project's remotes use.
+                // When the project selected a specific GitHub account, check
+                // that account on its host without falling back to another.
                 let authenticated = installed
-                    && (run_gh(
-                        &self.cwd,
-                        &["auth", "status", "--active", "--hostname", "github.com"],
-                        true,
-                    )
-                    .is_ok()
-                        || crate::scm::github_enterprise_authenticated(&self.cwd));
+                    && if let Some(account) = crate::github_auth::project_account_for(&self.cwd) {
+                        run_gh(
+                            &self.cwd,
+                            &["auth", "status", "--hostname", &account.host],
+                            true,
+                        )
+                        .is_ok()
+                    } else {
+                        // github.com, or a GitHub Enterprise host the project's remotes use.
+                        run_gh(
+                            &self.cwd,
+                            &["auth", "status", "--active", "--hostname", "github.com"],
+                            true,
+                        )
+                        .is_ok()
+                            || crate::scm::github_enterprise_authenticated(&self.cwd)
+                    };
                 Ok(Status {
                     installed,
                     authenticated,
@@ -1314,23 +1325,45 @@ fn run_command_raw(program: &str, root: &Path, args: &[&str]) -> Result<String, 
     let mut command = Command::new(binary);
     command
         .current_dir(root)
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_PAGER", "cat")
         .env("GIT_PAGER", "cat");
     crate::scm::shell::apply_gui_env(&mut command);
-    crate::scm::shell::apply_gh_env(&mut command, root);
+    let applied = if program == "gh" {
+        let applied = crate::github_auth::apply_gh_auth(&mut command, root, None)?;
+        command.args(args);
+        applied
+    } else if program == "git"
+        && matches!(
+            args.first().copied(),
+            Some("push" | "pull" | "fetch" | "clone")
+        )
+    {
+        let remote_auth = crate::github_auth::prepare_git_remote_auth(&mut command, root, args)?;
+        command.args(&remote_auth.config_args);
+        command.args(args);
+        remote_auth.applied
+    } else {
+        command.args(args);
+        None
+    };
     crate::process::configure_child(&mut command);
-    let output = crate::process::output(&mut command).map_err(|e| e.to_string())?;
+    let output = crate::process::output(&mut command).map_err(|e| {
+        crate::github_auth::sanitize_optional_error(applied.as_ref(), e.to_string())
+    })?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if stderr.is_empty() {
+        let message = if stderr.is_empty() {
             stdout.trim().to_owned()
         } else {
             stderr
-        });
+        };
+        return Err(crate::github_auth::sanitize_optional_error(
+            applied.as_ref(),
+            message,
+        ));
     }
     Ok(stdout)
 }

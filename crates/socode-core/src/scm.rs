@@ -1351,7 +1351,7 @@ fn gh_run_with(
     envs: &[(&str, &str)],
     allow_empty: bool,
 ) -> Result<String, String> {
-    let output = gh_output(root, args, envs)?;
+    let (output, applied) = gh_output_for_host(root, None, args, envs)?;
     if output.status.success() {
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if text.is_empty() && !allow_empty {
@@ -1359,7 +1359,10 @@ fn gh_run_with(
         }
         return Ok(text);
     }
-    Err(gh_failure(&output, args))
+    Err(crate::github_auth::sanitize_optional_error(
+        applied.as_ref(),
+        gh_failure(&output, args),
+    ))
 }
 
 /// What a failed `gh` said: stderr, else stdout, else the command.
@@ -1375,12 +1378,19 @@ fn gh_failure(output: &std::process::Output, args: &[&str]) -> String {
     }
 }
 
-/// Run `gh` with the GUI and project gh environment plus `envs`, whatever its status.
-fn gh_output(
+/// Run `gh` with the GUI and project gh authentication plus `envs`, whatever its status.
+fn gh_output_for_host(
     root: &Path,
+    target_host: Option<&str>,
     args: &[&str],
     envs: &[(&str, &str)],
-) -> Result<std::process::Output, String> {
+) -> Result<
+    (
+        std::process::Output,
+        Option<crate::github_auth::AppliedAuth>,
+    ),
+    String,
+> {
     let program = shell::resolve_gui_binary("gh")
         .ok_or_else(|| "GitHub CLI (`gh`) is not installed.".to_string())?;
     let mut cmd = Command::new(&program);
@@ -1391,16 +1401,18 @@ fn gh_output(
         .env("GH_PAGER", "cat")
         .env("GIT_PAGER", "cat");
     shell::apply_gui_env(&mut cmd);
-    shell::apply_gh_env(&mut cmd, root);
+    let applied = crate::github_auth::apply_gh_auth(&mut cmd, root, target_host)?;
     cmd.envs(envs.iter().copied());
     crate::process::configure_child(&mut cmd);
-    crate::process::output(&mut cmd).map_err(|error| {
-        if error.kind() == ErrorKind::NotFound {
+    let output = crate::process::output(&mut cmd).map_err(|error| {
+        let msg = if error.kind() == ErrorKind::NotFound {
             "GitHub CLI (`gh`) is not installed.".to_string()
         } else {
             error.to_string()
-        }
-    })
+        };
+        crate::github_auth::sanitize_optional_error(applied.as_ref(), msg)
+    })?;
+    Ok((output, applied))
 }
 
 fn resolve_repo_path(root: &Path, relative: &str) -> Result<String, String> {
@@ -1456,21 +1468,24 @@ fn git_checked(root: &Path, args: &[&str]) -> Result<(), String> {
 
 fn git_checked_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
     let mut cmd = git_cmd_for_args(args);
-    if matches!(
+    let remote_auth = if matches!(
         args.first().copied(),
         Some("push" | "pull" | "fetch" | "clone")
     ) {
-        // The credential helper may be `gh`, which picks its account from
-        // the environment the project's shell would set.
-        shell::apply_gh_env(&mut cmd, root);
-    }
-    cmd.arg("--no-pager")
+        crate::github_auth::prepare_git_remote_auth(&mut cmd, root, args)?
+    } else {
+        crate::github_auth::GitRemoteAuth::default()
+    };
+    cmd.args(&remote_auth.config_args)
+        .arg("--no-pager")
         .arg("-C")
         .arg(root)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .envs(envs.iter().copied());
-    let output = crate::process::output(&mut cmd).map_err(|e| e.to_string())?;
+    let output = crate::process::output(&mut cmd).map_err(|e| {
+        crate::github_auth::sanitize_optional_error(remote_auth.applied.as_ref(), e.to_string())
+    })?;
     if output.status.success() {
         return Ok(());
     }
@@ -1478,13 +1493,22 @@ fn git_checked_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Re
     let stdout = String::from_utf8_lossy(&output.stdout);
     let msg = stderr.trim();
     if !msg.is_empty() {
-        return Err(msg.to_string());
+        return Err(crate::github_auth::sanitize_optional_error(
+            remote_auth.applied.as_ref(),
+            msg.to_string(),
+        ));
     }
     let msg = stdout.trim();
     if !msg.is_empty() {
-        return Err(msg.to_string());
+        return Err(crate::github_auth::sanitize_optional_error(
+            remote_auth.applied.as_ref(),
+            msg.to_string(),
+        ));
     }
-    Err(format!("git {} failed", args.join(" ")))
+    Err(crate::github_auth::sanitize_optional_error(
+        remote_auth.applied.as_ref(),
+        format!("git {} failed", args.join(" ")),
+    ))
 }
 
 fn git_run(root: &Path, args: &[&str]) -> Option<String> {

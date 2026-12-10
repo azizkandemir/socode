@@ -60,7 +60,6 @@ pub(crate) fn sanitize_secret(text: &str, token: &SecretToken) -> String {
 }
 
 /// Removes any token-like substring if `token` is present; otherwise returns `text`.
-#[allow(dead_code)]
 pub(crate) fn sanitize_optional_secret(text: &str, token: Option<&SecretToken>) -> String {
     match token {
         Some(token) => sanitize_secret(text, token),
@@ -796,7 +795,6 @@ impl AppliedAuth {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn sanitize_optional_error(applied: Option<&AppliedAuth>, error: String) -> String {
     match applied {
         Some(applied) => applied.sanitize_error(error),
@@ -913,7 +911,6 @@ pub(crate) fn resolve_auth_in(
 /// environment variable (`GH_TOKEN` or `GH_ENTERPRISE_TOKEN`, plus `GH_HOST`
 /// for Enterprise hosts) on `cmd` and never falls back to another account.
 /// Without an explicit choice, preserves the existing `apply_gh_env` behavior.
-#[allow(dead_code)]
 pub(crate) fn apply_gh_auth(
     cmd: &mut Command,
     dir: &Path,
@@ -1041,7 +1038,6 @@ fn normalize_remote_host(raw: &str) -> String {
 
 /// Scoped Git `-c` flags (no secrets!) and applied auth for one Git remote
 /// subprocess (`fetch`, `pull`, `push`, `clone`).
-#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub(crate) struct GitRemoteAuth {
     /// `-c credential.https://<host>.helper=...` flags to place before the Git
@@ -1061,7 +1057,6 @@ pub(crate) struct GitRemoteAuth {
 ///   helper flags so `!gh auth git-credential` answers for that single command
 ///   without modifying Git config or affecting other hosts.
 /// - SSH remotes and non-GitHub / local remotes are left untouched.
-#[allow(dead_code)]
 pub(crate) fn prepare_git_remote_auth(
     cmd: &mut Command,
     dir: &Path,
@@ -2073,5 +2068,102 @@ exit 1
         assert!(sanitized.contains("[REDACTED]"));
         assert!(sanitized.contains("gh auth login --hostname github.com"));
         assert!(sanitized.contains("@alice"));
+    }
+
+    #[test]
+    fn routed_scm_worktree_and_card_operations_fail_closed_for_unavailable_project_account() {
+        let base = tempfile::tempdir().unwrap();
+        let main_repo = base.path().join("main-repo");
+        fs::create_dir_all(&main_repo).unwrap();
+        init_temp_git_repo(&main_repo, "https://github.com/acme/demo.git");
+
+        let external_parent = tempfile::tempdir().unwrap();
+        let external_wt = external_parent.path().join("external-wt");
+        let out = Command::new("git")
+            .current_dir(&main_repo)
+            .args([
+                "worktree",
+                "add",
+                "-b",
+                "topic/auth",
+                external_wt.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let missing = ProjectGitHubAccount {
+            host: "github.com".into(),
+            user_id: None,
+            login: "socode-nonexistent-test-account-99999".into(),
+        };
+        set_project_account(&main_repo, Some(missing)).unwrap();
+
+        // All routed operations invoked from the external worktree must resolve
+        // to the project's chosen account and fail closed with an actionable error.
+        let fetch_err = crate::scm::fetch(&external_wt).unwrap_err();
+        assert!(
+            fetch_err.contains("@socode-nonexistent-test-account-99999"),
+            "unexpected fetch error: {fetch_err}"
+        );
+
+        let repo_err = crate::scm::github_repo(&external_wt).unwrap_err();
+        assert!(
+            repo_err.contains("@socode-nonexistent-test-account-99999"),
+            "unexpected github_repo error: {repo_err}"
+        );
+
+        let wt_fetch_err = crate::worktree::base::fetch(
+            &external_wt,
+            "origin",
+            "main",
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(
+            wt_fetch_err.contains("@socode-nonexistent-test-account-99999"),
+            "unexpected worktree fetch error: {wt_fetch_err}"
+        );
+
+        let card_err =
+            crate::mono::cards::pull_request(&external_wt.to_string_lossy(), Some("acme/demo"), 1)
+                .unwrap_err();
+        assert!(
+            card_err.contains("@socode-nonexistent-test-account-99999"),
+            "unexpected mono card error: {card_err}"
+        );
+
+        // Local bare remotes remain unaffected even while a project GitHub account is set.
+        let bare = base.path().join("local.git");
+        let init_bare = Command::new("git")
+            .args(["init", "--bare", bare.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(init_bare.status.success());
+        let add_local = Command::new("git")
+            .current_dir(&main_repo)
+            .args(["remote", "add", "local", bare.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(add_local.status.success());
+        let push_local = Command::new("git")
+            .current_dir(&main_repo)
+            .args(["push", "local", "main"])
+            .output()
+            .unwrap();
+        assert!(push_local.status.success());
+        crate::worktree::base::fetch(
+            &external_wt,
+            "local",
+            "main",
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+
+        set_project_account(&main_repo, None).unwrap();
     }
 }

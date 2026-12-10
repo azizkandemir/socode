@@ -220,9 +220,29 @@ pub(crate) fn git_live(
     timeout: Option<Duration>,
     on_stderr: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
+    let is_remote = matches!(
+        args.first().copied(),
+        Some("fetch" | "pull" | "push" | "clone")
+    );
+    let (command, applied) = if is_remote {
+        let path = crate::scm::shell::gui_search_path();
+        let mut cmd = Command::new(crate::process::program_on_path("git", &path));
+        cmd.current_dir(cwd)
+            .env("PATH", path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .stdin(Stdio::null());
+        crate::process::configure_child(&mut cmd);
+        let remote_auth = crate::github_auth::prepare_git_remote_auth(&mut cmd, cwd, args)?;
+        cmd.args(&remote_auth.config_args).args(args);
+        (cmd, remote_auth.applied)
+    } else {
+        (command(cwd, args), None)
+    };
     let deadline = timeout.map(|t| Instant::now() + t);
     live(
-        command(cwd, args),
+        command,
+        applied.as_ref(),
         &mut || {
             let late = deadline.is_some_and(|d| Instant::now() >= d);
             late.then(|| {
@@ -240,9 +260,11 @@ pub(crate) fn git_live(
 /// gives a reason, which is then the error. Stderr chunks (split on `\r`/`\n`) go
 /// to `on_stderr` as they arrive, so progress meters can be parsed live. Once Git
 /// exits, output still arriving is collected for at most [`PIPE_GRACE`]; readers
-/// held open by grandchildren are then detached.
+/// held open by grandchildren are then detached. The token of `applied`, the
+/// GitHub account authenticating this command, never reaches stderr or the error.
 pub(crate) fn live(
     mut command: Command,
+    applied: Option<&crate::github_auth::AppliedAuth>,
     stop: &mut dyn FnMut() -> Option<String>,
     on_stderr: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
@@ -252,8 +274,9 @@ pub(crate) fn live(
         command.process_group(0);
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child =
-        crate::process::spawn(&mut command).map_err(|e| format!("Could not run Git: {e}"))?;
+    let mut child = crate::process::spawn(&mut command).map_err(|e| {
+        crate::github_auth::sanitize_optional_error(applied, format!("Could not run Git: {e}"))
+    })?;
     let (tx, rx) = std::sync::mpsc::channel::<Chunk>();
     reader(
         child.stdout.take().expect("piped stdout"),
@@ -264,17 +287,23 @@ pub(crate) fn live(
     let mut out_all = Vec::new();
     let mut err_all = Vec::new();
     let mut pending = Vec::new();
+    let secret = applied.map(|a| &a.token);
     let mut emit = |bytes: &[u8], pending: &mut Vec<u8>, flush: bool| {
         pending.extend_from_slice(bytes);
         while let Some(at) = pending.iter().position(|b| *b == b'\r' || *b == b'\n') {
             let line: Vec<u8> = pending.drain(..=at).collect();
             let line = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             if !line.is_empty() {
-                on_stderr(&line);
+                let clean = crate::github_auth::sanitize_optional_secret(&line, secret);
+                on_stderr(&clean);
             }
         }
         if flush && !pending.is_empty() {
-            on_stderr(&String::from_utf8_lossy(pending));
+            let clean = crate::github_auth::sanitize_optional_secret(
+                &String::from_utf8_lossy(pending),
+                secret,
+            );
+            on_stderr(&clean);
             pending.clear();
         }
     };
@@ -326,11 +355,14 @@ pub(crate) fn live(
     emit(&[], &mut pending, true);
     if !status.success() {
         let err = String::from_utf8_lossy(&err_all).trim().to_owned();
-        return Err(if err.is_empty() {
+        let message = if err.is_empty() {
             format!("Git exited with {status}")
         } else {
             err
-        });
+        };
+        return Err(crate::github_auth::sanitize_optional_error(
+            applied, message,
+        ));
     }
     String::from_utf8(out_all).map_err(|e| e.to_string())
 }
