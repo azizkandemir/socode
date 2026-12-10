@@ -2166,4 +2166,189 @@ exit 1
 
         set_project_account(&main_repo, None).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn https_git_credential_fill_uses_chosen_account_over_conflicting_helper_and_keeps_process_env_clean(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_bin = dir.path().join("bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let gh = write_fake_gh(
+            &fake_bin,
+            r#"
+if [ "$1" = "auth" ] && [ "$2" = "switch" ]; then
+  echo "switch forbidden" >&2
+  exit 99
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  if [ "$4" = "github.com" ] && [ "$6" = "project-acct" ]; then
+    echo "gho_project_https_secret"
+    exit 0
+  fi
+  exit 1
+fi
+if [ "$1" = "auth" ] && [ "$2" = "git-credential" ] && [ "$3" = "get" ]; then
+  if [ -n "${GH_TOKEN:-}" ]; then
+    printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "$GH_TOKEN"
+    exit 0
+  fi
+  exit 1
+fi
+exit 1
+"#,
+        );
+        let path_env = format!("{}:/bin:/usr/bin", fake_bin.display());
+        let env = GhEnv {
+            binary: Some(gh),
+            path_env: Some(path_env.clone()),
+            config_dir: None,
+        };
+
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_temp_git_repo(&repo, "https://github.com/project-acct/service.git");
+        let creds_file = dir.path().join("wrong-creds.txt");
+        fs::write(&creds_file, "https://wrong-global:wrong-pass@github.com\n").unwrap();
+
+        let store = ProjectAccountStore::new();
+        store
+            .set(
+                &repo,
+                Some(ProjectGitHubAccount {
+                    host: "github.com".into(),
+                    user_id: Some(505),
+                    login: "project-acct".into(),
+                }),
+            )
+            .unwrap();
+
+        let parent_gh_token_before = std::env::var_os("GH_TOKEN");
+
+        let mut cmd = Command::new("git");
+        cmd.env("PATH", &path_env);
+        let remote_auth =
+            prepare_git_remote_auth_in(&store, &env, &mut cmd, &repo, &["push"]).unwrap();
+        assert!(remote_auth.applied.is_some());
+
+        // Simulate a conflicting global store helper; scoped -c overrides it only for github.com.
+        cmd.current_dir(&repo)
+            .arg("-c")
+            .arg(format!(
+                "credential.helper=store --file={}",
+                creds_file.display()
+            ))
+            .args(&remote_auth.config_args)
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd.spawn().unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin
+                .write_all(b"protocol=https\nhost=github.com\n\n")
+                .unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "git credential fill failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("password=gho_project_https_secret"));
+        assert!(!stdout.contains("wrong-pass"));
+
+        // Parent process environment was never mutated.
+        assert_eq!(std::env::var_os("GH_TOKEN"), parent_gh_token_before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switching_projects_or_updating_store_mid_flight_does_not_leak_to_started_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = write_fake_gh(
+            dir.path(),
+            r#"
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  if [ "$6" = "acct-a" ]; then
+    echo "gho_token_for_a"
+    exit 0
+  fi
+  if [ "$6" = "acct-b" ]; then
+    echo "gho_token_for_b"
+    exit 0
+  fi
+  exit 1
+fi
+exit 1
+"#,
+        );
+        let env = GhEnv {
+            binary: Some(gh),
+            path_env: Some(format!("{}:/bin:/usr/bin", dir.path().display())),
+            config_dir: None,
+        };
+        let proj_a = dir.path().join("proj-a");
+        let proj_b = dir.path().join("proj-b");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+
+        let store = ProjectAccountStore::new();
+        store
+            .set(
+                &proj_a,
+                Some(ProjectGitHubAccount {
+                    host: "github.com".into(),
+                    user_id: Some(1),
+                    login: "acct-a".into(),
+                }),
+            )
+            .unwrap();
+        store
+            .set(
+                &proj_b,
+                Some(ProjectGitHubAccount {
+                    host: "github.com".into(),
+                    user_id: Some(2),
+                    login: "acct-b".into(),
+                }),
+            )
+            .unwrap();
+
+        // Bind a command for Project A before switching or modifying Project A's config.
+        let mut cmd_a = Command::new("/usr/bin/env");
+        let applied_a = apply_gh_auth_in(&store, &env, &mut cmd_a, &proj_a, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied_a.account.login, "acct-a");
+
+        // Switch active work to Project B and even change Project A in the store.
+        let mut cmd_b = Command::new("/usr/bin/env");
+        let applied_b = apply_gh_auth_in(&store, &env, &mut cmd_b, &proj_b, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied_b.account.login, "acct-b");
+        store.set(&proj_a, None).unwrap();
+
+        // Both already-bound commands still run with the account they started with.
+        let out_a = String::from_utf8_lossy(&cmd_a.output().unwrap().stdout).into_owned();
+        let out_b = String::from_utf8_lossy(&cmd_b.output().unwrap().stdout).into_owned();
+        assert!(out_a.contains("GH_TOKEN=gho_token_for_a"));
+        assert!(!out_a.contains("gho_token_for_b"));
+        assert!(out_b.contains("GH_TOKEN=gho_token_for_b"));
+        assert!(!out_b.contains("gho_token_for_a"));
+
+        // Explicit choice overrides ambient GH_TOKEN; default project preserves ambient/shell env.
+        let mut override_cmd = Command::new("/usr/bin/env");
+        override_cmd.env("GH_TOKEN", "gho_ambient_shell_token");
+        apply_gh_auth_in(&store, &env, &mut override_cmd, &proj_b, None).unwrap();
+        let override_out =
+            String::from_utf8_lossy(&override_cmd.output().unwrap().stdout).into_owned();
+        assert!(override_out.contains("GH_TOKEN=gho_token_for_b"));
+        assert!(!override_out.contains("gho_ambient_shell_token"));
+    }
 }
