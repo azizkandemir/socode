@@ -1,6 +1,7 @@
 //! Source control for the Changes and History panes, ported from
 //! As in the earlier desktop app. Synchronous: callers run these on a background executor.
 mod blame;
+mod clone;
 mod conflict;
 mod landing;
 mod pull_request;
@@ -24,6 +25,10 @@ pub use blame::{
     align_lines, blame_file, head_revision, line_history, local_repo, parse_blame_porcelain,
     parse_line_log, remote_file_link, remote_url_in_config, remote_web, Blame, BlameCommit,
     BlameLine, LocalRepo, RemoteKind, RemoteWeb,
+};
+pub use clone::{
+    clone_destination, clone_folder_name, clone_repository, clone_url_check, CloneProgress,
+    CLONE_CANCELLED,
 };
 pub use conflict::{
     abort_conflicts, conflict_sides, conflicts, continue_after_conflicts, resolve_conflict_content,
