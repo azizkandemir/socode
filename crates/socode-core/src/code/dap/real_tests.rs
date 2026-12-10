@@ -552,3 +552,87 @@ fn the_debuggee_runs_in_a_terminal_the_caller_starts() {
     assert!(text.contains("done 42 yes"), "{text}");
     assert!(!printed(&session).contains("done"));
 }
+
+const STRUCTURED_APP: &str = "\
+class ApiResponse:
+    def __init__(self, status, data):
+        self.status = status
+        self.data = data
+
+
+def handle():
+    payload = {
+        'status': 200,
+        'user': {'id': 42, 'name': 'Ada', 'active': True},
+        'items': list(range(12)),
+    }
+    response = ApiResponse(200, payload)
+    print(response.status)
+
+
+handle()
+";
+
+#[test]
+fn structured_python_objects_and_multiline_expressions_evaluate_cleanly() {
+    let Some(project) = project(&[("structured.py", STRUCTURED_APP)]) else {
+        return;
+    };
+    let file = project.path("structured.py");
+    project.manager.breakpoints().toggle(&file, 14);
+    let session = project.debug("python", &["structured.py"]);
+    let stop = stop_of(&session);
+    assert_eq!(stop.line, Some(14));
+    let frame = stop.frame_id;
+
+    // Nested dictionary evaluates with a valid variablesReference and formats safely to JSON.
+    let eval = session
+        .evaluate("response.data", frame, EvaluateContext::Repl)
+        .unwrap();
+    assert!(eval.is_expandable(), "{eval:?}");
+    let json_repr = super::json::evaluation_to_json(Some(&session), &eval);
+    match json_repr {
+        super::json::JsonRepresentation::Available {
+            text, incomplete, ..
+        } => {
+            assert!(!incomplete);
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["status"], 200);
+            assert_eq!(parsed["user"]["id"], 42);
+            assert_eq!(parsed["user"]["name"], "Ada");
+            assert_eq!(parsed["items"].as_array().unwrap().len(), 12);
+        }
+        other => panic!("expected JSON representation for dict, got {other:?}"),
+    }
+
+    // API response object is expandable through DAP variables.
+    let response_eval = session
+        .evaluate("response", frame, EvaluateContext::Watch)
+        .unwrap();
+    assert!(response_eval.is_expandable(), "{response_eval:?}");
+    let children = session
+        .variables(response_eval.variables_reference, None)
+        .unwrap();
+    assert!(
+        children
+            .iter()
+            .any(|v| v.name == "status" && v.value == "200"),
+        "{children:?}"
+    );
+    assert!(
+        children
+            .iter()
+            .any(|v| v.name == "data" && v.variables_reference > 0),
+        "{children:?}"
+    );
+
+    // Multiline Python expression evaluates cleanly in Repl context.
+    let multiline = "sum([\n    x * 2\n    for x in response.data['items'][:4]\n])";
+    let sum = session
+        .evaluate(multiline, frame, EvaluateContext::Repl)
+        .unwrap();
+    assert_eq!(sum.result, "12");
+
+    let state = session.continue_and_wait(PATIENCE).unwrap();
+    assert_eq!(state, SessionState::Terminated { exit_code: Some(0) });
+}

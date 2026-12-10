@@ -5,7 +5,7 @@
 //! a stop asks of the rest of the app: the execution line in the editor,
 //! the file opened at it, the debuggee's terminal, the agent's rail status.
 pub(super) use super::tree::{VarKind, VarPath, VarRow};
-use super::{breakpoints, tree::VarTree, values};
+use super::{breakpoints, tree::VarTree, values, watches};
 use crate::{
     code_editor::{self, DocumentEvent, InlineNote, LineDecoration, LineStyle, Location},
     code_shell::{
@@ -70,6 +70,44 @@ pub(super) enum ConsoleRow {
         expression: SharedString,
         row: VarRow,
         expired: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum WatchValue {
+    Pending,
+    Evaluating,
+    Value {
+        session: SessionId,
+        stop_epoch: u64,
+        evaluation: Evaluation,
+    },
+    Error(SharedString),
+}
+
+#[derive(Clone, Debug)]
+struct WatchEntry {
+    expression: String,
+    value: WatchValue,
+    /// `(session_id, stop_epoch, frame_id)` this watch was last requested for,
+    /// so we never repeat side-effecting evaluations on the same stop and frame.
+    evaluated_at: Option<(SessionId, u64, Option<i64>)>,
+}
+
+/// One visual row in the Watch section.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum WatchRow {
+    Tree {
+        watch_index: usize,
+        expression: SharedString,
+        row: VarRow,
+        expired: bool,
+    },
+    Status {
+        watch_index: usize,
+        expression: SharedString,
+        text: SharedString,
+        is_error: bool,
     },
 }
 
@@ -157,9 +195,13 @@ pub(super) struct Model {
     pub(super) console_focus: Option<FocusHandle>,
     pub(super) stack_rows: Rc<Vec<StackRow>>,
     pub(super) var_rows: Rc<Vec<VarRow>>,
+    pub(super) watch_rows: Rc<Vec<WatchRow>>,
     pub(super) console_rows: Rc<Vec<ConsoleRow>>,
+    watches: Vec<WatchEntry>,
+    watches_project: String,
     tasks: Vec<Task<()>>,
     _hub: Subscription,
+    _watches: Subscription,
 }
 impl EventEmitter<ModelEvent> for Model {}
 
@@ -184,6 +226,7 @@ fn file_name(path: &Path) -> String {
 impl Model {
     pub(super) fn new(root: Arc<Session>, checkout: Checkout, cx: &mut Context<Self>) -> Self {
         let hub = code_editor::hub(cx);
+        let watch_hub = watches::hub(cx);
         let mut this = Self {
             session: root.id(),
             root: root.clone(),
@@ -212,7 +255,10 @@ impl Model {
             console_focus: None,
             stack_rows: Rc::default(),
             var_rows: Rc::default(),
+            watch_rows: Rc::default(),
             console_rows: Rc::default(),
+            watches: Vec::new(),
+            watches_project: String::new(),
             tasks: Vec::new(),
             // A file opened at a stop gets its inline values once it is there.
             _hub: cx.subscribe(&hub, |this, _, event: &DocumentEvent, cx| {
@@ -223,7 +269,20 @@ impl Model {
                     this.note_values(cx);
                 }
             }),
+            _watches: cx.subscribe(
+                &watch_hub,
+                |this, _, event: &watches::WatchesChanged, cx| {
+                    if !this.checkout.project.is_empty()
+                        && socode_core::files::path_key(&event.project)
+                            == socode_core::files::path_key(&this.checkout.project)
+                    {
+                        this.sync_watches(cx);
+                        this.refresh(cx);
+                    }
+                },
+            ),
         };
+        this.sync_watches(cx);
         this.follow(root, cx);
         this.refresh(cx);
         this
@@ -242,6 +301,10 @@ impl Model {
         self.requested_scopes.clear();
         self.initial.clear();
         self.terminal_asked = false;
+        for entry in &mut self.watches {
+            entry.value = WatchValue::Pending;
+            entry.evaluated_at = None;
+        }
         if restart {
             self.line(Tone::Divider, "Restarted");
         } else {
@@ -487,6 +550,101 @@ impl Model {
     pub(super) fn show_more(&mut self, path: &VarPath, cx: &mut Context<Self>) {
         self.tree.show_more(path);
         self.refresh(cx);
+    }
+
+    pub(super) fn add_watch(&mut self, expression: String, cx: &mut Context<Self>) -> bool {
+        watches::add(&self.checkout.project, expression, cx)
+    }
+
+    pub(super) fn edit_watch(
+        &mut self,
+        index: usize,
+        expression: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        watches::edit(&self.checkout.project, index, expression, cx)
+    }
+
+    pub(super) fn remove_watch(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        watches::remove(&self.checkout.project, index, cx)
+    }
+
+    fn sync_watches(&mut self, cx: &gpui::App) {
+        self.watches_project = self.checkout.project.clone();
+        let desired = watches::list(&self.checkout.project, cx);
+        let mut previous: HashMap<String, WatchEntry> = self
+            .watches
+            .drain(..)
+            .map(|entry| (entry.expression.clone(), entry))
+            .collect();
+        let mut updated = Vec::with_capacity(desired.len());
+        for expression in desired {
+            if let Some(existing) = previous.remove(&expression) {
+                updated.push(existing);
+            } else {
+                updated.push(WatchEntry {
+                    expression,
+                    value: WatchValue::Pending,
+                    evaluated_at: None,
+                });
+            }
+        }
+        for removed in previous.into_keys() {
+            self.tree.remove_prefix(&format!("$watch:{removed}"));
+        }
+        self.watches = updated;
+    }
+
+    fn refresh_watches(&mut self, cx: &mut Context<Self>) {
+        if !self.can_evaluate() || self.watches.is_empty() || self.frame.is_none() {
+            return;
+        }
+        let session = self.selected();
+        let session_id = session.id();
+        let stop_epoch = session.stop_epoch();
+        let frame = self.frame;
+        let key = (session_id, stop_epoch, frame);
+        for entry in &mut self.watches {
+            if entry.evaluated_at == Some(key) {
+                continue;
+            }
+            entry.evaluated_at = Some(key);
+            entry.value = WatchValue::Evaluating;
+            let expr = entry.expression.clone();
+            let eval_expr = expr.clone();
+            let eval_session = session.clone();
+            let asked = cx.background_executor().spawn(async move {
+                eval_session.evaluate(&eval_expr, frame, EvaluateContext::Watch)
+            });
+            cx.spawn(async move |this, cx| {
+                let answer = asked.await;
+                let _ =
+                    this.update(cx, |this, cx| {
+                        let current = this.selected();
+                        let still_matches = current.id() == session_id
+                            && this.frame == frame
+                            && current.state().stop().is_some()
+                            && current.stop_epoch() == stop_epoch;
+                        if !still_matches {
+                            return;
+                        }
+                        if let Some(slot) = this.watches.iter_mut().find(|entry| {
+                            entry.expression == expr && entry.evaluated_at == Some(key)
+                        }) {
+                            slot.value = match answer {
+                                Ok(evaluation) => WatchValue::Value {
+                                    session: session_id,
+                                    stop_epoch,
+                                    evaluation,
+                                },
+                                Err(error) => WatchValue::Error(error.to_string().into()),
+                            };
+                            this.refresh(cx);
+                        }
+                    });
+            })
+            .detach();
+        }
     }
 
     pub(super) fn record_history(&mut self, expression: &str) {
@@ -832,8 +990,13 @@ impl Model {
         if self.find(self.session).is_none() {
             (self.session, self.thread, self.frame) = (self.root.id(), None, None);
         }
+        if self.watches_project != self.checkout.project {
+            self.sync_watches(cx);
+        }
+        self.refresh_watches(cx);
         self.stack_rows = Rc::new(self.build_stack());
         self.var_rows = Rc::new(self.build_variables());
+        self.watch_rows = Rc::new(self.build_watch_rows());
         self.console_rows = Rc::new(self.build_console_rows());
         self.decorate(cx);
         self.note_values(cx);
@@ -977,6 +1140,69 @@ impl Model {
                     row,
                     expired: !live,
                 });
+            }
+        }
+        rows
+    }
+
+    fn build_watch_rows(&mut self) -> Vec<WatchRow> {
+        let paused = self.can_evaluate();
+        let entries = self.watches.clone();
+        let mut rows = Vec::new();
+        for (watch_index, entry) in entries.into_iter().enumerate() {
+            let expression: SharedString = entry.expression.clone().into();
+            match entry.value {
+                WatchValue::Pending => rows.push(WatchRow::Status {
+                    watch_index,
+                    expression,
+                    text: if paused {
+                        "Evaluating…".into()
+                    } else {
+                        "Not available while running".into()
+                    },
+                    is_error: false,
+                }),
+                WatchValue::Evaluating => rows.push(WatchRow::Status {
+                    watch_index,
+                    expression,
+                    text: "Evaluating…".into(),
+                    is_error: false,
+                }),
+                WatchValue::Error(message) => rows.push(WatchRow::Status {
+                    watch_index,
+                    expression,
+                    text: message,
+                    is_error: true,
+                }),
+                WatchValue::Value {
+                    session: session_id,
+                    stop_epoch,
+                    evaluation,
+                } => {
+                    let session = self.find(session_id);
+                    let live = session.as_ref().is_some_and(|session| {
+                        session.state().stop().is_some() && session.stop_epoch() == stop_epoch
+                    });
+                    let mut tree_rows = Vec::new();
+                    self.tree.push_evaluation(
+                        session.as_ref(),
+                        live,
+                        format!("$watch:{}", entry.expression).into(),
+                        expression.clone(),
+                        &evaluation,
+                        false,
+                        0,
+                        &mut tree_rows,
+                    );
+                    for row in tree_rows {
+                        rows.push(WatchRow::Tree {
+                            watch_index,
+                            expression: expression.clone(),
+                            row,
+                            expired: !live,
+                        });
+                    }
+                }
             }
         }
         rows

@@ -520,6 +520,18 @@ impl EvaluateDialog {
         }
     }
 
+    pub(super) fn add_to_watch(&self, cx: &mut App) -> bool {
+        let expr = match &self.outcome {
+            Some(DialogOutcome::Value { expression, .. })
+            | Some(DialogOutcome::Error { expression, .. }) => expression.to_string(),
+            None => self.expression(cx),
+        };
+        if expr.trim().is_empty() {
+            return false;
+        }
+        self.model.update(cx, |model, cx| model.add_watch(expr, cx))
+    }
+
     fn open_row_menu(
         &mut self,
         row: VarRow,
@@ -559,11 +571,19 @@ impl EvaluateDialog {
                 .map(|name| name.to_string())
                 .or_else(|| (!row.name.is_empty()).then(|| row.name.to_string()))
         };
+        let can_watch = expr.is_some() && !self.model.read(cx).checkout.project.is_empty();
         if expr.is_some() {
             items.push(MenuItem::Separator);
             items.push(
                 MenuAction::new("copy-expr", "Copy Expression")
                     .icon("copy")
+                    .into(),
+            );
+        }
+        if can_watch {
+            items.push(
+                MenuAction::new("add-watch", "Add to Watch")
+                    .icon("eye")
                     .into(),
             );
         }
@@ -581,6 +601,13 @@ impl EvaluateDialog {
                     "copy-expr" => {
                         if let Some(expr) = &expr {
                             cx.write_to_clipboard(ClipboardItem::new_string(expr.clone()));
+                        }
+                    }
+                    "add-watch" if can_watch => {
+                        if let Some(expr) = &expr {
+                            this.model.update(cx, |model, cx| {
+                                model.add_watch(expr.clone(), cx);
+                            });
                         }
                     }
                     _ => {}
@@ -733,12 +760,13 @@ impl EvaluateDialog {
 
 impl Render for EvaluateDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (can_evaluate, frame_label, has_history) = {
+        let (can_evaluate, frame_label, has_history, has_project) = {
             let model = self.model.read(cx);
             (
                 model.can_evaluate(),
                 model.selected_frame_label(),
                 !model.history.is_empty(),
+                !model.checkout.project.is_empty(),
             )
         };
         let empty = self.expression(cx).trim().is_empty();
@@ -941,6 +969,22 @@ impl Render for EvaluateDialog {
                                                 .when(self.recalled.is_some(), |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.recall(false, cx);
+                                                    }))
+                                                }),
+                                            )
+                                            .child(
+                                                icon_action(
+                                                    "debug-eval-add-watch",
+                                                    "Add to Watch",
+                                                    "eye",
+                                                    !empty && has_project,
+                                                )
+                                                .tooltip(|_, cx| {
+                                                    cx.new(|_| Tip("Add to Watch".into())).into()
+                                                })
+                                                .when(!empty && has_project, |btn| {
+                                                    btn.on_click(cx.listener(|this, _, _, cx| {
+                                                        this.add_to_watch(cx);
                                                     }))
                                                 }),
                                             )

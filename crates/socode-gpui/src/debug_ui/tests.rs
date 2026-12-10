@@ -6,8 +6,8 @@ use super::{
     breakpoints,
     evaluate_dialog::{DialogOutcome, EvaluateDialog, JsonState, ResultView},
     hover::DebugHover,
-    model::{ConsoleRow, Control, Model, StackRow, Tone, VarKind},
-    sessions,
+    model::{ConsoleRow, Control, Model, StackRow, Tone, VarKind, WatchRow},
+    sessions, watches,
 };
 use crate::{
     code_editor::{
@@ -1960,6 +1960,342 @@ fn evaluate_dialog_supports_multiline_expressions_and_surfaces_adapter_refusals(
                 .iter()
                 .any(|line| line.tone == Tone::Result && line.text.as_ref() == "single-ok")
         })
+    });
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestAppContext) {
+    const OTHER_PROJECT: &str = "/work/another-project";
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::clear(OTHER_PROJECT, cx);
+    });
+
+    // Add a watch while the session is still running: must NOT evaluate until stopped.
+    app(visual, |cx| {
+        assert!(watches::add(PROJECT, "counter".into(), cx));
+        assert!(watches::add(OTHER_PROJECT, "secret_other".into(), cx));
+    });
+
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let watch_calls: Arc<Mutex<Vec<(String, Option<i64>, Option<String>)>>> = Arc::default();
+    let watch_calls_script = watch_calls.clone();
+    let request = DebugRequest {
+        adapter: DEBUGPY,
+        kind: RequestKind::Launch,
+        label: "app.py".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (session, script) = services()
+        .dap()
+        .start_scripted(request, Actor::User, move |peer| {
+            let mut launch = None;
+            let mut line = 10;
+            let mut step = 0;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap_or_default() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        // Start running first (not stopped) so we can verify no running evals.
+                    }
+                    "pause" => {
+                        peer.respond(&message, json!({}));
+                        peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [
+                            { "id": 1000 + line, "name": "work", "line": line, "column": 1,
+                              "source": { "path": app_path } },
+                            { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                              "source": { "path": app_path } },
+                        ] }),
+                    ),
+                    "scopes" => peer.respond(
+                        &message,
+                        json!({ "scopes": [
+                            { "name": "Locals", "variablesReference": 10, "expensive": false },
+                        ] }),
+                    ),
+                    "evaluate" => {
+                        let expr = arguments["expression"].as_str().unwrap().to_owned();
+                        let frame_id = arguments["frameId"].as_i64();
+                        let ctx = arguments["context"].as_str().map(ToOwned::to_owned);
+                        if ctx.as_deref() == Some("watch") {
+                            watch_calls_script
+                                .lock()
+                                .unwrap()
+                                .push((expr.clone(), frame_id, ctx.clone()));
+                        }
+                        match expr.as_str() {
+                            "counter" => peer.respond(
+                                &message,
+                                json!({
+                                    "result": format!("{}", if frame_id == Some(2) { 99 } else { step + 1 }),
+                                    "type": "int",
+                                    "variablesReference": 0,
+                                }),
+                            ),
+                            "payload" => peer.respond(
+                                &message,
+                                json!({
+                                    "result": "{'ok': True}",
+                                    "type": "dict",
+                                    "variablesReference": 700,
+                                    "namedVariables": 1,
+                                }),
+                            ),
+                            "missing_var" => {
+                                peer.refuse(&message, "NameError: name 'missing_var' is not defined")
+                            }
+                            other => peer.respond(
+                                &message,
+                                json!({ "result": format!("val({other})"), "type": "str", "variablesReference": 0 }),
+                            ),
+                        }
+                    }
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        700 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'ok'", "value": "True", "type": "bool", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "next" => {
+                        peer.respond(&message, json!({}));
+                        step += 1;
+                        line += 1;
+                        peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                    }
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        })
+        .unwrap();
+
+    wait(visual, "running session", |_| {
+        session.state() == SessionState::Running
+    });
+    wait(visual, "model ready", |cx| model_of(&session, cx).is_some());
+    let model = model_of(&session, visual).unwrap();
+    visual.run_until_parked();
+    assert!(
+        watch_calls.lock().unwrap().is_empty(),
+        "watches must never evaluate while running"
+    );
+
+    // Pause: watches evaluate once with EvaluateContext::Watch in the selected frame.
+    session.threads().unwrap();
+    assert!(visual.update(|_, cx| sessions::act(Control::Pause, cx)));
+    wait(visual, "paused", |_| stopped_on(&session, 10));
+    wait(visual, "counter watch evaluated", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, expired: false, .. }
+                        if expression.as_ref() == "counter" && row.value.as_ref() == "1"
+                )
+            })
+        })
+    });
+    // Project isolation: OTHER_PROJECT's watch must not appear or evaluate here.
+    model.read_with(visual, |model, _| {
+        assert!(!model.watch_rows.iter().any(|row| match row {
+            WatchRow::Tree { expression, .. } | WatchRow::Status { expression, .. } => {
+                expression.as_ref() == "secret_other"
+            }
+        }));
+    });
+    assert_eq!(
+        watch_calls.lock().unwrap().as_slice(),
+        &[("counter".to_owned(), Some(1010), Some("watch".to_owned()))]
+    );
+
+    // Repeated refreshes at the same stop & frame must NOT re-evaluate the watch.
+    model.update(visual, |model, cx| model.refresh(cx));
+    visual.run_until_parked();
+    assert_eq!(
+        watch_calls.lock().unwrap().len(),
+        1,
+        "watch must not be evaluated repeatedly on the same stop and frame"
+    );
+
+    // Add an evaluated expression from the dialog to watches, expand it, and add an error watch.
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("payload".into(), cx);
+        assert!(dialog.add_to_watch(cx));
+        dialog.close(cx);
+    });
+    wait(visual, "payload watch evaluated", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, expired: false, .. }
+                        if expression.as_ref() == "payload" && row.expandable
+                )
+            })
+        })
+    });
+    let payload_path = model.read_with(visual, |model, _| {
+        model
+            .watch_rows
+            .iter()
+            .find_map(|row| match row {
+                WatchRow::Tree {
+                    expression, row, ..
+                } if expression.as_ref() == "payload" && row.depth == 0 => Some(row.path.clone()),
+                _ => None,
+            })
+            .unwrap()
+    });
+    model.update(visual, |model, cx| model.toggle(&payload_path, cx));
+    wait(visual, "expanded watch child", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { row, .. }
+                        if row.name.as_ref() == "'ok'" && row.value.as_ref() == "True"
+                )
+            })
+        })
+    });
+
+    // Adding an error watch surfaces inline without setting notice or breaking the session.
+    model.update(visual, |model, cx| {
+        assert!(model.add_watch("missing_var".into(), cx));
+    });
+    wait(visual, "watch error row", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Status { expression, text, is_error: true, .. }
+                        if expression.as_ref() == "missing_var" && text.contains("NameError")
+                )
+            })
+        })
+    });
+    model.read_with(visual, |model, _| {
+        assert!(model.notice.is_none());
+    });
+    assert!(session.state().stop().is_some());
+
+    // Step refreshes watches; frame change refreshes watches in the new frame.
+    assert!(visual.update(|_, cx| sessions::act(Control::StepOver, cx)));
+    wait(visual, "stepped to 11", |_| stopped_on(&session, 11));
+    wait(visual, "counter refreshed after step", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "counter" && row.value.as_ref() == "2"
+                )
+            })
+        })
+    });
+
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx)
+    });
+    wait(visual, "counter refreshed after frame switch", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "counter" && row.value.as_ref() == "99"
+                )
+            })
+        })
+    });
+
+    // Edit and remove watches, then verify persistence saves ONLY expressions per project.
+    model.update(visual, |model, cx| {
+        assert!(model.edit_watch(2, "edited_expr".into(), cx));
+        assert!(model.remove_watch(1, cx));
+    });
+    wait(visual, "edited watch evaluated", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "edited_expr" && row.value.as_ref() == "val(edited_expr)"
+                )
+            })
+        })
+    });
+
+    app(visual, watches::persist_now);
+    let saved = visual
+        .update(|_, cx| settings::value(PROJECT, watches::PAGE, cx))
+        .expect("project watches persisted");
+    assert_eq!(
+        saved,
+        json!({ "version": 1, "expressions": ["counter", "edited_expr"] })
+    );
+    let saved_other = visual
+        .update(|_, cx| settings::value(OTHER_PROJECT, watches::PAGE, cx))
+        .expect("other project watches persisted separately");
+    assert_eq!(
+        saved_other,
+        json!({ "version": 1, "expressions": ["secret_other"] })
+    );
+
+    // Clear in-memory state and restore from workspace settings.
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::restore(PROJECT, cx);
+        assert_eq!(watches::list(PROJECT, cx), ["counter", "edited_expr"]);
+        assert_eq!(watches::list(OTHER_PROJECT, cx), ["secret_other"]);
+        watches::clear(PROJECT, cx);
+        watches::clear(OTHER_PROJECT, cx);
+        watches::persist_now(cx);
     });
 
     finish(&session, script);

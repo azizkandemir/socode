@@ -778,10 +778,13 @@ agents' tools use, so either side sees what the other does.
 
 | File | Holds |
 | --- | --- |
-| `breakpoints.rs` | the gutter column of Python files, the breakpoint menu and form, persistence |
+| `breakpoints.rs` | the gutter column of debugged files, the breakpoint menu and form, persistence |
+| `watches.rs` | per-project watch expression store (`debug-watches` code setting) |
 | `sessions.rs` | `Debugger`: every top-level session of the manager, one model and dock tab each |
-| `model.rs` | `Model`: one session and its subprocesses as the tab shows them, and what a stop does outside the tab |
-| `tab.rs`, `columns.rs` | the dock tab: header controls, the three columns |
+| `model.rs` | `Model`: one session and its subprocesses as the tab shows them, watch refresh, and what a stop does outside the tab |
+| `tree.rs` | shared `VarTree` expansion, paging, cycle/depth bounds and row rendering |
+| `tab.rs`, `columns.rs` | the dock tab: header controls, the three columns (including the Watch section) |
+| `evaluate_dialog.rs` | dedicated Evaluate Expression modal with multiline input and Tree / JSON / Raw views |
 | `launch.rs` | the launcher behind `code_shell::launch::debug`, the notice when a start fails |
 | `hover.rs`, `values.rs` | the hover wrapper, inline values, the expression under the mouse |
 | `keys.rs` | key commands and quick open commands |
@@ -803,18 +806,34 @@ its tab without the dock being raised. The same request started again (a restart
 run of the same program) takes the tab its ended run left. Closing the tab removes the
 session from the manager and stops the debuggee's terminal.
 
-**The tab.** Header: continue or pause, step over, into, out, restart, stop, enabled by
+**The tab.** Header: continue or pause, step over, into, out, restart, stop, and
+Evaluate Expression (`Option+F8` on macOS, `Alt+F8` on Windows and Linux), enabled by
 the selected session's state; while an agent is the driver they are off except Stop, and
 "driven by <session title>" with **Take over** (`Session::take_over(Actor::User)`) is
 shown. Body, three resizable columns, stacked when `DockPlacement::narrow()`: the stack
 (processes when there are subprocesses, threads when there are several, frames; library
 frames and files outside the checkout dimmed) over the project's breakpoints and the two
-exception filters; the variables of the selected frame as a tree that stays open across
-steps (kept by name path), cheap scopes open, a sequence with more than 100 indexed
-children listed 100 at a time behind "Show more", copy and (with `supportsSetVariable`)
-edit on hover; the console with the adapter's output, evaluation in the selected frame
-(`Repl`) and its history on the arrow keys. The lists are `uniform_list`s over rows the
-model rebuilds from the session's caches on each event; nothing waits on the UI thread.
+exception filters; the variables of the selected frame as a shared `VarTree` that stays
+open across steps (kept by name path), cheap scopes open, a sequence with more than 100
+indexed children listed 100 at a time behind "Show more", copy, context menus and (with
+`supportsSetVariable`) edit on hover, over the project's **Watch** section; and the
+console with the adapter's output, evaluation in the selected frame (`Repl`) with
+expandable structured results sharing `VarTree`, and its history on the arrow keys. The
+lists are `uniform_list`s over rows the model rebuilds from the session's caches on each
+event; nothing waits on the UI thread.
+
+**Evaluate Expression dialog & Watch Expressions.** While paused, `Option+F8` / `Alt+F8`
+or the toolbar button opens the Evaluate Expression modal, prefilling from the focused
+editor's selection without evaluating on open, sharing the session's expression history,
+and accepting multiline expressions (`Enter` inserts a newline; `Cmd+Enter` /
+`Ctrl+Enter` evaluates verbatim). Structured results render in **Tree** (lazy DAP
+variable tree), **JSON** (syntax-highlighted with `editor_syntax`, offered only when the
+result is valid JSON or plain DAP data via `dap::evaluation_to_json` without running
+extra expressions), and **Raw** (unchanged adapter text) views with full-representation
+copying. Watch expressions evaluate with `EvaluateContext::Watch` on breakpoint stops,
+steps, frame switches and newly paused sessions (never while running, and once per
+stop and frame), render structured results via `VarTree`, show errors inline on their
+row, and persist expression strings only per project under `debug-watches`.
 
 **A stop.** The stopped line gets `LineStyle::Execution` with the arrow, a selected frame
 that is another line `LineStyle::Frame`; the file opens at the stop with a history jump
@@ -835,13 +854,14 @@ owners (`self.items`), is evaluated (`EvaluateContext::Hover`) and shown above t
 provider's text; anywhere else the wrapped provider answers alone.
 
 **Keys.** F5 continue / pause, F10 step over, F11 step into, Shift+F11 step out, Shift+F5
-stop, Cmd/Ctrl+Shift+F5 restart, bound everywhere and passed on when no session takes
-them; F9 toggles a breakpoint at the caret in a file editor. Quick open: `Debug: <file>`
-for the focused Python file, the controls that apply, Take Over, Remove All Breakpoints.
+stop, Cmd/Ctrl+Shift+F5 restart, Option+F8 / Alt+F8 Evaluate Expression, bound everywhere
+and passed on when no session takes them; F9 toggles a breakpoint at the caret in a file
+editor. Quick open: `Debug: <file>` for the focused debugged file, the controls that
+apply, Evaluate Expression, Take Over, Remove All Breakpoints.
 
 **Not there.** A selected expression is not evaluated on hover (the hover seam carries
-no selection); watch expressions; data and function breakpoints; attach to a process from
-the interface; F5 does not start a session; the step buttons reuse existing icons.
+no selection); data and function breakpoints; attach to a process from the interface; F5
+does not start a session; the step buttons reuse existing icons.
 
 ## 7. Agents (MCP)
 

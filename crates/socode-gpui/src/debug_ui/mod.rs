@@ -18,6 +18,7 @@ mod sessions;
 mod tab;
 mod tree;
 mod values;
+mod watches;
 
 #[cfg(test)]
 mod real_tests;
@@ -26,6 +27,7 @@ mod tests;
 
 pub(crate) fn init(cx: &mut App) {
     breakpoints::init(cx);
+    watches::init(cx);
     sessions::init(cx);
     launch::init(cx);
     // After code insight's registration, whose hover this one wraps.
