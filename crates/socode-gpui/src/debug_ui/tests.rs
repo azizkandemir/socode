@@ -1781,3 +1781,186 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
 
     finish(&session, script);
 }
+
+#[gpui::test]
+fn evaluate_dialog_supports_multiline_expressions_and_surfaces_adapter_refusals(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let received: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+    let received_script = received.clone();
+    let request = DebugRequest {
+        adapter: DEBUGPY,
+        kind: RequestKind::Launch,
+        label: "app.py".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (session, script) = services()
+        .dap()
+        .start_scripted(request, Actor::User, move |peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap_or_default() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [
+                            { "id": 1010, "name": "work", "line": 10, "column": 1,
+                              "source": { "path": app_path } },
+                        ] }),
+                    ),
+                    "scopes" => peer.respond(
+                        &message,
+                        json!({ "scopes": [
+                            { "name": "Locals", "variablesReference": 10, "expensive": false },
+                        ] }),
+                    ),
+                    "evaluate" => {
+                        let expr = arguments["expression"].as_str().unwrap().to_owned();
+                        let ctx = arguments["context"].as_str().map(ToOwned::to_owned);
+                        received_script.lock().unwrap().push((expr.clone(), ctx));
+                        if expr.starts_with("for ") {
+                            peer.refuse(
+                                &message,
+                                "Multiline statements are not supported by this adapter",
+                            );
+                        } else if expr.contains('\n') {
+                            peer.respond(
+                                &message,
+                                json!({ "result": "6", "type": "int", "variablesReference": 0 }),
+                            );
+                        } else {
+                            peer.respond(
+                                &message,
+                                json!({ "result": "single-ok", "type": "str", "variablesReference": 0 }),
+                            );
+                        }
+                    }
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        })
+        .unwrap();
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+
+    // Plain Enter inserts a newline without evaluating.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("sum([".into(), cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(
+        dialog.read_with(visual, |dialog, cx| dialog.expression(cx)),
+        "sum([\n"
+    );
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "Enter in the dialog must insert a newline, not evaluate"
+    );
+
+    // Indentation and newlines are kept verbatim when submitted with Cmd/Ctrl+Enter.
+    let multiline = "sum([\n    1,\n    2,\n    3,\n])";
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression(multiline.into(), cx);
+    });
+    let submit_key = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    visual.simulate_keystrokes(submit_key);
+    wait(visual, "multiline result", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.outcome(),
+                Some(DialogOutcome::Value { evaluation, .. }) if evaluation.result == "6"
+            )
+        })
+    });
+    assert_eq!(
+        received.lock().unwrap().as_slice(),
+        &[(multiline.to_owned(), Some("repl".to_owned()))]
+    );
+
+    // Adapter refusal of a multiline statement is surfaced without disturbing the session.
+    let statement = "for x in items:\n    print(x)";
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression(statement.into(), cx);
+    });
+    visual.simulate_keystrokes(submit_key);
+    wait(visual, "multiline refusal", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.outcome(),
+                Some(DialogOutcome::Error { message, .. })
+                    if message.contains("not supported")
+            )
+        })
+    });
+    assert!(session.state().stop().is_some());
+
+    // History keeps the multiline expression with its newlines and indentation intact.
+    dialog.update(visual, |dialog, cx| {
+        dialog.recall(true, cx);
+        dialog.recall(true, cx);
+    });
+    assert_eq!(
+        dialog.read_with(visual, |dialog, cx| dialog.expression(cx)),
+        multiline
+    );
+
+    // The single-line Debug Console still evaluates single-line expressions as before.
+    model.update(visual, |model, cx| model.evaluate("plain_expr".into(), cx));
+    wait(visual, "single-line console result", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "single-ok")
+        })
+    });
+
+    finish(&session, script);
+}

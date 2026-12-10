@@ -71,6 +71,14 @@ pub(super) fn shortcut_label() -> &'static str {
     }
 }
 
+fn eval_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd+Enter"
+    } else {
+        "Ctrl+Enter"
+    }
+}
+
 /// The focused file editor's selected text, if non-empty. Preserves newlines
 /// and indentation verbatim.
 pub(super) fn selected_editor_text(cx: &App) -> Option<String> {
@@ -143,14 +151,17 @@ impl EvaluateDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = if cfg!(target_os = "macos") {
+            "Expression to evaluate (Cmd+Enter to evaluate, Enter for newline)"
+        } else {
+            "Expression to evaluate (Ctrl+Enter to evaluate, Enter for newline)"
+        };
         let input = cx.new(|cx| {
-            let mut field = Input::field(
-                "Expression",
-                "Expression to evaluate in the selected frame",
-                content(0.35),
-                cx,
-            );
+            let mut field = Input::action_lines("Expression", placeholder, cx);
             field.set_font_size(12.5);
+            field.set_line_height(19.);
+            field.set_min_height(56.);
+            field.set_max_height(140.);
             if let Some(text) = prefill {
                 field.set_text(text, cx);
             }
@@ -867,6 +878,9 @@ impl Render for EvaluateDialog {
                             )
                             .child(
                                 icon_action("debug-eval-dialog-close-x", "Close", "close", true)
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| Tip("Close (Escape)".into())).into()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                             ),
                     )
@@ -899,6 +913,12 @@ impl Render for EvaluateDialog {
                                                     "chevron-left",
                                                     has_history,
                                                 )
+                                                .tooltip(|_, cx| {
+                                                    cx.new(|_| {
+                                                        Tip("Previous expression (Alt+Up)".into())
+                                                    })
+                                                    .into()
+                                                })
                                                 .when(has_history, |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.recall(true, cx);
@@ -912,6 +932,12 @@ impl Render for EvaluateDialog {
                                                     "chevron-right",
                                                     self.recalled.is_some(),
                                                 )
+                                                .tooltip(|_, cx| {
+                                                    cx.new(|_| {
+                                                        Tip("Next expression (Alt+Down)".into())
+                                                    })
+                                                    .into()
+                                                })
                                                 .when(self.recalled.is_some(), |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.recall(false, cx);
@@ -925,6 +951,9 @@ impl Render for EvaluateDialog {
                                                     "copy",
                                                     !empty,
                                                 )
+                                                .tooltip(|_, cx| {
+                                                    cx.new(|_| Tip("Copy expression".into())).into()
+                                                })
                                                 .when(!empty, |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.copy_expression(cx);
@@ -936,7 +965,7 @@ impl Render for EvaluateDialog {
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
+                                    .items_start()
                                     .gap(px(8.))
                                     .child(
                                         div()
@@ -944,10 +973,9 @@ impl Render for EvaluateDialog {
                                             .debug_selector(|| "debug-eval-dialog-input".into())
                                             .flex_1()
                                             .min_w_0()
-                                            .h(px(32.))
+                                            .min_h(px(64.))
                                             .px_2()
-                                            .flex()
-                                            .items_center()
+                                            .py(px(6.))
                                             .rounded(px(8.))
                                             .bg(content(0.06))
                                             .border_1()
@@ -960,6 +988,11 @@ impl Render for EvaluateDialog {
                                                         "down" => false,
                                                         _ => return,
                                                     };
+                                                    let multiline =
+                                                        this.expression(cx).contains('\n');
+                                                    if multiline && !event.keystroke.modifiers.alt {
+                                                        return;
+                                                    }
                                                     this.recall(older, cx);
                                                     cx.stop_propagation();
                                                 },
@@ -975,6 +1008,13 @@ impl Render for EvaluateDialog {
                                             eval_disabled,
                                         )
                                         .debug_selector(|| "debug-eval-dialog-run".into())
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| {
+                                                Tip(format!("Evaluate ({})", eval_shortcut_label())
+                                                    .into())
+                                            })
+                                            .into()
+                                        })
                                         .when(
                                             !eval_disabled,
                                             |btn| {

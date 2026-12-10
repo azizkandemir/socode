@@ -490,9 +490,16 @@ impl Model {
     }
 
     pub(super) fn record_history(&mut self, expression: &str) {
-        let trimmed = expression.trim();
-        if !trimmed.is_empty() && self.history.last().map(String::as_str) != Some(trimmed) {
-            self.history.push(trimmed.to_owned());
+        if expression.trim().is_empty() {
+            return;
+        }
+        let stored = if expression.contains('\n') {
+            expression
+        } else {
+            expression.trim()
+        };
+        if self.history.last().map(String::as_str) != Some(stored) {
+            self.history.push(stored.to_owned());
         }
     }
 

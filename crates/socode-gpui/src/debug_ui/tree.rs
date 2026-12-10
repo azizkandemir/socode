@@ -1,6 +1,7 @@
 //! Shared variable tree state, row construction and row rendering reused by
 //! the Variables column, expandable console evaluation results, the Evaluate
 //! Expression dialog and Watch Expressions.
+use super::Tip;
 use crate::{right_panel::icon_action, theme::*};
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, FontWeight, MouseButton, MouseDownEvent, Pixels,
@@ -422,6 +423,7 @@ pub(super) fn render_row(
                                 "copy",
                                 true,
                             )
+                            .tooltip(|_, cx| cx.new(|_| Tip("Copy value".into())).into())
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(
