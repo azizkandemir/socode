@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{OnceLock, RwLock},
 };
 
 /// Default GitHub host.
@@ -589,12 +590,895 @@ fn sort_accounts(accounts: &mut [GitHubAccount]) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Repository / worktree mapping and project account store
+
+/// Maps any path inside a project, subdirectory, linked worktree, or external
+/// worktree to a stable canonical project root key.
+///
+/// Linked worktrees (including ones outside the main repository directory)
+/// resolve to the main repository checkout via `.git` -> `gitdir` ->
+/// `commondir`, so worktrees automatically inherit their project's chosen
+/// GitHub account with zero duplication and no per-worktree settings.
+pub fn canonical_project_root(dir: &Path) -> PathBuf {
+    let expanded = crate::scm::expand_home(dir);
+    let mut current = if expanded.is_file() {
+        expanded.parent().unwrap_or(&expanded).to_path_buf()
+    } else {
+        expanded.clone()
+    };
+    loop {
+        let dot_git = current.join(".git");
+        if dot_git.is_dir() {
+            return canonicalize_or_keep(&current);
+        }
+        if dot_git.is_file() {
+            if let Some(main_root) = main_root_from_git_file(&current, &dot_git) {
+                return main_root;
+            }
+            return canonicalize_or_keep(&current);
+        }
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if parent == current {
+            break;
+        }
+        current = parent.to_path_buf();
+    }
+    canonicalize_or_keep(&expanded)
+}
+
+fn canonicalize_or_keep(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn main_root_from_git_file(worktree_root: &Path, dot_git_file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dot_git_file).ok()?;
+    let raw_gitdir = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+        .trim();
+    if raw_gitdir.is_empty() {
+        return None;
+    }
+    let gitdir_path = Path::new(raw_gitdir);
+    let gitdir = if gitdir_path.is_absolute() {
+        gitdir_path.to_path_buf()
+    } else {
+        worktree_root.join(gitdir_path)
+    };
+    let gitdir = canonicalize_or_keep(&gitdir);
+    let commondir_file = gitdir.join("commondir");
+    let common_dir = if commondir_file.is_file() {
+        let raw_common = std::fs::read_to_string(&commondir_file).ok()?;
+        let raw_common = raw_common.trim();
+        if raw_common.is_empty() {
+            gitdir.clone()
+        } else {
+            let common_path = Path::new(raw_common);
+            let joined = if common_path.is_absolute() {
+                common_path.to_path_buf()
+            } else {
+                gitdir.join(common_path)
+            };
+            canonicalize_or_keep(&joined)
+        }
+    } else {
+        gitdir.clone()
+    };
+    if common_dir.file_name().and_then(|n| n.to_str()) == Some(".git") {
+        if let Some(parent) = common_dir.parent() {
+            return Some(canonicalize_or_keep(parent));
+        }
+    }
+    None
+}
+
+/// Thread-safe registry mapping canonical project roots to their explicit
+/// non-secret GitHub account selections.
+#[derive(Default)]
+pub struct ProjectAccountStore {
+    accounts: RwLock<HashMap<PathBuf, ProjectGitHubAccount>>,
+}
+
+impl ProjectAccountStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the entire project-to-account map (called on workspace load
+    /// and whenever project settings change).
+    pub fn replace_all(&self, entries: impl IntoIterator<Item = (PathBuf, ProjectGitHubAccount)>) {
+        let mut next = HashMap::new();
+        for (dir, account) in entries {
+            if let Ok(normalized) = account.normalized() {
+                next.insert(canonical_project_root(&dir), normalized);
+            }
+        }
+        let mut guard = self.accounts.write().unwrap_or_else(|e| e.into_inner());
+        *guard = next;
+    }
+
+    /// Sets or clears (`None`) the explicit GitHub account for `project_dir`.
+    pub fn set(
+        &self,
+        project_dir: &Path,
+        account: Option<ProjectGitHubAccount>,
+    ) -> Result<(), String> {
+        let key = canonical_project_root(project_dir);
+        let normalized = match account {
+            Some(account) => Some(account.normalized()?),
+            None => None,
+        };
+        let mut guard = self.accounts.write().unwrap_or_else(|e| e.into_inner());
+        match normalized {
+            Some(account) => {
+                guard.insert(key, account);
+            }
+            None => {
+                guard.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks up the explicit GitHub account for `dir` (resolving linked and
+    /// external worktrees back to their main project checkout).
+    pub fn get(&self, dir: &Path) -> Option<ProjectGitHubAccount> {
+        let key = canonical_project_root(dir);
+        let guard = self.accounts.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(account) = guard.get(&key) {
+            return Some(account.clone());
+        }
+        let direct = canonicalize_or_keep(&crate::scm::expand_home(dir));
+        if direct != key {
+            if let Some(account) = guard.get(&direct) {
+                return Some(account.clone());
+            }
+        }
+        None
+    }
+}
+
+fn global_store() -> &'static ProjectAccountStore {
+    static STORE: OnceLock<ProjectAccountStore> = OnceLock::new();
+    STORE.get_or_init(ProjectAccountStore::new)
+}
+
+/// Replaces all project-scoped GitHub account selections in the process store.
+pub fn sync_project_accounts(entries: impl IntoIterator<Item = (PathBuf, ProjectGitHubAccount)>) {
+    global_store().replace_all(entries);
+}
+
+/// Sets or clears (`None`) the chosen GitHub account for `project_dir`.
+pub fn set_project_account(
+    project_dir: &Path,
+    account: Option<ProjectGitHubAccount>,
+) -> Result<(), String> {
+    global_store().set(project_dir, account)
+}
+
+/// Returns the explicit GitHub account chosen for `dir` (or its repository's
+/// main checkout when `dir` is a linked or external worktree).
+pub fn project_account_for(dir: &Path) -> Option<ProjectGitHubAccount> {
+    global_store().get(dir)
+}
+
+// ---------------------------------------------------------------------------
+// Account-aware authentication resolution
+
+/// Credentials applied to a single child subprocess, held only for its
+/// duration so errors can be sanitized and enriched if authentication fails.
+#[derive(Clone, Debug)]
+pub(crate) struct AppliedAuth {
+    pub account: ProjectGitHubAccount,
+    pub token: SecretToken,
+}
+
+impl AppliedAuth {
+    /// Strips any accidental token occurrence from `error` and appends an
+    /// actionable reauthentication hint when the failure looks auth-related.
+    pub(crate) fn sanitize_error(&self, error: String) -> String {
+        let clean = sanitize_secret(&error, &self.token);
+        if looks_like_auth_failure(&clean) {
+            format!(
+                "{clean}\n\nAuthentication failed for GitHub account {} on {}. \
+                 Reauthenticate with `gh auth login --hostname {}` or choose another account \
+                 in Project Settings → GitHub account.",
+                self.account.display_label(),
+                self.account.host,
+                self.account.host,
+            )
+        } else {
+            clean
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn sanitize_optional_error(applied: Option<&AppliedAuth>, error: String) -> String {
+    match applied {
+        Some(applied) => applied.sanitize_error(error),
+        None => error,
+    }
+}
+
+fn looks_like_auth_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("401")
+        || lower.contains("bad credentials")
+        || lower.contains("authentication failed")
+        || lower.contains("unauthorized")
+        || lower.contains("token expired")
+        || lower.contains("revoked")
+        || lower.contains("not logged into")
+        || lower.contains("invalid username or token")
+        || lower.contains("could not read username")
+        || lower.contains("terminal prompts disabled")
+        || lower.contains("saml enforcement")
+}
+
+/// Resolution result for an operation in a project directory.
+#[derive(Clone, Debug)]
+pub(crate) enum ResolvedAuth {
+    /// No explicit project account is configured: keep existing default behavior.
+    Default,
+    /// An explicit project account was resolved to a short-lived token.
+    Selected(AppliedAuth),
+}
+
+/// Resolves authentication for `dir` and optional `target_host`.
+/// Never falls back to another account when an explicit project choice cannot
+/// authenticate.
+pub(crate) fn resolve_auth_in(
+    store: &ProjectAccountStore,
+    env: &GhEnv,
+    dir: &Path,
+    target_host: Option<&str>,
+) -> Result<ResolvedAuth, String> {
+    let Some(account) = store.get(dir) else {
+        return Ok(ResolvedAuth::Default);
+    };
+    if let Some(host) = target_host {
+        let host = validate_host(host)?;
+        if !host.eq_ignore_ascii_case(&account.host) {
+            return Err(format!(
+                "This project uses GitHub account {} for {}, which cannot authenticate to {host}. \
+                 Choose an account for {host} or reset to default in Project Settings → GitHub account.",
+                account.display_label(),
+                account.host,
+            ));
+        }
+    }
+    if env.resolve_binary().is_none() {
+        return Err(format!(
+            "GitHub CLI (`gh`) is not installed, so this project's GitHub account {} cannot be used. \
+             Install GitHub CLI or reset to default in Project Settings → GitHub account.",
+            account.display_label()
+        ));
+    }
+    match read_account_token_in(env, &account.host, &account.login) {
+        Ok(token) => Ok(ResolvedAuth::Selected(AppliedAuth { account, token })),
+        Err(first_error) => {
+            // If a numeric user_id was persisted and the user renamed their
+            // GitHub login, check whether the same user_id exists under a new
+            // login on the same host before reporting a missing account.
+            if let Some(uid) = account.user_id {
+                let listed = list_accounts_in(env, true);
+                if let Some(renamed) = listed.accounts.into_iter().find(|candidate| {
+                    candidate.host.eq_ignore_ascii_case(&account.host)
+                        && candidate.user_id == Some(uid)
+                        && !candidate.login.eq_ignore_ascii_case(&account.login)
+                }) {
+                    if let Ok(token) = read_account_token_in(env, &renamed.host, &renamed.login) {
+                        let updated = ProjectGitHubAccount {
+                            host: renamed.host,
+                            user_id: Some(uid),
+                            login: renamed.login,
+                        };
+                        return Ok(ResolvedAuth::Selected(AppliedAuth {
+                            account: updated,
+                            token,
+                        }));
+                    }
+                }
+            }
+            let detail = first_error.trim();
+            let reason = if detail.is_empty() {
+                format!(
+                    "GitHub account {} ({}) is not available in the GitHub CLI.",
+                    account.display_label(),
+                    account.host
+                )
+            } else {
+                format!(
+                    "GitHub account {} ({}) could not authenticate: {detail}.",
+                    account.display_label(),
+                    account.host
+                )
+            };
+            Err(format!(
+                "{reason} Reauthenticate with `gh auth login --hostname {}` or choose another \
+                 account in Project Settings → GitHub account.",
+                account.host
+            ))
+        }
+    }
+}
+
+/// Applies GitHub CLI authentication for `dir` onto `cmd`.
+///
+/// When the project has an explicit account, sets only that account's token
+/// environment variable (`GH_TOKEN` or `GH_ENTERPRISE_TOKEN`, plus `GH_HOST`
+/// for Enterprise hosts) on `cmd` and never falls back to another account.
+/// Without an explicit choice, preserves the existing `apply_gh_env` behavior.
+#[allow(dead_code)]
+pub(crate) fn apply_gh_auth(
+    cmd: &mut Command,
+    dir: &Path,
+    target_host: Option<&str>,
+) -> Result<Option<AppliedAuth>, String> {
+    apply_gh_auth_in(global_store(), &GhEnv::default(), cmd, dir, target_host)
+}
+
+pub(crate) fn apply_gh_auth_in(
+    store: &ProjectAccountStore,
+    env: &GhEnv,
+    cmd: &mut Command,
+    dir: &Path,
+    target_host: Option<&str>,
+) -> Result<Option<AppliedAuth>, String> {
+    match resolve_auth_in(store, env, dir, target_host)? {
+        ResolvedAuth::Default => {
+            crate::scm::shell::apply_gh_env(cmd, dir);
+            Ok(None)
+        }
+        ResolvedAuth::Selected(applied) => {
+            apply_selected_env(cmd, env, &applied, target_host.is_none());
+            Ok(Some(applied))
+        }
+    }
+}
+
+fn apply_selected_env(
+    cmd: &mut Command,
+    env: &GhEnv,
+    applied: &AppliedAuth,
+    set_enterprise_host: bool,
+) {
+    // Explicit project account wins over inherited or shell-hook variables.
+    for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST"] {
+        cmd.env_remove(key);
+    }
+    if let Some(config_dir) = &env.config_dir {
+        cmd.env("GH_CONFIG_DIR", config_dir);
+    }
+    let token_var = token_env_var_for_host(&applied.account.host);
+    cmd.env(token_var, applied.token.expose());
+    if set_enterprise_host
+        && !applied
+            .account
+            .host
+            .eq_ignore_ascii_case(DEFAULT_GITHUB_HOST)
+    {
+        cmd.env("GH_HOST", &applied.account.host);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Remote URL classification, Git remote auth, and diagnostics
+
+/// Transport protocol of a Git remote URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteUrlKind {
+    Https,
+    Ssh,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedTransport {
+    kind: RemoteUrlKind,
+    host: Option<String>,
+}
+
+fn parse_remote_transport(url: &str) -> ParsedTransport {
+    let trimmed = url.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let kind = match scheme.as_str() {
+            "https" | "http" => RemoteUrlKind::Https,
+            "ssh" | "git+ssh" | "ssh+git" => RemoteUrlKind::Ssh,
+            _ => RemoteUrlKind::Other,
+        };
+        let host = if matches!(kind, RemoteUrlKind::Https | RemoteUrlKind::Ssh) {
+            rest.split('/')
+                .next()
+                .and_then(|authority| authority.rsplit('@').next())
+                .and_then(|host_port| host_port.split(':').next())
+                .map(normalize_remote_host)
+                .filter(|host| host.len() >= 2 && !host.chars().any(char::is_whitespace))
+        } else {
+            None
+        };
+        return ParsedTransport { kind, host };
+    }
+    // SCP-like SSH syntax: `[user@]host:owner/repo(.git)`
+    if let Some((user_host, path)) = trimmed.split_once(':') {
+        if !user_host.contains('/')
+            && !user_host.contains('\\')
+            && !path.is_empty()
+            && !path.starts_with('\\')
+        {
+            let host = user_host
+                .rsplit('@')
+                .next()
+                .map(normalize_remote_host)
+                .filter(|host| host.len() >= 2 && !host.chars().any(char::is_whitespace));
+            if host.is_some() {
+                return ParsedTransport {
+                    kind: RemoteUrlKind::Ssh,
+                    host,
+                };
+            }
+        }
+    }
+    ParsedTransport {
+        kind: RemoteUrlKind::Other,
+        host: None,
+    }
+}
+
+fn normalize_remote_host(raw: &str) -> String {
+    let host = raw.trim().to_ascii_lowercase();
+    match host.as_str() {
+        "ssh.github.com" | "www.github.com" => DEFAULT_GITHUB_HOST.to_owned(),
+        _ => host,
+    }
+}
+
+/// Scoped Git `-c` flags (no secrets!) and applied auth for one Git remote
+/// subprocess (`fetch`, `pull`, `push`, `clone`).
+#[allow(dead_code)]
+#[derive(Debug, Default)]
+pub(crate) struct GitRemoteAuth {
+    /// `-c credential.https://<host>.helper=...` flags to place before the Git
+    /// subcommand. Never contains tokens or secrets.
+    pub config_args: Vec<String>,
+    pub applied: Option<AppliedAuth>,
+}
+
+/// Prepares authentication for a Git remote operation (`fetch`, `pull`, `push`,
+/// `clone`) on `cmd`.
+///
+/// - When no project account is selected, applies the existing `apply_gh_env`.
+/// - When a project account is selected and the operation targets an HTTPS
+///   remote on that account's host, resolves the account's token (failing with
+///   an actionable error if unavailable, never falling back), injects the token
+///   ONLY into `cmd`'s environment, and returns host-scoped `-c` credential
+///   helper flags so `!gh auth git-credential` answers for that single command
+///   without modifying Git config or affecting other hosts.
+/// - SSH remotes and non-GitHub / local remotes are left untouched.
+#[allow(dead_code)]
+pub(crate) fn prepare_git_remote_auth(
+    cmd: &mut Command,
+    dir: &Path,
+    git_args: &[&str],
+) -> Result<GitRemoteAuth, String> {
+    prepare_git_remote_auth_in(global_store(), &GhEnv::default(), cmd, dir, git_args)
+}
+
+pub(crate) fn prepare_git_remote_auth_in(
+    store: &ProjectAccountStore,
+    env: &GhEnv,
+    cmd: &mut Command,
+    dir: &Path,
+    git_args: &[&str],
+) -> Result<GitRemoteAuth, String> {
+    let Some(account) = store.get(dir) else {
+        crate::scm::shell::apply_gh_env(cmd, dir);
+        return Ok(GitRemoteAuth::default());
+    };
+    let urls = target_remote_urls(dir, git_args);
+    let parsed: Vec<ParsedTransport> = urls.iter().map(|u| parse_remote_transport(u)).collect();
+
+    // Check whether any target remote uses HTTPS on the chosen account's host.
+    let matches_selected_https = parsed.iter().any(|transport| {
+        transport.kind == RemoteUrlKind::Https
+            && transport
+                .host
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&account.host))
+    });
+
+    if matches_selected_https {
+        let ResolvedAuth::Selected(applied) =
+            resolve_auth_in(store, env, dir, Some(&account.host))?
+        else {
+            return Ok(GitRemoteAuth::default());
+        };
+        apply_selected_env(cmd, env, &applied, true);
+        let host = &applied.account.host;
+        let config_args = vec![
+            "-c".to_owned(),
+            format!("credential.https://{host}.helper="),
+            "-c".to_owned(),
+            format!("credential.https://{host}.helper=!gh auth git-credential"),
+        ];
+        return Ok(GitRemoteAuth {
+            config_args,
+            applied: Some(applied),
+        });
+    }
+
+    // If the operation targets an HTTPS remote on github.com while the project
+    // selected a different GitHub host (e.g. an Enterprise account), fail
+    // explicitly rather than silently falling back to another account.
+    if let Some(other_github_host) = parsed.iter().find_map(|transport| {
+        if transport.kind != RemoteUrlKind::Https {
+            return None;
+        }
+        let host = transport.host.as_deref()?;
+        if host.eq_ignore_ascii_case(DEFAULT_GITHUB_HOST)
+            && !account.host.eq_ignore_ascii_case(DEFAULT_GITHUB_HOST)
+        {
+            Some(host.to_owned())
+        } else {
+            None
+        }
+    }) {
+        return Err(format!(
+            "This project uses GitHub account {} for {}, which cannot authenticate to {other_github_host}. \
+             Choose an account for {other_github_host} or reset to default in Project Settings → GitHub account.",
+            account.display_label(),
+            account.host,
+        ));
+    }
+
+    // SSH remotes, non-GitHub remotes, and local paths keep their normal Git
+    // transport behavior untouched.
+    Ok(GitRemoteAuth::default())
+}
+
+/// Resolves the remote URL(s) targeted by a `git fetch/pull/push/clone` call.
+fn target_remote_urls(dir: &Path, git_args: &[&str]) -> Vec<String> {
+    let args = git_args
+        .strip_prefix(&["--literal-pathspecs"])
+        .unwrap_or(git_args);
+    let Some((&subcmd, rest)) = args.split_first() else {
+        return Vec::new();
+    };
+    match subcmd {
+        "clone" => positional_args(rest)
+            .into_iter()
+            .next()
+            .map(|url| vec![url.to_owned()])
+            .unwrap_or_default(),
+        "fetch" | "pull" | "push" => {
+            if rest.contains(&"--all") {
+                return all_remote_urls(dir);
+            }
+            if let Some(first_pos) = positional_args(rest).into_iter().next() {
+                if looks_like_url(first_pos) {
+                    return vec![first_pos.to_owned()];
+                }
+                if let Some(url) = git_config_remote_url(dir, first_pos) {
+                    return vec![url];
+                }
+            }
+            if let Some(remote) = default_remote_for_dir(dir, subcmd) {
+                if let Some(url) = git_config_remote_url(dir, &remote) {
+                    return vec![url];
+                }
+            }
+            all_remote_urls(dir)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn positional_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut after_end = false;
+    let mut skip_next = false;
+    for &arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if after_end {
+            out.push(arg);
+            continue;
+        }
+        if arg == "--" || arg == "--end-of-options" {
+            after_end = true;
+            continue;
+        }
+        if matches!(
+            arg,
+            "-o" | "--push-option"
+                | "--repo"
+                | "--upload-pack"
+                | "--receive-pack"
+                | "--depth"
+                | "--shallow-since"
+                | "--shallow-exclude"
+                | "--refmap"
+                | "--jobs"
+                | "-j"
+                | "-b"
+                | "--branch"
+                | "--origin"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
+fn looks_like_url(value: &str) -> bool {
+    value.contains("://")
+        || value
+            .split_once(':')
+            .is_some_and(|(lhs, _)| !lhs.contains('/') && lhs.contains('@'))
+}
+
+fn git_read(dir: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = crate::scm::git_cmd();
+    cmd.arg("--no-pager")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    let output = crate::process::output(&mut cmd).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn git_config_remote_url(dir: &Path, remote: &str) -> Option<String> {
+    git_read(dir, &["remote", "get-url", remote])
+}
+
+fn all_remote_urls(dir: &Path) -> Vec<String> {
+    let Some(names) = git_read(dir, &["remote"]) else {
+        return Vec::new();
+    };
+    names
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| git_config_remote_url(dir, name))
+        .collect()
+}
+
+fn default_remote_for_dir(dir: &Path, subcmd: &str) -> Option<String> {
+    if let Some(branch) = git_read(dir, &["symbolic-ref", "--short", "HEAD"]) {
+        if subcmd == "push" {
+            if let Some(push_remote) = git_read(
+                dir,
+                &["config", "--get", &format!("branch.{branch}.pushRemote")],
+            ) {
+                return Some(push_remote);
+            }
+            if let Some(push_default) = git_read(dir, &["config", "--get", "remote.pushDefault"]) {
+                return Some(push_default);
+            }
+        }
+        if let Some(remote) = git_read(
+            dir,
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        ) {
+            return Some(remote);
+        }
+    }
+    let names = git_read(dir, &["remote"])?;
+    let remotes: Vec<&str> = names
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if remotes.contains(&"origin") {
+        Some("origin".to_owned())
+    } else {
+        remotes.first().map(|s| (*s).to_owned())
+    }
+}
+
+/// Configured Git credential helper status for an HTTPS host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialHelperKind {
+    /// GitHub CLI (`gh auth git-credential`) is configured.
+    Gh,
+    /// Another credential helper is configured (names recorded for diagnostics).
+    Other(Vec<String>),
+    /// No credential helper is configured in Git.
+    NoneConfigured,
+}
+
+/// One Git remote discovered in a project repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRemoteInfo {
+    pub name: String,
+    pub url_kind: RemoteUrlKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub is_github_host: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_helper: Option<CredentialHelperKind>,
+}
+
+/// Diagnostic snapshot of a project's Git remotes and credential helpers, used
+/// by the UI to explain SSH and credential-helper behavior accurately.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRemoteDiagnostics {
+    pub is_git_repo: bool,
+    pub remotes: Vec<ProjectRemoteInfo>,
+}
+
+impl ProjectRemoteDiagnostics {
+    pub fn ssh_github_remotes(&self) -> Vec<&ProjectRemoteInfo> {
+        self.remotes
+            .iter()
+            .filter(|r| r.is_github_host && r.url_kind == RemoteUrlKind::Ssh)
+            .collect()
+    }
+
+    pub fn non_gh_https_github_remotes(&self) -> Vec<&ProjectRemoteInfo> {
+        self.remotes
+            .iter()
+            .filter(|r| {
+                r.is_github_host
+                    && r.url_kind == RemoteUrlKind::Https
+                    && !matches!(r.credential_helper, Some(CredentialHelperKind::Gh))
+            })
+            .collect()
+    }
+
+    pub fn host_mismatch(&self, selected: &ProjectGitHubAccount) -> Option<String> {
+        let github_hosts: Vec<&str> = self
+            .remotes
+            .iter()
+            .filter(|r| r.is_github_host)
+            .filter_map(|r| r.host.as_deref())
+            .collect();
+        if github_hosts.is_empty() {
+            return None;
+        }
+        if github_hosts
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&selected.host))
+        {
+            return None;
+        }
+        github_hosts.first().map(|h| (*h).to_owned())
+    }
+}
+
+/// Inspects a project's Git remotes and configured credential helpers without
+/// modifying Git configuration or running network requests.
+pub fn inspect_project_remotes(
+    dir: &Path,
+    known_github_hosts: &[String],
+) -> ProjectRemoteDiagnostics {
+    let root = crate::scm::expand_home(dir);
+    let is_git_repo =
+        git_read(&root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+    if !is_git_repo {
+        return ProjectRemoteDiagnostics::default();
+    }
+    let Some(names) = git_read(&root, &["remote"]) else {
+        return ProjectRemoteDiagnostics {
+            is_git_repo: true,
+            remotes: Vec::new(),
+        };
+    };
+    let mut remotes = Vec::new();
+    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let Some(url) = git_config_remote_url(&root, name) else {
+            continue;
+        };
+        let parsed = parse_remote_transport(&url);
+        let is_github_host = parsed.host.as_deref().is_some_and(|host| {
+            host.eq_ignore_ascii_case(DEFAULT_GITHUB_HOST)
+                || known_github_hosts
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(host))
+        });
+        let credential_helper = if parsed.kind == RemoteUrlKind::Https {
+            parsed
+                .host
+                .as_deref()
+                .map(|host| inspect_credential_helper(&root, host))
+        } else {
+            None
+        };
+        remotes.push(ProjectRemoteInfo {
+            name: name.to_owned(),
+            url_kind: parsed.kind,
+            host: parsed.host,
+            is_github_host,
+            credential_helper,
+        });
+    }
+    ProjectRemoteDiagnostics {
+        is_git_repo: true,
+        remotes,
+    }
+}
+
+fn inspect_credential_helper(dir: &Path, host: &str) -> CredentialHelperKind {
+    let host_key = format!("credential.https://{host}.helper");
+    let host_helpers = git_config_all(dir, &host_key);
+    let helpers = if !host_helpers.is_empty() {
+        host_helpers
+    } else {
+        git_config_all(dir, "credential.helper")
+    };
+    classify_credential_helpers(&helpers)
+}
+
+fn git_config_all(dir: &Path, key: &str) -> Vec<String> {
+    let mut cmd = crate::scm::git_cmd();
+    cmd.arg("--no-pager")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--get-all", key])
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    let Ok(output) = crate::process::output(&mut cmd) else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .collect()
+}
+
+/// Classifies Git credential helpers while honoring Git's empty-value reset
+/// semantics (an empty entry clears all previously configured helpers).
+pub(crate) fn classify_credential_helpers(helpers: &[String]) -> CredentialHelperKind {
+    let mut effective: Vec<String> = Vec::new();
+    for helper in helpers {
+        let trimmed = helper.trim();
+        if trimmed.is_empty() {
+            effective.clear();
+        } else {
+            effective.push(trimmed.to_owned());
+        }
+    }
+    if effective.is_empty() {
+        return CredentialHelperKind::NoneConfigured;
+    }
+    if effective
+        .iter()
+        .any(|h| h.contains("gh auth git-credential"))
+    {
+        return CredentialHelperKind::Gh;
+    }
+    CredentialHelperKind::Other(effective)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    use std::{fs, path::Path};
 
     #[cfg(unix)]
     fn write_fake_gh(dir: &Path, body: &str) -> PathBuf {
@@ -820,5 +1704,374 @@ exit 1
         // Never invoked gh auth switch.
         let calls = fs::read_to_string(&log_file).unwrap();
         assert!(!calls.contains("auth switch"));
+    }
+
+    fn init_temp_git_repo(dir: &Path, remote_url: &str) {
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "--local", "user.name", "Commit Author"]);
+        run(&["config", "--local", "user.email", "author@example.invalid"]);
+        run(&["config", "--local", "commit.gpgsign", "false"]);
+        fs::write(dir.join("README.md"), "hello\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "initial"]);
+        run(&["remote", "add", "origin", remote_url]);
+    }
+
+    #[test]
+    fn canonical_project_root_maps_linked_and_external_worktrees_to_main_checkout() {
+        let base = tempfile::tempdir().unwrap();
+        let main_repo = base.path().join("project-a");
+        fs::create_dir_all(&main_repo).unwrap();
+        init_temp_git_repo(&main_repo, "https://github.com/acme/project-a.git");
+
+        let sub = main_repo.join("src").join("nested");
+        fs::create_dir_all(&sub).unwrap();
+
+        // External worktree in a completely separate temporary directory.
+        let external_parent = tempfile::tempdir().unwrap();
+        let external_wt = external_parent.path().join("wt-feature");
+        let out = Command::new("git")
+            .current_dir(&main_repo)
+            .args([
+                "worktree",
+                "add",
+                "-b",
+                "feature/auth",
+                external_wt.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let external_wt_sub = external_wt.join("deep");
+        fs::create_dir_all(&external_wt_sub).unwrap();
+
+        let expected = fs::canonicalize(&main_repo).unwrap();
+        assert_eq!(canonical_project_root(&main_repo), expected);
+        assert_eq!(canonical_project_root(&sub), expected);
+        assert_eq!(canonical_project_root(&external_wt), expected);
+        assert_eq!(canonical_project_root(&external_wt_sub), expected);
+
+        let store = ProjectAccountStore::new();
+        let account = ProjectGitHubAccount {
+            host: "github.com".into(),
+            user_id: Some(77),
+            login: "work-acct".into(),
+        };
+        store.set(&main_repo, Some(account.clone())).unwrap();
+        assert_eq!(store.get(&main_repo), Some(account.clone()));
+        assert_eq!(store.get(&sub), Some(account.clone()));
+        assert_eq!(store.get(&external_wt), Some(account.clone()));
+        assert_eq!(store.get(&external_wt_sub), Some(account));
+
+        // Commit identity of the repo is untouched.
+        assert_eq!(
+            git_read(&main_repo, &["config", "--local", "user.name"]).as_deref(),
+            Some("Commit Author")
+        );
+        assert_eq!(
+            git_read(&main_repo, &["config", "--local", "user.email"]).as_deref(),
+            Some("author@example.invalid")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_projects_resolve_isolated_tokens_with_no_fallback_or_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_file = dir.path().join("calls.log");
+        let script = format!(
+            r#"
+echo "$*" >> "{log}"
+if [ "$1" = "auth" ] && [ "$2" = "switch" ]; then
+  echo "switch forbidden" >&2
+  exit 99
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  if [ "$4" = "github.com" ] && [ "$6" = "personal" ]; then
+    echo "gho_personal_only_token"
+    exit 0
+  fi
+  if [ "$4" = "ghe.corp.invalid" ] && [ "$6" = "corp" ]; then
+    echo "gho_corp_ghe_only_token"
+    exit 0
+  fi
+  echo "not logged into $4 as $6" >&2
+  exit 1
+fi
+exit 1
+"#,
+            log = log_file.display()
+        );
+        let gh = write_fake_gh(dir.path(), &script);
+        let env = GhEnv {
+            binary: Some(gh),
+            path_env: Some(format!("{}:/bin:/usr/bin", dir.path().display())),
+            config_dir: None,
+        };
+
+        let proj_a = dir.path().join("proj-a");
+        let proj_b = dir.path().join("proj-b");
+        let proj_default = dir.path().join("proj-default");
+        let proj_missing = dir.path().join("proj-missing");
+        for p in [&proj_a, &proj_b, &proj_default, &proj_missing] {
+            fs::create_dir_all(p).unwrap();
+        }
+        init_temp_git_repo(&proj_a, "https://github.com/personal/app.git");
+        init_temp_git_repo(&proj_b, "https://ghe.corp.invalid/corp/service.git");
+        init_temp_git_repo(&proj_default, "https://github.com/other/repo.git");
+        init_temp_git_repo(&proj_missing, "https://github.com/gone/repo.git");
+
+        let store = ProjectAccountStore::new();
+        store
+            .set(
+                &proj_a,
+                Some(ProjectGitHubAccount {
+                    host: "github.com".into(),
+                    user_id: Some(1),
+                    login: "personal".into(),
+                }),
+            )
+            .unwrap();
+        store
+            .set(
+                &proj_b,
+                Some(ProjectGitHubAccount {
+                    host: "ghe.corp.invalid".into(),
+                    user_id: Some(2),
+                    login: "corp".into(),
+                }),
+            )
+            .unwrap();
+        store
+            .set(
+                &proj_missing,
+                Some(ProjectGitHubAccount {
+                    host: "github.com".into(),
+                    user_id: None,
+                    login: "disconnected-user".into(),
+                }),
+            )
+            .unwrap();
+
+        // Run concurrent operations for proj_a and proj_b in parallel threads.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let store_ref = &store;
+                let env_ref = &env;
+                let a = proj_a.clone();
+                let b = proj_b.clone();
+                scope.spawn(move || {
+                    let mut cmd = Command::new("/usr/bin/env");
+                    let applied = apply_gh_auth_in(store_ref, env_ref, &mut cmd, &a, None)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(applied.account.login, "personal");
+                    let out = cmd.output().unwrap();
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    assert!(text.contains("GH_TOKEN=gho_personal_only_token"));
+                    assert!(!text.contains("GH_ENTERPRISE_TOKEN="));
+                    assert!(!text.contains("gho_corp_ghe_only_token"));
+                });
+                scope.spawn(move || {
+                    let mut cmd = Command::new("/usr/bin/env");
+                    let applied = apply_gh_auth_in(store_ref, env_ref, &mut cmd, &b, None)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(applied.account.login, "corp");
+                    let out = cmd.output().unwrap();
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    assert!(text.contains("GH_ENTERPRISE_TOKEN=gho_corp_ghe_only_token"));
+                    assert!(text.contains("GH_HOST=ghe.corp.invalid"));
+                    assert!(!text.contains("GH_TOKEN="));
+                    assert!(!text.contains("gho_personal_only_token"));
+                });
+            }
+        });
+
+        // Default project resolves to ResolvedAuth::Default.
+        assert!(matches!(
+            resolve_auth_in(&store, &env, &proj_default, None).unwrap(),
+            ResolvedAuth::Default
+        ));
+
+        // Disconnected account fails with actionable error and NEVER falls back.
+        let err = resolve_auth_in(&store, &env, &proj_missing, None).unwrap_err();
+        assert!(err.contains("@disconnected-user"));
+        assert!(err.contains("gh auth login --hostname github.com"));
+        assert!(!err.contains("gho_personal_only_token"));
+
+        // Host mismatch fails explicitly instead of falling back.
+        let mismatch =
+            resolve_auth_in(&store, &env, &proj_a, Some("ghe.corp.invalid")).unwrap_err();
+        assert!(mismatch.contains("ghe.corp.invalid"));
+        assert!(mismatch.contains("@personal"));
+
+        // Never called gh auth switch.
+        let calls = fs::read_to_string(&log_file).unwrap();
+        assert!(!calls.contains("auth switch"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_remote_auth_scopes_https_helper_and_preserves_ssh_and_non_github_remotes() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = write_fake_gh(
+            dir.path(),
+            r#"
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  echo "gho_scoped_https_token"
+  exit 0
+fi
+exit 1
+"#,
+        );
+        let env = GhEnv {
+            binary: Some(gh),
+            path_env: Some(format!("{}:/bin:/usr/bin", dir.path().display())),
+            config_dir: None,
+        };
+        let store = ProjectAccountStore::new();
+        let account = ProjectGitHubAccount {
+            host: "github.com".into(),
+            user_id: Some(10),
+            login: "alice".into(),
+        };
+
+        // 1. HTTPS GitHub remote gets scoped `-c` helper with ZERO token in args.
+        let https_repo = dir.path().join("https-repo");
+        fs::create_dir_all(&https_repo).unwrap();
+        init_temp_git_repo(&https_repo, "https://github.com/alice/repo.git");
+        // Override any host-level helper locally (with Git's empty reset) to simulate
+        // a non-gh credential helper without touching global Git config.
+        Command::new("git")
+            .current_dir(&https_repo)
+            .args([
+                "config",
+                "--local",
+                "--add",
+                "credential.https://github.com.helper",
+                "",
+            ])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .current_dir(&https_repo)
+            .args([
+                "config",
+                "--local",
+                "--add",
+                "credential.https://github.com.helper",
+                "osxkeychain",
+            ])
+            .output()
+            .unwrap();
+        store.set(&https_repo, Some(account.clone())).unwrap();
+
+        let mut cmd = Command::new("git");
+        let auth =
+            prepare_git_remote_auth_in(&store, &env, &mut cmd, &https_repo, &["push"]).unwrap();
+        assert!(auth.applied.is_some());
+        assert_eq!(
+            auth.config_args,
+            vec![
+                "-c",
+                "credential.https://github.com.helper=",
+                "-c",
+                "credential.https://github.com.helper=!gh auth git-credential",
+            ]
+        );
+        for arg in &auth.config_args {
+            assert!(!arg.contains("gho_scoped_https_token"));
+        }
+        // User's repo git config was NOT rewritten.
+        assert_eq!(
+            git_config_all(&https_repo, "credential.https://github.com.helper")
+                .last()
+                .map(String::as_str),
+            Some("osxkeychain")
+        );
+        let diag = inspect_project_remotes(&https_repo, &[]);
+        assert_eq!(diag.non_gh_https_github_remotes().len(), 1);
+        assert!(diag.ssh_github_remotes().is_empty());
+
+        // Empty-reset semantics unit check.
+        assert_eq!(
+            classify_credential_helpers(&[
+                "!gh auth git-credential".into(),
+                "".into(),
+                "osxkeychain".into(),
+            ]),
+            CredentialHelperKind::Other(vec!["osxkeychain".into()])
+        );
+        assert_eq!(
+            classify_credential_helpers(&["osxkeychain".into(), "".into()]),
+            CredentialHelperKind::NoneConfigured
+        );
+
+        // 2. SSH GitHub remote does NOT inject HTTPS helper and is reported in diagnostics.
+        let ssh_repo = dir.path().join("ssh-repo");
+        fs::create_dir_all(&ssh_repo).unwrap();
+        init_temp_git_repo(&ssh_repo, "git@github.com:alice/repo.git");
+        store.set(&ssh_repo, Some(account.clone())).unwrap();
+
+        let mut ssh_cmd = Command::new("git");
+        let ssh_auth =
+            prepare_git_remote_auth_in(&store, &env, &mut ssh_cmd, &ssh_repo, &["fetch"]).unwrap();
+        assert!(ssh_auth.applied.is_none());
+        assert!(ssh_auth.config_args.is_empty());
+        let ssh_diag = inspect_project_remotes(&ssh_repo, &[]);
+        assert_eq!(ssh_diag.ssh_github_remotes().len(), 1);
+        assert_eq!(ssh_diag.ssh_github_remotes()[0].name, "origin");
+
+        // 3. Non-GitHub HTTPS remote is left untouched.
+        let gitlab_repo = dir.path().join("gitlab-repo");
+        fs::create_dir_all(&gitlab_repo).unwrap();
+        init_temp_git_repo(&gitlab_repo, "https://gitlab.com/team/project.git");
+        store.set(&gitlab_repo, Some(account)).unwrap();
+
+        let mut gl_cmd = Command::new("git");
+        let gl_auth =
+            prepare_git_remote_auth_in(&store, &env, &mut gl_cmd, &gitlab_repo, &["fetch"])
+                .unwrap();
+        assert!(gl_auth.applied.is_none());
+        assert!(gl_auth.config_args.is_empty());
+        let gl_diag = inspect_project_remotes(&gitlab_repo, &[]);
+        assert!(gl_diag.ssh_github_remotes().is_empty());
+        assert!(gl_diag.non_gh_https_github_remotes().is_empty());
+    }
+
+    #[test]
+    fn sanitize_error_redacts_token_and_adds_reauth_hint_on_401() {
+        let applied = AppliedAuth {
+            account: ProjectGitHubAccount {
+                host: "github.com".into(),
+                user_id: Some(7),
+                login: "alice".into(),
+            },
+            token: SecretToken::new("gho_leaked_secret_xyz".into()).unwrap(),
+        };
+        let sanitized = applied
+            .sanitize_error("HTTP 401: Bad credentials for token gho_leaked_secret_xyz".into());
+        assert!(!sanitized.contains("gho_leaked_secret_xyz"));
+        assert!(sanitized.contains("[REDACTED]"));
+        assert!(sanitized.contains("gh auth login --hostname github.com"));
+        assert!(sanitized.contains("@alice"));
     }
 }
