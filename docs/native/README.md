@@ -291,5 +291,6 @@ you want an empty fixture store.
 
 ## More
 
-The [session visuals guide](visuals.md) documents the agent-facing visual API and
-examples.
+- [Project-scoped GitHub authentication](github-auth.md): using multiple GitHub CLI accounts per project and worktree.
+- The [session visuals guide](visuals.md) documents the agent-facing visual API and
+  examples.
