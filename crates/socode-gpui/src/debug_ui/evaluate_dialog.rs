@@ -4,27 +4,64 @@
 //! shares expression history with the session, and reuses the shared `VarTree`
 //! for structured results.
 use super::{
+    Tip,
     model::Model,
     tree::{self, VarPath, VarRow, VarTree},
 };
 use crate::{
     code_shell::{self, context},
+    editor_analysis::Analysis,
     input::{self, Input},
     modal,
+    popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
     right_panel::icon_action,
     run_ui::dialog::DialogClosed,
     theme::*,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
-    Window, div, prelude::*, px, rgb, uniform_list,
+    FontWeight, KeyDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
 };
-use socode_core::code::dap::{EvaluateContext, Evaluation, SessionId};
-use std::rc::Rc;
+use socode_core::code::dap::{
+    EvaluateContext, Evaluation, JsonRepresentation, SessionId, evaluation_to_json, looks_truncated,
+};
+use std::{rc::Rc, sync::Mutex};
 
 const DIALOG_WIDTH: f32 = 640.;
 const RESULT_HEIGHT: f32 = 260.;
+
+/// Which representation of an evaluation result is currently shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResultView {
+    Tree,
+    Json,
+    Raw,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum JsonState {
+    Loading,
+    Ready(JsonRepresentation),
+}
+
+struct RowContextMenu {
+    menu: Entity<Menu>,
+    position: Point<Pixels>,
+    _events: Subscription,
+}
+
+/// Tree-sitter JSON syntax highlighting using the editor's existing grammar.
+fn highlight_json(text: &str) -> Analysis {
+    let session = Mutex::new(None);
+    let mut analysis =
+        crate::editor_syntax::analyze(&session, "result.json", text, None).unwrap_or_default();
+    analysis.folds.clear();
+    analysis.changes.clear();
+    analysis.diagnostics.clear();
+    analysis.hints.clear();
+    analysis
+}
 
 pub(super) fn shortcut_label() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -75,14 +112,19 @@ pub(super) enum DialogOutcome {
 pub(crate) struct EvaluateDialog {
     model: Entity<Model>,
     input: Entity<Input>,
+    json_viewer: Entity<Input>,
+    raw_viewer: Entity<Input>,
     recalled: Option<usize>,
     evaluating: bool,
     request_id: u64,
     outcome: Option<DialogOutcome>,
+    view: ResultView,
+    json_state: Option<JsonState>,
     tree: VarTree,
     rows: Rc<Vec<VarRow>>,
     scroll: UniformListScrollHandle,
     last_invalidated: u64,
+    context_menu: Option<RowContextMenu>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,6 +155,18 @@ impl EvaluateDialog {
                 field.set_text(text, cx);
             }
             field
+        });
+        let json_viewer = cx.new(|cx| {
+            let mut viewer = Input::editor(cx);
+            viewer.set_read_only(true);
+            viewer.set_editor_path("result.json".into());
+            viewer
+        });
+        let raw_viewer = cx.new(|cx| {
+            let mut viewer = Input::editor(cx);
+            viewer.set_read_only(true);
+            viewer.set_editor_path("result.txt".into());
+            viewer
         });
         window.focus(&input.focus_handle(cx), cx);
         let last_invalidated = model.read(cx).variables_invalidated;
@@ -146,14 +200,19 @@ impl EvaluateDialog {
         Self {
             model,
             input,
+            json_viewer,
+            raw_viewer,
             recalled: None,
             evaluating: false,
             request_id: 0,
             outcome: None,
+            view: ResultView::Tree,
+            json_state: None,
             tree: VarTree::default(),
             rows: Rc::default(),
             scroll: UniformListScrollHandle::new(),
             last_invalidated,
+            context_menu: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -184,12 +243,14 @@ impl EvaluateDialog {
         });
         self.recalled = None;
         self.evaluating = true;
+        self.context_menu = None;
         self.request_id += 1;
         let request_id = self.request_id;
         let asked_expr = raw.clone();
+        let eval_session = session.clone();
         let asked = cx
             .background_executor()
-            .spawn(async move { session.evaluate(&raw, frame, EvaluateContext::Repl) });
+            .spawn(async move { eval_session.evaluate(&raw, frame, EvaluateContext::Repl) });
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
@@ -211,26 +272,125 @@ impl EvaluateDialog {
                 }
                 this.tree = VarTree::default();
                 this.last_invalidated = this.model.read(cx).variables_invalidated;
-                this.outcome = Some(match answer {
-                    Ok(evaluation) => DialogOutcome::Value {
-                        expression: asked_expr.into(),
-                        session: session_id,
-                        stop_epoch,
-                        frame,
-                        evaluation,
-                    },
-                    Err(error) => DialogOutcome::Error {
-                        expression: asked_expr.into(),
-                        message: error.to_string().into(),
-                    },
-                });
-                this.rebuild_rows(cx);
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                match answer {
+                    Ok(evaluation) => {
+                        let raw_text = evaluation.result.clone();
+                        this.raw_viewer.update(cx, |viewer, cx| {
+                            viewer.set_text(raw_text, cx);
+                            viewer.set_editor_analysis(Analysis::default(), cx);
+                        });
+                        this.json_viewer.update(cx, |viewer, cx| {
+                            viewer.set_text(String::new(), cx);
+                            viewer.set_editor_analysis(Analysis::default(), cx);
+                        });
+                        let expandable = evaluation.is_expandable();
+                        this.view = if expandable {
+                            ResultView::Tree
+                        } else {
+                            ResultView::Raw
+                        };
+                        this.json_state = Some(JsonState::Loading);
+                        let eval_for_json = evaluation.clone();
+                        let session_for_json = session.clone();
+                        this.outcome = Some(DialogOutcome::Value {
+                            expression: asked_expr.into(),
+                            session: session_id,
+                            stop_epoch,
+                            frame,
+                            evaluation,
+                        });
+                        this.rebuild_rows(cx);
+                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        this.prepare_json(request_id, session_for_json, eval_for_json, cx);
+                    }
+                    Err(error) => {
+                        this.json_state = None;
+                        this.outcome = Some(DialogOutcome::Error {
+                            expression: asked_expr.into(),
+                            message: error.to_string().into(),
+                        });
+                        this.rebuild_rows(cx);
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn prepare_json(
+        &mut self,
+        request_id: u64,
+        session: std::sync::Arc<socode_core::code::dap::Session>,
+        evaluation: Evaluation,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { evaluation_to_json(Some(&session), &evaluation) });
+        cx.spawn(async move |this, cx| {
+            let repr = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.request_id != request_id {
+                    return;
+                }
+                if let JsonRepresentation::Available { text, .. } = &repr {
+                    let analysis = highlight_json(text);
+                    let formatted = text.clone();
+                    this.json_viewer.update(cx, |viewer, cx| {
+                        viewer.set_text(formatted, cx);
+                        viewer.set_editor_analysis(analysis, cx);
+                    });
+                    let is_primitive = matches!(
+                        &this.outcome,
+                        Some(DialogOutcome::Value { evaluation, .. }) if !evaluation.is_expandable()
+                    );
+                    let trimmed = text.trim_start();
+                    if is_primitive
+                        && this.view == ResultView::Raw
+                        && (trimmed.starts_with('{') || trimmed.starts_with('['))
+                    {
+                        this.view = ResultView::Json;
+                    }
+                }
+                this.json_state = Some(JsonState::Ready(repr));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn set_view(&mut self, view: ResultView, cx: &mut Context<Self>) {
+        if !self.view_available(view) {
+            return;
+        }
+        self.view = view;
+        cx.notify();
+    }
+
+    pub(super) fn view_available(&self, view: ResultView) -> bool {
+        let Some(DialogOutcome::Value { evaluation, .. }) = &self.outcome else {
+            return false;
+        };
+        match view {
+            ResultView::Tree => evaluation.is_expandable(),
+            ResultView::Json => matches!(
+                &self.json_state,
+                Some(JsonState::Ready(JsonRepresentation::Available { .. }))
+            ),
+            ResultView::Raw => true,
+        }
+    }
+
+    fn json_unavailable_reason(&self) -> Option<SharedString> {
+        match &self.json_state {
+            Some(JsonState::Loading) => Some("Preparing JSON view…".into()),
+            Some(JsonState::Ready(JsonRepresentation::Unavailable { reason })) => {
+                Some(reason.clone().into())
+            }
+            Some(JsonState::Ready(JsonRepresentation::Available { .. })) | None => None,
+        }
     }
 
     /// Walks the session's expression history, newest first.
@@ -310,9 +470,31 @@ impl EvaluateDialog {
         self.rows = Rc::new(rows);
     }
 
+    /// Copies the currently selected representation in full.
     pub(super) fn copy_result(&self, cx: &mut App) {
+        let Some(DialogOutcome::Value { evaluation, .. }) = &self.outcome else {
+            return;
+        };
+        let text = match self.view {
+            ResultView::Json => match &self.json_state {
+                Some(JsonState::Ready(JsonRepresentation::Available { text, .. })) => text.clone(),
+                _ => evaluation.result.clone(),
+            },
+            ResultView::Tree | ResultView::Raw => evaluation.result.clone(),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    pub(super) fn copy_raw(&self, cx: &mut App) {
         if let Some(DialogOutcome::Value { evaluation, .. }) = &self.outcome {
             cx.write_to_clipboard(ClipboardItem::new_string(evaluation.result.clone()));
+        }
+    }
+
+    pub(super) fn copy_json(&self, cx: &mut App) {
+        if let Some(JsonState::Ready(JsonRepresentation::Available { text, .. })) = &self.json_state
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         }
     }
 
@@ -327,7 +509,84 @@ impl EvaluateDialog {
         }
     }
 
+    fn open_row_menu(
+        &mut self,
+        row: VarRow,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = vec![
+            MenuAction::new("copy-value", "Copy Value")
+                .icon("copy")
+                .into(),
+        ];
+        let is_root = row.depth == 0;
+        let json_available = is_root && self.view_available(ResultView::Json);
+        if is_root {
+            items.push(
+                MenuAction::new("copy-raw", "Copy Raw Result")
+                    .icon("copy")
+                    .into(),
+            );
+            if json_available {
+                items.push(
+                    MenuAction::new("copy-json", "Copy JSON")
+                        .icon("copy")
+                        .into(),
+                );
+            }
+        }
+        let expr = if is_root {
+            match &self.outcome {
+                Some(DialogOutcome::Value { expression, .. }) => Some(expression.to_string()),
+                _ => None,
+            }
+        } else {
+            row.evaluate_name
+                .as_ref()
+                .map(|name| name.to_string())
+                .or_else(|| (!row.name.is_empty()).then(|| row.name.to_string()))
+        };
+        if expr.is_some() {
+            items.push(MenuItem::Separator);
+            items.push(
+                MenuAction::new("copy-expr", "Copy Expression")
+                    .icon("copy")
+                    .into(),
+            );
+        }
+        let value = row.value.to_string();
+        let menu = cx.new(|cx| Menu::new("Value actions", items, window, cx).width(200.));
+        let events = cx.subscribe_in(&menu, window, move |this, _, event: &MenuEvent, _, cx| {
+            this.context_menu = None;
+            if let MenuEvent::Picked(id, _) = event {
+                match id.as_ref() {
+                    "copy-value" => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    }
+                    "copy-raw" => this.copy_raw(cx),
+                    "copy-json" => this.copy_json(cx),
+                    "copy-expr" => {
+                        if let Some(expr) = &expr {
+                            cx.write_to_clipboard(ClipboardItem::new_string(expr.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            cx.notify();
+        });
+        self.context_menu = Some(RowContextMenu {
+            menu,
+            position,
+            _events: events,
+        });
+        cx.notify();
+    }
+
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
         cx.emit(DialogClosed);
     }
 
@@ -346,6 +605,26 @@ impl EvaluateDialog {
         self.evaluating
     }
 
+    #[cfg(test)]
+    pub(super) fn active_view(&self) -> ResultView {
+        self.view
+    }
+
+    #[cfg(test)]
+    pub(super) fn json_state(&self) -> Option<&JsonState> {
+        self.json_state.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn json_tokens_count(&self, cx: &App) -> usize {
+        self.json_viewer.read(cx).editor_analysis().tokens.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn raw_text(&self, cx: &App) -> String {
+        self.raw_viewer.read(cx).content.to_string()
+    }
+
     fn render_tree(&self, expired: bool, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows.clone();
         let entity = cx.entity();
@@ -360,8 +639,14 @@ impl EvaluateDialog {
                         dialog.update(cx, |this, cx| this.toggle(&path, cx));
                     }
                 });
-                let on_more: tree::PathAction = Rc::new(move |path, _, cx| {
-                    dialog.update(cx, |this, cx| this.show_more(&path, cx));
+                let on_more: tree::PathAction = Rc::new({
+                    let dialog = dialog.clone();
+                    move |path, _, cx| {
+                        dialog.update(cx, |this, cx| this.show_more(&path, cx));
+                    }
+                });
+                let on_menu: tree::RowMenuAction = Rc::new(move |row, pos, window, cx| {
+                    dialog.update(cx, |this, cx| this.open_row_menu(row, pos, window, cx));
                 });
                 range
                     .filter_map(|ix| {
@@ -372,6 +657,7 @@ impl EvaluateDialog {
                                 row,
                                 on_toggle.clone(),
                                 on_more.clone(),
+                                Some(on_menu.clone()),
                                 None,
                                 Vec::new(),
                                 expired,
@@ -384,6 +670,53 @@ impl EvaluateDialog {
         .track_scroll(&self.scroll)
         .size_full()
         .into_any_element()
+    }
+
+    fn view_tab(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        view: ResultView,
+        disabled_reason: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.view == view;
+        let enabled = self.view_available(view);
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Tab)
+            .aria_label(label)
+            .h(px(24.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .map(|tab| {
+                if active {
+                    tab.bg(content(0.12)).text_color(content(1.))
+                } else if enabled {
+                    tab.text_color(content(0.65))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(content(0.06)).text_color(content(0.95)))
+                } else {
+                    tab.text_color(content(0.35)).opacity(0.6)
+                }
+            })
+            .when_some(disabled_reason.filter(|_| !enabled), |tab, reason| {
+                tab.tooltip(move |_, cx| cx.new(|_| Tip(reason.clone())).into())
+            })
+            .when(enabled, |tab| {
+                tab.on_click(cx.listener(move |this, _, _, cx| this.set_view(view, cx)))
+            })
+            .child(label)
+            .into_any_element()
     }
 }
 
@@ -402,11 +735,28 @@ impl Render for EvaluateDialog {
         let has_value = matches!(self.outcome, Some(DialogOutcome::Value { .. }));
         let live = self.is_result_live(cx);
         let expired = has_value && !live;
-        let type_name = match &self.outcome {
-            Some(DialogOutcome::Value { evaluation, .. }) => {
-                evaluation.type_name.clone().filter(|kind| !kind.is_empty())
-            }
+        let (type_name, raw_truncated) = match &self.outcome {
+            Some(DialogOutcome::Value { evaluation, .. }) => (
+                evaluation.type_name.clone().filter(|kind| !kind.is_empty()),
+                looks_truncated(&evaluation.result),
+            ),
+            _ => (None, false),
+        };
+        let json_note = match &self.json_state {
+            Some(JsonState::Ready(JsonRepresentation::Available {
+                incomplete: true,
+                note,
+                ..
+            })) => note
+                .clone()
+                .or_else(|| Some("JSON representation is incomplete.".into())),
             _ => None,
+        };
+        let json_available = self.view_available(ResultView::Json);
+        let copy_label = match self.view {
+            ResultView::Json => "Copy JSON",
+            ResultView::Raw => "Copy Raw",
+            ResultView::Tree => "Copy",
         };
         let subtitle: SharedString = if !can_evaluate {
             "Pause the program to evaluate expressions.".into()
@@ -414,6 +764,19 @@ impl Render for EvaluateDialog {
             format!("Evaluating in {frame}").into()
         } else {
             "Evaluating in the selected frame".into()
+        };
+
+        let banner = |text: String| {
+            div()
+                .flex_shrink_0()
+                .px_2()
+                .py(px(4.))
+                .border_b_1()
+                .border_color(content(0.08))
+                .bg(gpui::Hsla::from(rgb(0xfbbf24)).opacity(0.1))
+                .text_size(px(11.))
+                .text_color(rgb(0xfbbf24))
+                .child(text)
         };
 
         let result_body: AnyElement = if self.evaluating {
@@ -434,7 +797,38 @@ impl Render for EvaluateDialog {
                     .text_color(rgb(0xf87171))
                     .child(message.clone())
                     .into_any_element(),
-                Some(DialogOutcome::Value { .. }) => self.render_tree(expired, cx),
+                Some(DialogOutcome::Value { .. }) => match self.view {
+                    ResultView::Tree => self.render_tree(expired, cx),
+                    ResultView::Json => div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .children(json_note.map(|note| banner(format!("Incomplete JSON: {note}"))))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(self.json_viewer.clone()),
+                        )
+                        .into_any_element(),
+                    ResultView::Raw => div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .when(raw_truncated, |box_div| {
+                            box_div
+                                .child(banner("The debugger returned a truncated result.".into()))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(self.raw_viewer.clone()),
+                        )
+                        .into_any_element(),
+                },
                 None => div()
                     .p_3()
                     .text_size(px(12.))
@@ -444,235 +838,297 @@ impl Render for EvaluateDialog {
             }
         };
 
-        let card = modal::card().w(px(DIALOG_WIDTH)).child(
-            modal::card_body()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(modal::title("Evaluate Expression"))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(if can_evaluate {
-                                            content(0.55)
-                                        } else {
-                                            rgb(0xf87171).into()
-                                        })
-                                        .child(subtitle),
-                                ),
-                        )
-                        .child(
-                            icon_action("debug-eval-dialog-close-x", "Close", "close", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(content(0.55))
-                                        .child("Expression"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(2.))
-                                        .child(
-                                            icon_action(
-                                                "debug-eval-history-prev",
-                                                "Previous expression",
-                                                "chevron-left",
-                                                has_history,
-                                            )
-                                            .when(
-                                                has_history,
-                                                |btn| {
+        let card =
+            modal::card().w(px(DIALOG_WIDTH)).child(
+                modal::card_body()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(modal::title("Evaluate Expression"))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(if can_evaluate {
+                                                content(0.55)
+                                            } else {
+                                                rgb(0xf87171).into()
+                                            })
+                                            .child(subtitle),
+                                    ),
+                            )
+                            .child(
+                                icon_action("debug-eval-dialog-close-x", "Close", "close", true)
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(content(0.55))
+                                            .child("Expression"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .child(
+                                                icon_action(
+                                                    "debug-eval-history-prev",
+                                                    "Previous expression",
+                                                    "chevron-left",
+                                                    has_history,
+                                                )
+                                                .when(has_history, |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.recall(true, cx);
                                                     }))
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            icon_action(
-                                                "debug-eval-history-next",
-                                                "Next expression",
-                                                "chevron-right",
-                                                self.recalled.is_some(),
+                                                }),
                                             )
-                                            .when(
-                                                self.recalled.is_some(),
-                                                |btn| {
+                                            .child(
+                                                icon_action(
+                                                    "debug-eval-history-next",
+                                                    "Next expression",
+                                                    "chevron-right",
+                                                    self.recalled.is_some(),
+                                                )
+                                                .when(self.recalled.is_some(), |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.recall(false, cx);
                                                     }))
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            icon_action(
-                                                "debug-eval-copy-expr",
-                                                "Copy expression",
-                                                "copy",
-                                                !empty,
+                                                }),
                                             )
-                                            .when(
-                                                !empty,
-                                                |btn| {
+                                            .child(
+                                                icon_action(
+                                                    "debug-eval-copy-expr",
+                                                    "Copy expression",
+                                                    "copy",
+                                                    !empty,
+                                                )
+                                                .when(!empty, |btn| {
                                                     btn.on_click(cx.listener(|this, _, _, cx| {
                                                         this.copy_expression(cx);
                                                     }))
-                                                },
+                                                }),
                                             ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .id("debug-eval-dialog-input")
-                                        .debug_selector(|| "debug-eval-dialog-input".into())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h(px(32.))
-                                        .px_2()
-                                        .flex()
-                                        .items_center()
-                                        .rounded(px(8.))
-                                        .bg(content(0.06))
-                                        .border_1()
-                                        .border_color(content(0.1))
-                                        .font_family("monospace")
-                                        .capture_key_down(cx.listener(
-                                            |this, event: &KeyDownEvent, _, cx| {
-                                                let older = match event.keystroke.key.as_str() {
-                                                    "up" => true,
-                                                    "down" => false,
-                                                    _ => return,
-                                                };
-                                                this.recall(older, cx);
-                                                cx.stop_propagation();
-                                            },
-                                        ))
-                                        .child(self.input.clone()),
-                                )
-                                .child(
-                                    modal::disabled(
-                                        modal::primary_button("debug-eval-dialog-run", "Evaluate"),
-                                        eval_disabled,
-                                    )
-                                    .debug_selector(|| "debug-eval-dialog-run".into())
-                                    .when(
-                                        !eval_disabled,
-                                        |btn| {
-                                            btn.on_click(cx.listener(|this, _, _, cx| {
-                                                this.evaluate(cx);
-                                            }))
-                                        },
                                     ),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(content(0.55))
-                                                .child("Result"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id("debug-eval-dialog-input")
+                                            .debug_selector(|| "debug-eval-dialog-input".into())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(32.))
+                                            .px_2()
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(8.))
+                                            .bg(content(0.06))
+                                            .border_1()
+                                            .border_color(content(0.1))
+                                            .font_family("monospace")
+                                            .capture_key_down(cx.listener(
+                                                |this, event: &KeyDownEvent, _, cx| {
+                                                    let older = match event.keystroke.key.as_str() {
+                                                        "up" => true,
+                                                        "down" => false,
+                                                        _ => return,
+                                                    };
+                                                    this.recall(older, cx);
+                                                    cx.stop_propagation();
+                                                },
+                                            ))
+                                            .child(self.input.clone()),
+                                    )
+                                    .child(
+                                        modal::disabled(
+                                            modal::primary_button(
+                                                "debug-eval-dialog-run",
+                                                "Evaluate",
+                                            ),
+                                            eval_disabled,
                                         )
-                                        .children(type_name.map(|kind| {
-                                            div()
-                                                .text_size(px(11.))
-                                                .font_family("monospace")
-                                                .text_color(content(0.4))
-                                                .child(SharedString::from(kind))
-                                        }))
-                                        .when(expired, |row| {
-                                            row.child(
+                                        .debug_selector(|| "debug-eval-dialog-run".into())
+                                        .when(
+                                            !eval_disabled,
+                                            |btn| {
+                                                btn.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.evaluate(cx);
+                                                }))
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
                                                 div()
                                                     .text_size(px(11.))
-                                                    .text_color(content(0.45))
-                                                    .child("Expired (program resumed or stepped)"),
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(content(0.55))
+                                                    .child("Result"),
                                             )
-                                        }),
-                                )
-                                .child(
-                                    modal::disabled(
-                                        modal::ghost_button("debug-eval-dialog-copy", "Copy")
-                                            .h(px(24.))
-                                            .px(px(10.))
-                                            .text_size(px(12.)),
-                                        !has_value,
+                                            .children(type_name.map(|kind| {
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .font_family("monospace")
+                                                    .text_color(content(0.4))
+                                                    .child(SharedString::from(kind))
+                                            }))
+                                            .when(expired, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(content(0.45))
+                                                        .child(
+                                                            "Expired (program resumed or stepped)",
+                                                        ),
+                                                )
+                                            }),
                                     )
-                                    .when(has_value, |btn| {
-                                        btn.on_click(cx.listener(|this, _, _, cx| {
-                                            this.copy_result(cx);
-                                        }))
-                                    }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("debug-eval-dialog-result")
-                                .debug_selector(|| "debug-eval-dialog-result".into())
-                                .w_full()
-                                .h(px(RESULT_HEIGHT))
-                                .rounded(px(8.))
-                                .bg(content(0.03))
-                                .border_1()
-                                .border_color(content(0.08))
-                                .overflow_hidden()
-                                .text_size(px(12.))
-                                .child(result_body),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .when(raw_truncated, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(0xfbbf24))
+                                                        .mr(px(4.))
+                                                        .child("Truncated by debugger"),
+                                                )
+                                            })
+                                            .when(
+                                                json_available && self.view != ResultView::Json,
+                                                |row| {
+                                                    row.child(
+                                                        modal::ghost_button(
+                                                            "debug-eval-dialog-copy-json",
+                                                            "Copy JSON",
+                                                        )
+                                                        .h(px(24.))
+                                                        .px(px(8.))
+                                                        .text_size(px(12.))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.copy_json(cx);
+                                                        })),
+                                                    )
+                                                },
+                                            )
+                                            .child(
+                                                modal::disabled(
+                                                    modal::ghost_button(
+                                                        "debug-eval-dialog-copy",
+                                                        copy_label,
+                                                    )
+                                                    .h(px(24.))
+                                                    .px(px(10.))
+                                                    .text_size(px(12.)),
+                                                    !has_value,
+                                                )
+                                                .when(has_value, |btn| {
+                                                    btn.on_click(cx.listener(|this, _, _, cx| {
+                                                        this.copy_result(cx);
+                                                    }))
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .when(has_value, |section| {
+                                section.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .child(self.view_tab(
+                                            "debug-eval-view-tree",
+                                            "Tree",
+                                            ResultView::Tree,
+                                            Some("Result has no expandable properties.".into()),
+                                            cx,
+                                        ))
+                                        .child(self.view_tab(
+                                            "debug-eval-view-json",
+                                            "JSON",
+                                            ResultView::Json,
+                                            self.json_unavailable_reason(),
+                                            cx,
+                                        ))
+                                        .child(self.view_tab(
+                                            "debug-eval-view-raw",
+                                            "Raw",
+                                            ResultView::Raw,
+                                            None,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("debug-eval-dialog-result")
+                                    .debug_selector(|| "debug-eval-dialog-result".into())
+                                    .w_full()
+                                    .h(px(RESULT_HEIGHT))
+                                    .rounded(px(8.))
+                                    .bg(content(0.03))
+                                    .border_1()
+                                    .border_color(content(0.08))
+                                    .overflow_hidden()
+                                    .text_size(px(12.))
+                                    .child(result_body),
+                            ),
+                    )
+                    .child(
+                        modal::actions().mt(px(4.)).child(
+                            modal::ghost_button("debug-eval-dialog-close", "Close")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                         ),
-                )
-                .child(
-                    modal::actions().mt(px(4.)).child(
-                        modal::ghost_button("debug-eval-dialog-close", "Close")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
-                ),
-        );
+            );
 
         let entity = cx.weak_entity();
         div()
@@ -682,6 +1138,11 @@ impl Render for EvaluateDialog {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    if this.context_menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     this.close(cx);
                     cx.stop_propagation();
                 }
@@ -689,5 +1150,10 @@ impl Render for EvaluateDialog {
             .child(modal::overlay("debug-evaluate", card, move |_, cx| {
                 let _ = entity.update(cx, |this, cx| this.close(cx));
             }))
+            .children(
+                self.context_menu
+                    .as_ref()
+                    .map(|open| menu_popover(&open.menu, Anchor::Point(open.position), cx).gap(0.)),
+            )
     }
 }

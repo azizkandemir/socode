@@ -3,8 +3,8 @@
 //! Expression dialog and Watch Expressions.
 use crate::{right_panel::icon_action, theme::*};
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, FontWeight, SharedString, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, App, ClipboardItem, ElementId, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Window, div, prelude::*, px, rgb,
 };
 use socode_core::code::dap::{Evaluation, Page, Refresh, Session, SessionId, Variable};
 use std::{
@@ -284,6 +284,7 @@ impl VarTree {
 }
 
 pub(super) type PathAction = Rc<dyn Fn(VarPath, &mut Window, &mut App)>;
+pub(super) type RowMenuAction = Rc<dyn Fn(VarRow, Point<Pixels>, &mut Window, &mut App)>;
 
 /// Renders a single row of any variable tree (Variables panel, console result,
 /// Evaluate Expression dialog, or Watch).
@@ -294,6 +295,7 @@ pub(super) fn render_row(
     data: &VarRow,
     on_toggle: PathAction,
     on_more: PathAction,
+    on_context_menu: Option<RowMenuAction>,
     value_slot: Option<AnyElement>,
     extra_actions: Vec<AnyElement>,
     expired: bool,
@@ -431,6 +433,16 @@ pub(super) fn render_row(
                 )
                 .when(expandable, |row| {
                     row.on_click(move |_, window, cx| on_toggle(path.clone(), window, cx))
+                })
+                .when_some(on_context_menu, |row, menu| {
+                    let data = data.clone();
+                    row.on_mouse_down(
+                        MouseButton::Right,
+                        move |event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            menu(data.clone(), event.position, window, cx);
+                        },
+                    )
                 })
                 .into_any_element()
         }

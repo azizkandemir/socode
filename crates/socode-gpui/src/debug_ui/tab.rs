@@ -9,14 +9,14 @@ use super::{
 use crate::{
     code_shell::dock::{self, DockPlacement, DockTab, DockTabHandle, TabClosed},
     input::{self, Input},
-    popover::AnchorSlot,
+    popover::{Anchor, AnchorSlot, Menu, menu_popover},
     right_panel::icon_action,
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Entity, Focusable, MouseButton, MouseMoveEvent, Role,
-    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::*, px, relative, rgb,
+    AnyElement, App, Context, CursorStyle, Entity, Focusable, MouseButton, MouseMoveEvent, Pixels,
+    Point, Role, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
+    div, prelude::*, px, relative, rgb,
 };
 use socode_core::code::dap::SessionState;
 use std::rc::Rc;
@@ -221,6 +221,13 @@ pub(super) struct Editing {
     pub(super) _events: Subscription,
 }
 
+/// A right-click context menu open over a variable or console row.
+pub(super) struct RowContextMenu {
+    pub(super) menu: Entity<Menu>,
+    pub(super) position: Point<Pixels>,
+    pub(super) _events: Subscription,
+}
+
 pub(super) struct DebugTab {
     pub(super) model: Entity<Model>,
     /// The dock is tall and narrow: the columns are stacked.
@@ -239,6 +246,7 @@ pub(super) struct DebugTab {
     /// Which earlier expression the arrow keys have brought back.
     pub(super) recalled: Option<usize>,
     pub(super) editing: Option<Editing>,
+    pub(super) context_menu: Option<RowContextMenu>,
     _breakpoints: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -304,6 +312,7 @@ impl DebugTab {
             input,
             recalled: None,
             editing: None,
+            context_menu: None,
             _breakpoints: breakpoints,
             _subscriptions: subscriptions,
         }
@@ -471,6 +480,11 @@ impl Render for DebugTab {
                     .child(self.pane(0, stack, cx))
                     .child(self.pane(1, variables, cx))
                     .child(self.pane(2, console, cx)),
+            )
+            .children(
+                self.context_menu
+                    .as_ref()
+                    .map(|open| menu_popover(&open.menu, Anchor::Point(open.position), cx).gap(0.)),
             )
     }
 }

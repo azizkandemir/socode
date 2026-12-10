@@ -7,6 +7,7 @@ pub mod breakpoints;
 pub mod client;
 mod delve;
 mod js_debug;
+mod json;
 mod manager;
 mod session;
 mod types;
@@ -30,6 +31,7 @@ pub use breakpoints::{
     Breakpoint, BreakpointChange, BreakpointStatus, BreakpointStore, ExceptionFilters,
 };
 pub use js_debug::find as find_js_debug;
+pub use json::{evaluation_to_json, looks_truncated, JsonRepresentation};
 pub use manager::{Manager, ManagerEvent};
 pub use session::{Refresh, Session, SessionEvent, SessionId, TerminalRequest};
 pub use types::{

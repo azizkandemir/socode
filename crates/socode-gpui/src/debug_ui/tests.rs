@@ -4,7 +4,7 @@
 //! debuggee's terminal, an agent's session, and the hover wrapper.
 use super::{
     breakpoints,
-    evaluate_dialog::{DialogOutcome, EvaluateDialog},
+    evaluate_dialog::{DialogOutcome, EvaluateDialog, JsonState, ResultView},
     hover::DebugHover,
     model::{ConsoleRow, Control, Model, StackRow, Tone, VarKind},
     sessions,
@@ -1560,6 +1560,224 @@ fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_close
             .unwrap(),
         "dialog must not open without a paused session"
     );
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &mut TestAppContext) {
+    use socode_core::code::dap::{JsonRepresentation, looks_truncated};
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let request = DebugRequest {
+        adapter: DEBUGPY,
+        kind: RequestKind::Launch,
+        label: "app.py".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (session, script) = services()
+        .dap()
+        .start_scripted(request, Actor::User, move |peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap_or_default() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [
+                            { "id": 1010, "name": "work", "line": 10, "column": 1,
+                              "source": { "path": app_path } },
+                        ] }),
+                    ),
+                    "scopes" => peer.respond(
+                        &message,
+                        json!({ "scopes": [
+                            { "name": "Locals", "variablesReference": 10, "expensive": false },
+                        ] }),
+                    ),
+                    "evaluate" => match arguments["expression"].as_str().unwrap() {
+                        "response" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'status': 200, 'user': {'name': 'Ada'}}",
+                                "type": "dict",
+                                "variablesReference": 600,
+                                "namedVariables": 2,
+                            }),
+                        ),
+                        "fn_obj" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "<function work at 0xdeadbeef>",
+                                "type": "function",
+                                "variablesReference": 610,
+                            }),
+                        ),
+                        "long_str" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "'prefix of a very long value...",
+                                "type": "str",
+                                "variablesReference": 0,
+                            }),
+                        ),
+                        _ => peer.respond(
+                            &message,
+                            json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                        ),
+                    },
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        600 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'status'", "value": "200", "type": "int", "variablesReference": 0 },
+                                { "name": "'user'", "value": "{'name': 'Ada'}", "type": "dict", "variablesReference": 601 },
+                            ] }),
+                        ),
+                        601 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'name'", "value": "'Ada'", "type": "str", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        })
+        .unwrap();
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let _model = model_of(&session, visual).unwrap();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+
+    // Structured plain-data dict: Tree by default, JSON formatted + highlighted, Raw unchanged.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("response".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "JSON representation ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Available { .. }))
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.active_view(), ResultView::Tree);
+        assert!(dialog.view_available(ResultView::Tree));
+        assert!(dialog.view_available(ResultView::Json));
+        assert!(dialog.view_available(ResultView::Raw));
+        assert!(
+            dialog.json_tokens_count(cx) > 0,
+            "JSON view must be syntax highlighted with editor_syntax"
+        );
+        assert_eq!(
+            dialog.raw_text(cx),
+            "{'status': 200, 'user': {'name': 'Ada'}}"
+        );
+    });
+
+    // Switching to JSON copies formatted JSON in full; Raw copies original unchanged text.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_view(ResultView::Json, cx);
+        dialog.copy_result(cx);
+    });
+    let copied_json = visual.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    let parsed: Value = serde_json::from_str(&copied_json).unwrap();
+    assert_eq!(parsed, json!({ "status": 200, "user": { "name": "Ada" } }));
+
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_view(ResultView::Raw, cx);
+        dialog.copy_result(cx);
+    });
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|c| c.text()),
+        Some("{'status': 200, 'user': {'name': 'Ada'}}".to_owned())
+    );
+
+    // Non-JSON function object: JSON view disabled with reason; Raw unchanged.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("fn_obj".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "non-JSON ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Unavailable { .. }))
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, cx| {
+        assert!(!dialog.view_available(ResultView::Json));
+        assert!(dialog.view_available(ResultView::Tree));
+        assert!(dialog.view_available(ResultView::Raw));
+        assert_eq!(dialog.raw_text(cx), "<function work at 0xdeadbeef>");
+    });
+
+    // Truncated non-JSON string: Tree disabled, JSON disabled with truncation reason, Raw unchanged.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("long_str".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "truncated result ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Unavailable { reason }))
+                    if reason.contains("truncated")
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.active_view(), ResultView::Raw);
+        assert!(!dialog.view_available(ResultView::Tree));
+        assert!(!dialog.view_available(ResultView::Json));
+        assert!(looks_truncated(&dialog.raw_text(cx)));
+        assert_eq!(dialog.raw_text(cx), "'prefix of a very long value...");
+    });
 
     finish(&session, script);
 }

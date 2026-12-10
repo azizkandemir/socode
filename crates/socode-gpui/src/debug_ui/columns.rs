@@ -5,17 +5,19 @@
 use super::{
     breakpoints,
     model::{self, ConsoleRow, StackRow, Tone, VarKind, VarRow},
-    tab::{DebugTab, Editing},
+    tab::{DebugTab, Editing, RowContextMenu},
     tree,
 };
 use crate::{
     input::{self, Input},
+    popover::{Menu, MenuAction, MenuEvent, MenuItem},
     right_panel::icon_action,
     theme::*,
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Focusable, FontWeight, Hsla, KeyDownEvent,
-    Role, SharedString, Stateful, Window, div, prelude::*, px, relative, rgb, uniform_list,
+    MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString, Stateful, Window, div,
+    prelude::*, px, relative, rgb, uniform_list,
 };
 use socode_core::code::dap::{Breakpoint, ExceptionFilters, SessionState};
 use std::{
@@ -429,16 +431,110 @@ impl DebugTab {
                     .into_any_element(),
             );
         }
+        let tab = cx.entity();
+        let on_menu: tree::RowMenuAction = Rc::new(move |row, pos, window, cx| {
+            tab.update(cx, |this, cx| {
+                this.open_variable_menu(row, None, pos, window, cx)
+            });
+        });
         tree::render_row(
             "debug-variable-row",
             ix,
             data,
             on_toggle,
             on_more,
+            Some(on_menu),
             value_slot,
             extra,
             false,
         )
+    }
+
+    pub(super) fn open_variable_menu(
+        &mut self,
+        row: VarRow,
+        root_expression: Option<SharedString>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = vec![
+            MenuAction::new("copy-value", "Copy Value")
+                .icon("copy")
+                .into(),
+        ];
+        let is_console_root = root_expression.is_some() && row.depth == 0;
+        if is_console_root {
+            items.push(
+                MenuAction::new("copy-raw", "Copy Raw Result")
+                    .icon("copy")
+                    .into(),
+            );
+        }
+        let expr = if is_console_root {
+            root_expression.as_ref().map(|expr| expr.to_string())
+        } else {
+            row.evaluate_name
+                .as_ref()
+                .map(|name| name.to_string())
+                .or_else(|| (!row.name.is_empty()).then(|| row.name.to_string()))
+        };
+        if expr.is_some() {
+            items.push(
+                MenuAction::new("copy-expr", "Copy Expression")
+                    .icon("copy")
+                    .into(),
+            );
+        }
+        let can_edit =
+            root_expression.is_none() && row.parent != 0 && self.model.read(cx).can_set_variables();
+        if can_edit {
+            items.push(MenuItem::Separator);
+            items.push(
+                MenuAction::new("edit-value", "Edit Value")
+                    .icon("pencil")
+                    .into(),
+            );
+        }
+        let value = row.value.to_string();
+        let edit_target = (row.path.clone(), row.parent, row.name.to_string());
+        let menu = cx.new(|cx| Menu::new("Variable actions", items, window, cx).width(200.));
+        let events = cx.subscribe_in(
+            &menu,
+            window,
+            move |this, _, event: &MenuEvent, window, cx| {
+                this.context_menu = None;
+                if let MenuEvent::Picked(id, _) = event {
+                    match id.as_ref() {
+                        "copy-value" | "copy-raw" => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                        }
+                        "copy-expr" => {
+                            if let Some(expr) = &expr {
+                                cx.write_to_clipboard(ClipboardItem::new_string(expr.clone()));
+                            }
+                        }
+                        "edit-value" if can_edit => {
+                            this.edit(
+                                edit_target.0.clone(),
+                                edit_target.1,
+                                edit_target.2.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                cx.notify();
+            },
+        );
+        self.context_menu = Some(RowContextMenu {
+            menu,
+            position,
+            _events: events,
+        });
+        cx.notify();
     }
 
     /// Puts a field in the variable's row with its value, to change it.
@@ -557,11 +653,13 @@ impl DebugTab {
             .into_any_element()
     }
 
-    fn console_row(&self, ix: usize, data: &ConsoleRow, _cx: &mut Context<Self>) -> AnyElement {
+    fn console_row(&self, ix: usize, data: &ConsoleRow, cx: &mut Context<Self>) -> AnyElement {
         match data {
             ConsoleRow::Line(line) => {
                 let copyable = matches!(line.tone, Tone::Result | Tone::Input);
                 let copied = line.text.clone();
+                let menu_text = line.text.clone();
+                let menu_tone = line.tone;
                 let group_name: SharedString = format!("debug-console-line-{ix}").into();
                 div()
                     .id(("debug-console-line", ix))
@@ -591,7 +689,45 @@ impl DebugTab {
                         } else {
                             "Copy value"
                         };
-                        row.child(
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                let label = if menu_tone == Tone::Input {
+                                    "Copy Expression"
+                                } else {
+                                    "Copy Value"
+                                };
+                                let text = menu_text.to_string();
+                                let items =
+                                    vec![MenuAction::new("copy", label).icon("copy").into()];
+                                let menu = cx.new(|cx| {
+                                    Menu::new("Console actions", items, window, cx).width(180.)
+                                });
+                                let events = cx.subscribe_in(
+                                    &menu,
+                                    window,
+                                    move |this, _, event: &MenuEvent, _, cx| {
+                                        this.context_menu = None;
+                                        if let MenuEvent::Picked(id, _) = event
+                                            && id.as_ref() == "copy"
+                                        {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                text.clone(),
+                                            ));
+                                        }
+                                        cx.notify();
+                                    },
+                                );
+                                this.context_menu = Some(RowContextMenu {
+                                    menu,
+                                    position: event.position,
+                                    _events: events,
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .child(
                             div()
                                 .flex_shrink_0()
                                 .invisible()
@@ -609,7 +745,11 @@ impl DebugTab {
                     })
                     .into_any_element()
             }
-            ConsoleRow::EvalVar { row, expired, .. } => {
+            ConsoleRow::EvalVar {
+                expression,
+                row,
+                expired,
+            } => {
                 let model = self.model.clone();
                 let on_toggle: tree::PathAction = Rc::new({
                     let model = model.clone();
@@ -620,12 +760,20 @@ impl DebugTab {
                 let on_more: tree::PathAction = Rc::new(move |path, _, cx| {
                     model.update(cx, |model, cx| model.show_more(&path, cx));
                 });
+                let tab = cx.entity();
+                let expression = expression.clone();
+                let on_menu: tree::RowMenuAction = Rc::new(move |row, pos, window, cx| {
+                    tab.update(cx, |this, cx| {
+                        this.open_variable_menu(row, Some(expression.clone()), pos, window, cx)
+                    });
+                });
                 tree::render_row(
                     "debug-console-var",
                     ix,
                     row,
                     on_toggle,
                     on_more,
+                    Some(on_menu),
                     None,
                     Vec::new(),
                     *expired,
