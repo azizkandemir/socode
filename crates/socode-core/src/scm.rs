@@ -45,7 +45,7 @@ pub use review::{
 pub(crate) use shell::{expand_home, path_to_js};
 pub use stash::{
     stash_apply, stash_branch, stash_clear, stash_drop, stash_file_diff, stash_files, stash_list,
-    stash_push, StashEntry, StashOutcome,
+    stash_push, stash_push_paths, StashEntry, StashOutcome,
 };
 pub use update::{
     abort_update, merge_branch, merge_in_progress, outgoing, range_file_diff, rebase_branch,

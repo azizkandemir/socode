@@ -1,8 +1,11 @@
 //! Stash: shelve the working tree's changes, and manage what is shelved: look
 //! inside an entry (its files and diffs), apply or pop it, drop it, branch
 //! from it. One window for both, as the IDEs' "Stash Changes" and "Unstash".
+//! What is shelved is chosen file by file, as in the Commit window: tracked
+//! changes start checked, unversioned files do not.
 use crate::{
     change_tree::{Node, TreeRow, basename},
+    commit_form::{Check, CommitForm, Row, group_rows, is_untracked},
     dialog_resize::{self, DialogResize},
     diff_view::{DiffFile, DiffView, diff_counts},
     file_icons::file_type_icon,
@@ -68,7 +71,16 @@ pub(crate) struct StashDialog {
     message: Entity<Input>,
     branch: Entity<Input>,
     branching: bool,
-    include_untracked: bool,
+    /// The working tree's changed files, and the ones to shelve.
+    changes: Vec<ChangedFile>,
+    checked: HashSet<String>,
+    /// Files already seen, so a new tracked change starts checked and a
+    /// file the user unchecked stays unchecked across refreshes.
+    known: HashSet<String>,
+    change_rows: Vec<Row>,
+    change_collapsed: HashSet<String>,
+    /// The file tree under the message is open.
+    picking: bool,
     keep_index: bool,
     reinstate_index: bool,
     armed: Option<Armed>,
@@ -138,6 +150,7 @@ impl StashDialog {
             }),
             cx.subscribe(&message, |_, _, _: &input::Changed, cx| cx.notify()),
             cx.subscribe(&branch, |_, _, _: &input::Changed, cx| cx.notify()),
+            cx.observe(&git, |this, _, cx| this.sync_changes(cx)),
         ];
         let focus = cx.focus_handle();
         if intent == Intent::Stash {
@@ -162,7 +175,12 @@ impl StashDialog {
             message,
             branch,
             branching: false,
-            include_untracked: false,
+            changes: vec![],
+            checked: HashSet::new(),
+            known: HashSet::new(),
+            change_rows: vec![],
+            change_collapsed: HashSet::new(),
+            picking: intent == Intent::Stash,
             keep_index: false,
             reinstate_index: false,
             armed: None,
@@ -173,17 +191,70 @@ impl StashDialog {
             focus,
             _subscriptions: subscriptions,
         };
+        this.sync_changes(cx);
         this.git.update(cx, |git, cx| git.changed(cx));
         this.refresh(cx);
         this
     }
 
-    fn has_changes(&self, cx: &gpui::App) -> bool {
-        self.git
-            .read(cx)
-            .index
-            .as_ref()
-            .is_some_and(|index| !index.files.is_empty())
+    fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    /// Takes the working tree's file list; new tracked changes start checked.
+    fn sync_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(mut files) = self.git.read(cx).index.as_ref().map(|i| i.files.clone()) else {
+            return;
+        };
+        files.sort_by_key(|f| f.relative.to_lowercase());
+        let present: HashSet<String> = files.iter().map(|f| f.relative.clone()).collect();
+        self.checked.retain(|path| present.contains(path));
+        for file in &files {
+            if self.known.insert(file.relative.clone()) && !is_untracked(file) {
+                self.checked.insert(file.relative.clone());
+            }
+        }
+        self.known.retain(|path| present.contains(path));
+        self.changes = files;
+        self.change_rows = group_rows(&self.changes, &self.change_collapsed);
+        cx.notify();
+    }
+
+    fn check_state(&self, members: &[usize]) -> Check {
+        let on = members
+            .iter()
+            .filter(|&&ix| self.checked.contains(&self.changes[ix].relative))
+            .count();
+        if on == 0 {
+            Check::None
+        } else if on == members.len() {
+            Check::All
+        } else {
+            Check::Some
+        }
+    }
+
+    fn toggle_checked(&mut self, members: &[usize], cx: &mut Context<Self>) {
+        let all = self.check_state(members) == Check::All;
+        for &ix in members {
+            let Some(path) = self.changes.get(ix).map(|f| f.relative.clone()) else {
+                continue;
+            };
+            if all {
+                self.checked.remove(&path);
+            } else {
+                self.checked.insert(path);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_change_fold(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.change_collapsed.remove(&key) {
+            self.change_collapsed.insert(key);
+        }
+        self.change_rows = group_rows(&self.changes, &self.change_collapsed);
+        cx.notify();
     }
 
     fn entry(&self) -> Option<&StashEntry> {
@@ -360,11 +431,28 @@ impl StashDialog {
     }
 
     fn stash_now(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.has_changes(cx) {
+        if self.busy || self.checked.is_empty() {
             return;
         }
         let message = self.message.read(cx).content.trim().to_owned();
-        let (untracked, keep) = (self.include_untracked, self.keep_index);
+        let keep = self.keep_index;
+        let count = |untracked: bool, checked_only: bool| {
+            self.changes
+                .iter()
+                .filter(|file| is_untracked(file) == untracked)
+                .filter(|file| !checked_only || self.checked.contains(&file.relative))
+                .count()
+        };
+        let untracked_checked = count(true, true);
+        // Every change, with all or none of the unversioned files, is a plain
+        // stash; anything less names its files.
+        let whole = count(false, true) == count(false, false)
+            && (untracked_checked == 0 || untracked_checked == count(true, false));
+        let paths = (!whole).then(|| {
+            let mut paths: Vec<String> = self.checked.iter().cloned().collect();
+            paths.sort();
+            paths
+        });
         let label = if message.is_empty() {
             "Stashed changes".to_owned()
         } else {
@@ -372,7 +460,10 @@ impl StashDialog {
         };
         let from_form = self.intent == Intent::Stash;
         self.run(
-            move |cwd| scm::stash_push(&cwd, &message, untracked, keep),
+            move |cwd| match paths {
+                Some(paths) => scm::stash_push_paths(&cwd, &message, &paths, keep),
+                None => scm::stash_push(&cwd, &message, untracked_checked > 0, keep),
+            },
             move |this, result, cx| match result {
                 Ok(()) => {
                     this.message
@@ -556,6 +647,132 @@ impl StashDialog {
             .into_any_element()
     }
 
+    /// One line of the tree of files to shelve.
+    fn change_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.change_rows.get(ix).cloned() else {
+            return div().h(px(ROW)).into_any_element();
+        };
+        let base = div()
+            .id(("stash-change", ix))
+            .h(px(ROW))
+            .mx(px(6.))
+            .px(px(6.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.))
+            .cursor_pointer();
+        let check = |state: Check, members: Vec<usize>, cx: &mut Context<Self>| {
+            CommitForm::checkbox(("stash-check", ix), state)
+                .aria_selected(state == Check::All)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_checked(&members, cx)
+                }))
+        };
+        let chevron = |open: bool| {
+            icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                11.,
+            )
+            .text_color(content(0.45))
+        };
+        match row {
+            Row::Group {
+                key,
+                title,
+                files,
+                open,
+            } => {
+                let fold_key = format!("g:{key}");
+                base.text_color(content(0.9))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.bg(content(0.05)))
+                    .child(chevron(open))
+                    .child(
+                        check(self.check_state(&files), files.clone(), cx)
+                            .aria_label(title)
+                            .debug_selector(move || format!("stash-check-{key}")),
+                    )
+                    .child(title)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(content(0.4))
+                            .child(plural(files.len(), "file", "files")),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_change_fold(fold_key.clone(), cx)
+                    }))
+                    .into_any_element()
+            }
+            Row::Tree(TreeRow::Dir {
+                key,
+                name,
+                depth,
+                files,
+                open,
+            }) => base
+                .pl(px(6. + 14. + depth as f32 * 14.))
+                .text_color(content(0.8))
+                .hover(|s| s.bg(content(0.05)))
+                .child(chevron(open))
+                .child(check(self.check_state(&files), files, cx).aria_label(name.clone()))
+                .child(file_type_icon(&name, true, open, 14.))
+                .child(div().min_w_0().truncate().child(name))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.toggle_change_fold(key.clone(), cx)),
+                )
+                .into_any_element(),
+            Row::Tree(TreeRow::File { ix: file_ix, depth }) => {
+                let Some(file) = self.changes.get(file_ix).cloned() else {
+                    return base.into_any_element();
+                };
+                let name = basename(&file.relative).to_owned();
+                let tint = match file.status.as_str() {
+                    "deleted" => Some(rgb(DIFF_DEL)),
+                    "added" | "untracked" => Some(rgb(DIFF_ADD)),
+                    _ => None,
+                };
+                let relative = file.relative.clone();
+                base.pl(px(6. + 14. + depth as f32 * 14.))
+                    .text_color(content(0.8))
+                    .hover(|s| s.bg(content(0.06)))
+                    .child(div().w(px(11.)).flex_shrink_0())
+                    .child(
+                        check(self.check_state(&[file_ix]), vec![file_ix], cx)
+                            .aria_label(SharedString::from(file.relative.clone()))
+                            .debug_selector(move || format!("stash-check-{relative}")),
+                    )
+                    .child(file_type_icon(&name, false, false, 14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when_some(tint, |d, tint| d.text_color(tint))
+                            .child(name),
+                    )
+                    .when(!is_untracked(&file), |d| {
+                        d.child(diff_counts(
+                            file.additions.max(0) as u32,
+                            file.deletions.max(0) as u32,
+                        ))
+                    })
+                    // The whole line checks the file, as its box does.
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_checked(&[file_ix], cx)),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     fn entry_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let entry = &self.entries[ix];
         let sha = entry.sha.clone();
@@ -688,12 +905,22 @@ impl StashDialog {
 impl gpui::Render for StashDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (width, height) = self.size.size(window.viewport_size());
+        let has_changes = self.has_changes();
+        // The tree of files to shelve: as tall as its rows, up to a share of
+        // the window, and scrolling past that.
+        let change_count = self.change_rows.len();
+        let picker_height = if has_changes && self.picking {
+            let most = ((height - 200.) * 0.45 / ROW).floor().clamp(3., 12.);
+            (change_count as f32).min(most) * ROW + 8.
+        } else {
+            0.
+        };
         // The form, header and buttons take about this much of the height.
-        let split_room = height - 200.;
+        let split_room = height - 200. - picker_height;
         let top = self.size.top_height(split_room, height * 0.26);
         let entity = cx.entity();
         let count = self.rows.len();
-        let has_changes = self.has_changes(cx);
+        let chosen = self.checked.len();
         let has_entry = self.entry().is_some();
         let busy = self.busy;
         let subtitle = if !self.loaded {
@@ -732,13 +959,43 @@ impl gpui::Render for StashDialog {
                             .py(px(5.))
                             .child(self.message.clone()),
                     )
-                    .child(Self::toggle(
-                        "stash-untracked",
-                        "Include untracked",
-                        self.include_untracked,
-                        cx,
-                        |this| this.include_untracked = !this.include_untracked,
-                    ))
+                    .child(
+                        div()
+                            .id("stash-files-toggle")
+                            .debug_selector(|| "stash-files-toggle".into())
+                            .role(Role::Button)
+                            .aria_label("Files to stash")
+                            .aria_expanded(self.picking)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
+                            .text_color(content(0.75))
+                            .hover(|s| s.bg(content(0.06)))
+                            .child(format!(
+                                "{chosen} of {}",
+                                plural(self.changes.len(), "file", "files")
+                            ))
+                            .child(
+                                icon(
+                                    if self.picking {
+                                        "chevron-down"
+                                    } else {
+                                        "chevron-right"
+                                    },
+                                    11.,
+                                )
+                                .text_color(content(0.45)),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.picking = !this.picking;
+                                cx.notify();
+                            })),
+                    )
                     .child(Self::toggle(
                         "stash-keep-index",
                         "Keep staged",
@@ -758,11 +1015,31 @@ impl gpui::Render for StashDialog {
             .child(
                 modal::disabled(
                     modal::primary_button("stash-now", "Stash Changes"),
-                    busy || !has_changes,
+                    busy || chosen == 0,
                 )
                 .debug_selector(|| "stash-now".into())
                 .on_click(cx.listener(|this, _, _, cx| this.stash_now(cx))),
             );
+        let picker = (picker_height > 0.).then(|| {
+            let entity = entity.clone();
+            div()
+                .h(px(picker_height))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(stroke())
+                .flex()
+                .flex_col()
+                .child(
+                    uniform_list("stash-changes", change_count, move |range, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            range.map(|ix| this.change_row(ix, cx)).collect::<Vec<_>>()
+                        })
+                    })
+                    .py_1()
+                    .flex_1()
+                    .min_h_0(),
+                )
+        });
 
         let body: AnyElement = if !self.loaded {
             div().flex_1().into_any_element()
@@ -998,6 +1275,7 @@ impl gpui::Render for StashDialog {
                     )),
             )
             .child(form)
+            .children(picker)
             .child(body)
             .child(footer)
             .child(dialog_resize::corner_grip(
@@ -1106,7 +1384,7 @@ mod tests {
         let (window, events) = open(cx, &dir, Intent::Stash);
         window
             .update(cx, |dialog, _, cx| {
-                assert!(dialog.has_changes(cx), "the edit is seen");
+                assert!(dialog.has_changes(), "the edit is seen");
                 dialog
                     .message
                     .update(cx, |input, cx| input.set_text("half done".into(), cx));
@@ -1124,6 +1402,75 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].message, "half done");
         assert_eq!(*events.borrow(), ["Stashed “half done”", "close"]);
+    }
+
+    #[gpui::test]
+    fn only_the_checked_files_are_stashed_and_new_files_start_unchecked(cx: &mut TestAppContext) {
+        let dir = repo();
+        std::fs::write(dir.path().join("b.txt"), "two\n").unwrap();
+        git(dir.path(), &["add", "b.txt"]);
+        git(dir.path(), &["commit", "--quiet", "-m", "second"]);
+        std::fs::write(dir.path().join("b.txt"), "two\nmore\n").unwrap();
+        std::fs::write(dir.path().join("draft.txt"), "mine\n").unwrap();
+        std::fs::write(dir.path().join("other.txt"), "theirs\n").unwrap();
+        let (window, events) = open(cx, &dir, Intent::Stash);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |dialog, _, _| {
+                let mut checked: Vec<_> = dialog.checked.iter().cloned().collect();
+                checked.sort();
+                assert_eq!(checked, ["a.txt", "b.txt"], "tracked changes only");
+                assert_eq!(dialog.changes.len(), 4);
+            })
+            .unwrap();
+        click(visual, "stash-check-a.txt");
+        click(visual, "stash-check-draft.txt");
+        visual.run_until_parked();
+        click(visual, "stash-now");
+        settle(visual);
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).ok();
+        assert_eq!(
+            read("a.txt").as_deref(),
+            Some("one\nchanged\n"),
+            "unchecked"
+        );
+        assert_eq!(read("b.txt").as_deref(), Some("two\n"), "shelved");
+        assert_eq!(read("draft.txt"), None, "the checked new file is shelved");
+        assert_eq!(read("other.txt").as_deref(), Some("theirs\n"));
+        let list = scm::stash_list(dir.path()).unwrap();
+        let files = scm::stash_files(dir.path(), &list[0].sha).unwrap();
+        let names: Vec<_> = files.iter().map(|f| f.relative.as_str()).collect();
+        assert_eq!(names, ["b.txt", "draft.txt"]);
+        assert_eq!(*events.borrow(), ["Stashed changes", "close"]);
+    }
+
+    #[gpui::test]
+    fn checking_the_unversioned_group_takes_every_new_file(cx: &mut TestAppContext) {
+        let dir = repo();
+        std::fs::write(dir.path().join("draft.txt"), "mine\n").unwrap();
+        let (window, _) = open(cx, &dir, Intent::Stash);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        click(visual, "stash-check-untracked");
+        visual.run_until_parked();
+        click(visual, "stash-now");
+        settle(visual);
+        assert!(!dir.path().join("draft.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "one\n"
+        );
+        // With nothing checked there is nothing to stash.
+        std::fs::write(dir.path().join("late.txt"), "x\n").unwrap();
+        let (window, _) = open(visual, &dir, Intent::Stash);
+        window
+            .update(visual, |dialog, _, cx| {
+                assert!(dialog.has_changes() && dialog.checked.is_empty());
+                dialog.stash_now(cx);
+                assert!(!dialog.busy);
+            })
+            .unwrap();
     }
 
     #[gpui::test]
@@ -1237,7 +1584,7 @@ mod tests {
         let (window, _) = open(cx, &dir, Intent::Manage);
         window
             .update(cx, |dialog, _, cx| {
-                assert!(!dialog.has_changes(cx));
+                assert!(!dialog.has_changes());
                 assert!(dialog.entries.is_empty() && dialog.loaded);
                 dialog.stash_now(cx);
                 assert!(!dialog.busy, "nothing to stash, nothing started");

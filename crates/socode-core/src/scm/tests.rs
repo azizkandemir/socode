@@ -1722,6 +1722,38 @@ fn stash_can_take_untracked_files_and_keep_what_is_staged() {
 }
 
 #[test]
+fn stash_takes_only_the_chosen_files_tracked_or_not() {
+    let dir = repo_with_changes();
+    let root = dir.path();
+    std::fs::write(root.join("b.txt"), "two\nmore\n").unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes/new.txt"), "fresh\n").unwrap();
+    std::fs::write(root.join("loose [1].txt"), "x\n").unwrap();
+    let a = std::fs::read_to_string(root.join("a.txt")).unwrap();
+    let chosen = ["b.txt".to_string(), "notes/new.txt".to_string()];
+    stash_push_paths(root, "some", &chosen, false).unwrap();
+    assert!(!root.join("notes/new.txt").exists(), "the chosen new file");
+    assert!(root.join("loose [1].txt").exists(), "the other one stays");
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), a);
+    let entry = &stash_list(root).unwrap()[0];
+    assert_eq!(entry.message, "some");
+    let files = stash_files(root, &entry.sha).unwrap();
+    let names: Vec<_> = files.iter().map(|f| f.relative.as_str()).collect();
+    assert_eq!(names, ["b.txt", "notes/new.txt"]);
+    // A name with pattern characters is that file, not a pattern.
+    stash_push_paths(root, "", &["loose [1].txt".to_string()], false).unwrap();
+    assert!(!root.join("loose [1].txt").exists());
+    assert_eq!(
+        stash_push_paths(root, "", &[], false).unwrap_err(),
+        "Select at least one file"
+    );
+    assert_eq!(
+        stash_push_paths(root, "", &["../out.txt".to_string()], false).unwrap_err(),
+        "Invalid path"
+    );
+}
+
+#[test]
 fn applying_keeps_the_entry_and_popping_drops_it() {
     let dir = repo_with_changes();
     let root = dir.path();

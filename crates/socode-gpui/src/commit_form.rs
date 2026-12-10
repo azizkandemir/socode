@@ -88,6 +88,41 @@ pub(crate) fn is_untracked(file: &ChangedFile) -> bool {
     file.status == "untracked"
 }
 
+/// The rows of a changed-files tree: tracked changes apart from unversioned
+/// files, each group a tree of its own.
+pub(crate) fn group_rows(files: &[ChangedFile], collapsed: &HashSet<String>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (key, title, untracked) in [
+        ("tracked", "Changes", false),
+        ("untracked", "Unversioned Files", true),
+    ] {
+        let members: Vec<usize> = (0..files.len())
+            .filter(|&ix| is_untracked(&files[ix]) == untracked)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let open = !collapsed.contains(&format!("g:{key}"));
+        rows.push(Row::Group {
+            key,
+            title,
+            files: members.clone(),
+            open,
+        });
+        if open {
+            let mut root = Node::default();
+            for &ix in &members {
+                let parts: Vec<&str> = files[ix].relative.split('/').collect();
+                root.insert(&parts, ix);
+            }
+            let mut tree = Vec::new();
+            root.flatten(files, key, "", 0, collapsed, &mut tree);
+            rows.extend(tree.into_iter().map(Row::Tree));
+        }
+    }
+    rows
+}
+
 /// What a rollback or a delete would touch, before the user agrees.
 pub(crate) struct Pending {
     pub(crate) surface: Surface,
@@ -284,36 +319,7 @@ impl CommitForm {
     }
 
     fn rebuild_rows(&mut self) {
-        let mut rows = Vec::new();
-        for (key, title, untracked) in [
-            ("tracked", "Changes", false),
-            ("untracked", "Unversioned Files", true),
-        ] {
-            let members: Vec<usize> = (0..self.files.len())
-                .filter(|&ix| is_untracked(&self.files[ix]) == untracked)
-                .collect();
-            if members.is_empty() {
-                continue;
-            }
-            let open = !self.collapsed.contains(&format!("g:{key}"));
-            rows.push(Row::Group {
-                key,
-                title,
-                files: members.clone(),
-                open,
-            });
-            if open {
-                let mut root = Node::default();
-                for &ix in &members {
-                    let parts: Vec<&str> = self.files[ix].relative.split('/').collect();
-                    root.insert(&parts, ix);
-                }
-                let mut tree = Vec::new();
-                root.flatten(&self.files, key, "", 0, &self.collapsed, &mut tree);
-                rows.extend(tree.into_iter().map(Row::Tree));
-            }
-        }
-        self.rows = rows;
+        self.rows = group_rows(&self.files, &self.collapsed);
     }
 
     pub(crate) fn state(&self, members: &[usize]) -> Check {
