@@ -90,6 +90,26 @@ fn setup(cx: &mut TestAppContext, classic: bool, boxy: bool) -> (WindowHandle<Sh
 }
 
 #[gpui::test]
+fn original_project_plus_offers_to_clone_a_repository(cx: &mut TestAppContext) {
+    let (window, _) = setup(cx, true, false);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let click = |selector: &'static str, visual: &mut VisualTestContext| {
+        visual.refresh().unwrap();
+        let bounds = visual.debug_bounds(selector).unwrap();
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+    };
+    click("rail-open-project", visual);
+    click("menu-action-clone-repository", visual);
+    assert!(visual.debug_bounds("clone-dialog").is_some());
+    assert!(
+        !visual.did_prompt_for_paths(),
+        "the dialog asks for a folder only when the user chooses one"
+    );
+}
+
+#[gpui::test]
 fn original_project_plus_opens_a_menu_that_asks_for_a_folder(cx: &mut TestAppContext) {
     let (window, _) = setup(cx, true, false);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
