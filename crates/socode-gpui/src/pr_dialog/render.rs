@@ -115,6 +115,19 @@ fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::D
 impl PrDialog {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let slug = self.base().map(PrRepo::slug);
+        let viewer = self
+            .setup
+            .ready()
+            .filter(|s| !s.viewer.is_empty())
+            .map(|s| {
+                let host = self
+                    .head()
+                    .map(|r| r.host.as_str())
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or("github.com")
+                    .to_owned();
+                (s.viewer.clone(), host)
+            });
         div()
             .id("pr-header")
             .on_click(cx.listener(dialog_resize::header_click))
@@ -138,6 +151,26 @@ impl PrDialog {
                 )
             })
             .child(div().flex_1())
+            .when_some(viewer, |d, (login, host)| {
+                d.child(
+                    div()
+                        .id("pr-account")
+                        .debug_selector(|| "pr-account".into())
+                        .flex_shrink_0()
+                        .h(px(22.))
+                        .px(px(7.))
+                        .rounded(px(6.))
+                        .bg(content(0.06))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(11.))
+                        .text_color(content(0.65))
+                        .tooltip(tip(format!("GitHub account @{login} on {host}")))
+                        .child(icon("inbox-github", 12.).text_color(content(0.65)))
+                        .child(format!("@{login}")),
+                )
+            })
             .child(dialog_resize::maximize_button(
                 "pr-maximize",
                 self.size.maximized(),

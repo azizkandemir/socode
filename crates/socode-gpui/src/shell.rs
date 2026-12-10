@@ -1520,6 +1520,7 @@ impl Shell {
         this.update_usage_provider(cx);
         this.apply_preferences(cx);
         this.publish_terminal_setups(cx);
+        crate::github_account::sync_saved(&this.workspace.project_code_settings);
         this.poll_reminders(cx);
         this.initialize_automations(cx);
         // A fresh install asks which projects to list instead of listing one.

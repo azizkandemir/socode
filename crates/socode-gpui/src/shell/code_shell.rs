@@ -898,6 +898,7 @@ impl Shell {
     /// Features read their saved values without the workspace.
     pub(super) fn publish_code_settings(&mut self, cx: &mut Context<Self>) {
         self.code.published = true;
+        crate::github_account::sync_saved(&self.workspace.project_code_settings);
         cx.set_global(settings::SavedRuns(
             (self.workspace.project_runs.iter())
                 .map(|(project, runs)| (path_key(project), runs.clone()))

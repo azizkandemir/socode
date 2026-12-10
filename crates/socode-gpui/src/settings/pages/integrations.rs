@@ -421,7 +421,7 @@ impl SettingsView {
                 "GitHub",
                 "Pull requests, reviews, and issues, read through the GitHub CLI.",
                 "Connection",
-                "Install GitHub CLI from cli.github.com, run gh auth login in a terminal, then check again.",
+                "Install GitHub CLI from cli.github.com, run gh auth login in a terminal, then check again. To pick a specific account for one project, open GitHub account… from the project menu.",
             ),
             (
                 "gitlab",
