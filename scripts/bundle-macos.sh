@@ -47,9 +47,30 @@ mv -f "$native_bundle/Contents/MacOS/socode-gpui.next" "$native_bundle/Contents/
 # Starts terminal children without fork (crates/socode-core/src/process/pty.rs),
 # found beside the app.
 cp "$native_pty_exec" "$native_bundle/Contents/MacOS/socode-pty-exec"
-cp crates/socode-gpui/icons/icon.icns "$native_bundle/Contents/Resources/socode.icns"
-# macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers older releases.
-cp crates/socode-gpui/macos/Assets.car "$native_bundle/Contents/Resources/Assets.car"
+# Development builds (any profile other than release) carry their own .icns
+# and omit the production Assets.car / CFBundleIconName so macOS 26+ renders
+# the development icon instead of the Liquid Glass catalog.
+# SOCodeDevelopmentBuild tells app_icon.rs to keep the bundle icon at run time.
+if [ "$native_profile" = release ]; then
+  native_icon_source=crates/socode-gpui/icons/icon.icns
+  native_icon_file=socode.icns
+  native_icon_plist="<key>CFBundleIconFile</key><string>socode.icns</string>
+<key>CFBundleIconName</key><string>AppIcon</string>"
+else
+  native_icon_source=crates/socode-gpui/icons/socode-dev.icns
+  native_icon_file=socode-dev.icns
+  native_icon_plist="<key>CFBundleIconFile</key><string>socode-dev.icns</string>
+<key>SOCodeDevelopmentBuild</key><true/>"
+fi
+cp "$native_icon_source" "$native_bundle/Contents/Resources/$native_icon_file"
+if [ "$native_profile" = release ]; then
+  # macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers older releases.
+  cp crates/socode-gpui/macos/Assets.car "$native_bundle/Contents/Resources/Assets.car"
+  rm -f "$native_bundle/Contents/Resources/socode-dev.icns"
+else
+  # Remove production icon assets left behind when reusing an existing bundle.
+  rm -f "$native_bundle/Contents/Resources/socode.icns" "$native_bundle/Contents/Resources/Assets.car"
+fi
 # Ship the app's attribution and the license texts for GPUI and embedded assets.
 # Add these before signing so the signature covers the notices too.
 native_licenses="$native_bundle/Contents/Resources/licenses"
@@ -117,8 +138,7 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$native_short_version</string>
 <key>CFBundleVersion</key><string>$native_build_version</string>
 <key>LSMinimumSystemVersion</key><string>$native_minimum_macos</string>
-<key>CFBundleIconFile</key><string>socode.icns</string>
-<key>CFBundleIconName</key><string>AppIcon</string>
+$native_icon_plist
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Websites in the browser can use Bluetooth, for example to sign in with a passkey on your phone.</string>
@@ -227,7 +247,7 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   cp "$native_helper" "$native_helper_app/Contents/MacOS/$native_helper_name"
   # macOS shows a helper's own icon where it speaks for the app: the
   # notification permission prompt and System Settings → Notifications.
-  cp crates/socode-gpui/icons/icon.icns "$native_helper_app/Contents/Resources/socode.icns"
+  cp "$native_icon_source" "$native_helper_app/Contents/Resources/$native_icon_file"
   cat > "$native_helper_app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -236,7 +256,7 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
 <key>CFBundleIdentifier</key><string>$native_helper_id</string>
 <key>CFBundleName</key><string>$native_helper_name</string>
 <key>CFBundleDisplayName</key><string>$native_helper_name</string>
-<key>CFBundleIconFile</key><string>socode.icns</string>
+<key>CFBundleIconFile</key><string>$native_icon_file</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$native_short_version</string>
 <key>CFBundleVersion</key><string>$native_build_version</string>
