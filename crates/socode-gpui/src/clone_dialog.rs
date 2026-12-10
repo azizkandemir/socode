@@ -372,8 +372,7 @@ impl CloneDialog {
                     Some(Ok(path)) => {
                         let display = path.display().to_string();
                         this.parent = path;
-                        this.verified_parent_text =
-                            this.parent.is_dir().then(|| display.clone());
+                        this.verified_parent_text = this.parent.is_dir().then(|| display.clone());
                         this.parent_error = None;
                         this.error = None;
                         this.parent_input

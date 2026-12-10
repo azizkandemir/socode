@@ -242,7 +242,10 @@ mod tests {
         let chosen = elsewhere.path().canonicalize().unwrap();
 
         assert!(view.read_with(cx, |view, cx| view.parent_verified(cx)));
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Clone");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Clone"
+        );
 
         set(&url, &format!("file://{main}"), cx);
 
@@ -250,13 +253,19 @@ mod tests {
         let missing = chosen.join("does-not-exist");
         set(&parent_input, &missing.display().to_string(), cx);
         assert!(!view.read_with(cx, |view, cx| view.parent_verified(cx)));
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Verify");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Verify"
+        );
         assert_eq!(view.read_with(cx, |view, cx| view.problem(cx)), None);
 
         click(cx, "clone-dialog-clone");
         assert!(is_open(window, cx));
         assert!(!view.read_with(cx, |view, cx| view.parent_verified(cx)));
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Verify");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Verify"
+        );
         assert!(
             view.read_with(cx, |view, cx| view.problem(cx))
                 .is_some_and(|problem| problem.contains("does not exist"))
@@ -266,14 +275,20 @@ mod tests {
         set(&parent_input, &chosen.display().to_string(), cx);
         assert_eq!(view.read_with(cx, |view, cx| view.problem(cx)), None);
         assert!(!view.read_with(cx, |view, cx| view.parent_verified(cx)));
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Verify");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Verify"
+        );
 
         // First click verifies the path and turns Verify into Clone without cloning yet.
         click(cx, "clone-dialog-clone");
         assert!(is_open(window, cx));
         assert!(view.read_with(cx, |view, cx| view.parent_verified(cx)));
         assert_eq!(view.read_with(cx, |view, _| view.parent.clone()), chosen);
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Clone");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Clone"
+        );
         assert!(!chosen.join("project").exists());
 
         // Second click actually clones into the verified folder.
@@ -298,24 +313,36 @@ mod tests {
 
         // Pressing Enter in the Clone-into input verifies the path without starting the clone.
         set(&parent_input, &first.display().to_string(), cx);
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Verify");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Verify"
+        );
         parent_input.update(cx, |_, cx| cx.emit(crate::input::Submitted));
         cx.run_until_parked();
         assert!(is_open(window, cx));
         assert!(view.read_with(cx, |view, cx| view.parent_verified(cx)));
         assert_eq!(view.read_with(cx, |view, _| view.parent.clone()), first);
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Clone");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Clone"
+        );
         assert!(!first.join("project").exists());
 
         // Submitting from the URL field while the path is unverified also verifies first.
         set(&parent_input, &second.display().to_string(), cx);
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Verify");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Verify"
+        );
         url.update(cx, |_, cx| cx.emit(crate::input::Submitted));
         cx.run_until_parked();
         assert!(is_open(window, cx));
         assert!(view.read_with(cx, |view, cx| view.parent_verified(cx)));
         assert_eq!(view.read_with(cx, |view, _| view.parent.clone()), second);
-        assert_eq!(view.read_with(cx, |view, cx| view.primary_label(cx)), "Clone");
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.primary_label(cx)),
+            "Clone"
+        );
         assert!(!second.join("project").exists());
 
         // Now that it is verified, clicking Clone runs the clone.
