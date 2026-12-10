@@ -4,8 +4,9 @@
 //! rows the model keeps, so a deep stack or a large list costs what is seen.
 use super::{
     breakpoints,
-    model::{self, ConsoleLine, StackRow, Tone, VarKind, VarRow},
+    model::{self, ConsoleRow, StackRow, Tone, VarKind, VarRow},
     tab::{DebugTab, Editing},
+    tree,
 };
 use crate::{
     input::{self, Input},
@@ -17,7 +18,10 @@ use gpui::{
     Role, SharedString, Stateful, Window, div, prelude::*, px, relative, rgb, uniform_list,
 };
 use socode_core::code::dap::{Breakpoint, ExceptionFilters, SessionState};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 const ROW: f32 = 22.;
 const INDENT: f32 = 14.;
@@ -374,153 +378,67 @@ impl DebugTab {
     }
 
     fn variable_row(&self, ix: usize, data: &VarRow, cx: &mut Context<Self>) -> AnyElement {
-        let path = data.path.clone();
-        let indent = px(8. + data.depth as f32 * INDENT);
-        let arrow = |open: bool| {
-            icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                12.,
-            )
-        };
-        match data.kind {
-            VarKind::Loading => row(("debug-variable-row", ix), false)
-                .pl(indent + px(18.))
-                .text_color(content(0.4))
-                .child(data.name.clone())
-                .into_any_element(),
-            VarKind::More => row(("debug-variable-row", ix), false)
-                .pl(indent + px(18.))
-                .text_color(accent_color())
-                .child(data.name.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.model
-                        .update(cx, |model, cx| model.show_more(&path, cx));
-                }))
-                .into_any_element(),
-            VarKind::Scope => row(("debug-variable-row", ix), false)
-                .pl(indent)
-                .child(arrow(data.expanded))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(0.7))
-                        .child(data.name.clone()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.model.update(cx, |model, cx| model.toggle(&path, cx));
-                }))
-                .into_any_element(),
-            VarKind::Variable => {
-                let editing = (self.editing.as_ref())
-                    .filter(|editing| editing.path == data.path)
-                    .map(|editing| editing.field.clone());
-                let can_edit = self.model.read(cx).can_set_variables();
-                let (value, name) = (data.value.clone(), data.name.to_string());
-                let (parent, edited, expandable) =
-                    (data.parent, data.path.clone(), data.expandable);
-                let copied = value.clone();
-                row(("debug-variable-row", ix), false)
-                    .group("debug-variable-row")
-                    .pl(indent)
-                    .font_family("monospace")
-                    .child(match expandable {
-                        true => arrow(data.expanded).into_any_element(),
-                        false => div().w(px(12.)).flex_shrink_0().into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(rgb(0x7dd3fc))
-                            .child(data.name.clone()),
-                    )
-                    .child(match editing {
-                        Some(field) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(18.))
-                            .px_1()
-                            .rounded(px(3.))
-                            .bg(content(0.1))
-                            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "escape" {
-                                    this.editing = None;
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .child(field)
-                            .into_any_element(),
-                        None => div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(content(0.85))
-                            .child(value)
-                            .into_any_element(),
-                    })
-                    .children(data.type_name.clone().map(|type_name| {
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(120.))
-                            .truncate()
-                            .text_color(content(0.4))
-                            .child(type_name)
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .invisible()
-                            .group_hover("debug-variable-row", |style| style.visible())
-                            .child(
-                                icon_action(
-                                    ("debug-variable-copy", ix),
-                                    "Copy value",
-                                    "copy",
-                                    true,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copied.to_string(),
-                                    ));
-                                }),
-                            )
-                            .when(can_edit, |buttons| {
-                                buttons.child(
-                                    icon_action(
-                                        ("debug-variable-edit", ix),
-                                        "Edit value",
-                                        "pencil",
-                                        true,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.edit(
-                                                edited.clone(),
-                                                parent,
-                                                name.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                    .when(expandable, |row| {
-                        row.on_click(cx.listener(move |this, _, _, cx| {
-                            this.model.update(cx, |model, cx| model.toggle(&path, cx));
-                        }))
-                    })
-                    .into_any_element()
+        let model = self.model.clone();
+        let on_toggle: tree::PathAction = Rc::new({
+            let model = model.clone();
+            move |path, _, cx| {
+                model.update(cx, |model, cx| model.toggle(&path, cx));
             }
+        });
+        let on_more: tree::PathAction = Rc::new(move |path, _, cx| {
+            model.update(cx, |model, cx| model.show_more(&path, cx));
+        });
+        let value_slot = (data.kind == VarKind::Variable)
+            .then(|| {
+                self.editing
+                    .as_ref()
+                    .filter(|editing| editing.path == data.path)
+                    .map(|editing| editing.field.clone())
+            })
+            .flatten()
+            .map(|field| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(18.))
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(content(0.1))
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.editing = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .child(field)
+                    .into_any_element()
+            });
+        let mut extra = Vec::new();
+        if data.kind == VarKind::Variable
+            && data.parent != 0
+            && self.model.read(cx).can_set_variables()
+        {
+            let (edited, parent, name) = (data.path.clone(), data.parent, data.name.to_string());
+            extra.push(
+                icon_action(("debug-variable-edit", ix), "Edit value", "pencil", true)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.edit(edited.clone(), parent, name.clone(), window, cx);
+                    }))
+                    .into_any_element(),
+            );
         }
+        tree::render_row(
+            "debug-variable-row",
+            ix,
+            data,
+            on_toggle,
+            on_more,
+            value_slot,
+            extra,
+            false,
+        )
     }
 
     /// Puts a field in the variable's row with its value, to change it.
@@ -565,14 +483,16 @@ impl DebugTab {
     // The console.
 
     pub(super) fn console_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (count, can_type, live) = {
+        let (rows, can_type, user_drives, live) = {
             let model = self.model.read(cx);
             (
-                model.console.len(),
-                model.user_drives() && model.live(),
+                model.console_rows.clone(),
+                model.can_evaluate(),
+                model.user_drives(),
                 model.live(),
             )
         };
+        let count = rows.len();
         let entity = cx.entity();
         div()
             .id("debug-console")
@@ -583,28 +503,11 @@ impl DebugTab {
             .child(heading("Console"))
             .child(
                 uniform_list("debug-console-lines", count, move |range, _, cx| {
-                    let lines: Vec<ConsoleLine> = {
-                        let console = &entity.read(cx).model.read(cx).console;
-                        range.filter_map(|ix| console.get(ix).cloned()).collect()
-                    };
-                    lines
-                        .into_iter()
-                        .map(|line| {
-                            div()
-                                .h(px(18.))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .whitespace_nowrap()
-                                .font_family("monospace")
-                                .text_color(tone_color(line.tone))
-                                .when(line.tone == Tone::Input, |row| row.child("›"))
-                                .when(line.tone == Tone::Divider, |row| row.w_full().child(rule()))
-                                .child(line.text)
-                                .when(line.tone == Tone::Divider, |row| row.child(rule()))
-                        })
-                        .collect::<Vec<_>>()
+                    entity.update(cx, |this, cx| {
+                        range
+                            .filter_map(|ix| rows.get(ix).map(|row| this.console_row(ix, row, cx)))
+                            .collect::<Vec<_>>()
+                    })
                 })
                 .track_scroll(&self.console_scroll)
                 .flex_1()
@@ -641,14 +544,93 @@ impl DebugTab {
                         false => div()
                             .flex_1()
                             .text_color(content(0.35))
-                            .child(if live {
+                            .child(if !live {
+                                "The session has ended."
+                            } else if !user_drives {
                                 "Take over the session to evaluate here."
                             } else {
-                                "The session has ended."
+                                "Pause the program to evaluate expressions."
                             })
                             .into_any_element(),
                     }),
             )
             .into_any_element()
+    }
+
+    fn console_row(&self, ix: usize, data: &ConsoleRow, _cx: &mut Context<Self>) -> AnyElement {
+        match data {
+            ConsoleRow::Line(line) => {
+                let copyable = matches!(line.tone, Tone::Result | Tone::Input);
+                let copied = line.text.clone();
+                let group_name: SharedString = format!("debug-console-line-{ix}").into();
+                div()
+                    .id(("debug-console-line", ix))
+                    .group(group_name.clone())
+                    .h(px(ROW))
+                    .w_full()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .whitespace_nowrap()
+                    .font_family("monospace")
+                    .text_color(tone_color(line.tone))
+                    .when(line.tone == Tone::Input, |row| row.child("›"))
+                    .when(line.tone == Tone::Divider, |row| row.w_full().child(rule()))
+                    .child(
+                        div()
+                            .when(line.tone != Tone::Divider, |d| {
+                                d.flex_1().min_w_0().truncate()
+                            })
+                            .child(line.text.clone()),
+                    )
+                    .when(line.tone == Tone::Divider, |row| row.child(rule()))
+                    .when(copyable, |row| {
+                        let tip = if line.tone == Tone::Input {
+                            "Copy expression"
+                        } else {
+                            "Copy value"
+                        };
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .invisible()
+                                .group_hover(group_name, |style| style.visible())
+                                .child(
+                                    icon_action(("debug-console-copy", ix), tip, "copy", true)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copied.to_string(),
+                                            ));
+                                        }),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
+            ConsoleRow::EvalVar { row, expired, .. } => {
+                let model = self.model.clone();
+                let on_toggle: tree::PathAction = Rc::new({
+                    let model = model.clone();
+                    move |path, _, cx| {
+                        model.update(cx, |model, cx| model.toggle(&path, cx));
+                    }
+                });
+                let on_more: tree::PathAction = Rc::new(move |path, _, cx| {
+                    model.update(cx, |model, cx| model.show_more(&path, cx));
+                });
+                tree::render_row(
+                    "debug-console-var",
+                    ix,
+                    row,
+                    on_toggle,
+                    on_more,
+                    None,
+                    Vec::new(),
+                    *expired,
+                )
+            }
+        }
     }
 }

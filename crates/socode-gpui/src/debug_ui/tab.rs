@@ -249,11 +249,15 @@ impl DebugTab {
         });
         let subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
-                let lines = model.read(cx).console.len();
+                let (lines, total_rows) = {
+                    let model = model.read(cx);
+                    (model.console.len(), model.console_rows.len())
+                };
                 if lines != this.console_seen {
                     this.console_seen = lines;
-                    if lines > 0 {
-                        (this.console_scroll).scroll_to_item(lines - 1, ScrollStrategy::Nearest);
+                    if total_rows > 0 {
+                        (this.console_scroll)
+                            .scroll_to_item(total_rows - 1, ScrollStrategy::Nearest);
                     }
                 }
                 // A variable being edited belongs to the stop it was shown

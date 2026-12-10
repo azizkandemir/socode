@@ -5,7 +5,7 @@
 use super::{
     breakpoints,
     hover::DebugHover,
-    model::{Control, Model, StackRow, Tone, VarKind},
+    model::{ConsoleRow, Control, Model, StackRow, Tone, VarKind},
     sessions,
 };
 use crate::{
@@ -1016,4 +1016,319 @@ fn a_new_start_begins_with_an_empty_console_and_a_restart_goes_on_under_a_divide
         .concat()
     );
     finish(&third, script);
+}
+
+#[gpui::test]
+fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
+    cx: &mut TestAppContext,
+) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let drop_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drop_ref_script = drop_ref.clone();
+    let slow_eval = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slow_eval_script = slow_eval.clone();
+    let request = DebugRequest {
+        adapter: DEBUGPY,
+        kind: RequestKind::Launch,
+        label: "app.py".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (session, script) = services()
+        .dap()
+        .start_scripted(
+            request,
+            Actor::User,
+            move |peer| {
+                let mut launch = None;
+                let mut line = 10;
+                while let Some(message) = peer.next() {
+                    if message["type"] != json!("request") {
+                        continue;
+                    }
+                    let arguments = &message["arguments"];
+                    match message["command"].as_str().unwrap_or_default() {
+                        "initialize" => peer.respond(
+                            &message,
+                            json!({
+                                "supportsConfigurationDoneRequest": true,
+                                "supportsVariablePaging": true,
+                            }),
+                        ),
+                        "launch" => {
+                            launch = Some(message.clone());
+                            peer.event("initialized", json!({}));
+                        }
+                        "configurationDone" => {
+                            peer.respond(&message, json!({}));
+                            peer.respond(launch.as_ref().unwrap(), json!({}));
+                            peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                        }
+                        "threads" => peer.respond(
+                            &message,
+                            json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                        ),
+                        "stackTrace" => peer.respond(
+                            &message,
+                            json!({ "stackFrames": [
+                                { "id": 1000 + line, "name": "work", "line": line, "column": 1,
+                                  "source": { "path": app_path } },
+                                { "id": 1, "name": "<module>", "line": 12, "column": 1,
+                                  "source": { "path": app_path } },
+                            ] }),
+                        ),
+                        "scopes" => peer.respond(
+                            &message,
+                            json!({ "scopes": [
+                                { "name": "Locals", "variablesReference": 10, "expensive": false },
+                            ] }),
+                        ),
+                        "evaluate" => {
+                            let expr = arguments["expression"].as_str().unwrap();
+                            match expr {
+                                "response.data" => peer.respond(
+                                    &message,
+                                    json!({
+                                        "result": "Object",
+                                        "type": "dict",
+                                        "variablesReference": 300,
+                                        "namedVariables": 3,
+                                    }),
+                                ),
+                                "big_list" => peer.respond(
+                                    &message,
+                                    json!({
+                                        "result": "Array(150)",
+                                        "type": "list",
+                                        "variablesReference": 320,
+                                        "indexedVariables": 150,
+                                    }),
+                                ),
+                                "mutate()" => {
+                                    drop_ref_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    peer.respond(
+                                        &message,
+                                        json!({ "result": "None", "type": "NoneType", "variablesReference": 0 }),
+                                    );
+                                }
+                                "slow_expr" => {
+                                    slow_eval_script
+                                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                                    peer.respond(
+                                        &message,
+                                        json!({ "result": "late-answer", "type": "str", "variablesReference": 0 }),
+                                    );
+                                }
+                                _ => peer.respond(
+                                    &message,
+                                    json!({ "result": "42", "type": "int", "variablesReference": 0 }),
+                                ),
+                            }
+                        }
+                        "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                            10 => peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "n", "value": "1", "type": "int", "variablesReference": 0 },
+                                ] }),
+                            ),
+                            300 => {
+                                if drop_ref_script.load(std::sync::atomic::Ordering::SeqCst) {
+                                    peer.refuse(&message, "Reference dropped by adapter");
+                                } else {
+                                    peer.respond(
+                                        &message,
+                                        json!({ "variables": [
+                                            { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
+                                            { "name": "user", "value": "Object", "type": "dict", "variablesReference": 301 },
+                                            { "name": "self_ref", "value": "Object", "type": "dict", "variablesReference": 300 },
+                                        ] }),
+                                    );
+                                }
+                            }
+                            301 => peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "name", "value": "\"John\"", "type": "str", "variablesReference": 0 },
+                                ] }),
+                            ),
+                            320 => {
+                                let start = arguments["start"].as_u64().unwrap_or(0);
+                                let count = arguments["count"].as_u64().unwrap_or(150);
+                                let items: Vec<Value> = (start..(start + count).min(150))
+                                    .map(|i| json!({ "name": i.to_string(), "value": format!("item-{i}"), "variablesReference": 0 }))
+                                    .collect();
+                                peer.respond(&message, json!({ "variables": items }));
+                            }
+                            _ => peer.refuse(&message, "Unknown reference"),
+                        },
+                        "next" => {
+                            peer.respond(&message, json!({}));
+                            line += 1;
+                            peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                        }
+                        "disconnect" => {
+                            peer.respond(&message, json!({}));
+                            break;
+                        }
+                        _ => peer.respond(&message, json!({})),
+                    }
+                }
+            },
+        )
+        .unwrap();
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+
+    // Evaluate a structured object in the console.
+    model.update(visual, |model, cx| {
+        model.evaluate("response.data".into(), cx)
+    });
+    wait(visual, "structured eval row", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    ConsoleRow::EvalVar { row, expired: false, .. }
+                        if row.expandable && row.value.as_ref() == "Object"
+                )
+            })
+        })
+    });
+
+    // Expand the root, nested user, and cyclic self_ref.
+    let root_path = model.read_with(visual, |model, _| {
+        model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.depth == 0 => Some(row.path.clone()),
+                _ => None,
+            })
+            .unwrap()
+    });
+    model.update(visual, |model, cx| model.toggle(&root_path, cx));
+    wait(visual, "root children", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "status" && row.value.as_ref() == "200")
+            })
+        })
+    });
+    let mut user_path = root_path.clone();
+    user_path.push("user".into());
+    model.update(visual, |model, cx| model.toggle(&user_path, cx));
+    wait(visual, "nested user children", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "name" && row.value.as_ref() == "\"John\"")
+            })
+        })
+    });
+    let mut cycle_path = root_path.clone();
+    cycle_path.push("self_ref".into());
+    model.update(visual, |model, cx| model.toggle(&cycle_path, cx));
+    wait(visual, "cycle notice", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.kind == VarKind::Error && row.name.as_ref() == "Circular reference.")
+            })
+        })
+    });
+
+    // Evaluate a paged list and expand its pages.
+    model.update(visual, |model, cx| model.evaluate("big_list".into(), cx));
+    wait(visual, "big_list row", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Array(150)")
+            })
+        })
+    });
+    let list_path = model.read_with(visual, |model, _| {
+        model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Array(150)" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    model.update(visual, |model, cx| model.toggle(&list_path, cx));
+    wait(visual, "first page of big_list", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.kind == VarKind::More && row.name.as_ref() == "Show more (100 of 150)")
+            })
+        })
+    });
+    model.update(visual, |model, cx| model.show_more(&list_path, cx));
+    wait(visual, "second page of big_list", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "149" && row.value.as_ref() == "item-149")
+            })
+        })
+    });
+
+    // A Repl evaluation clears cached variables: surviving trees stay open and
+    // references dropped by the adapter surface an inline error instead of hanging.
+    model.update(visual, |model, cx| model.evaluate("mutate()".into(), cx));
+    wait(visual, "dropped ref error and surviving list", |cx| {
+        model.read_with(cx, |model, _| {
+            let dropped_error = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.kind == VarKind::Error && row.name.as_ref() == "Reference dropped by adapter")
+            });
+            let list_still_open = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "149")
+            });
+            dropped_error && list_still_open
+        })
+    });
+
+    // A late evaluation answer arriving after frame selection changes is ignored.
+    model.update(visual, |model, cx| model.evaluate("slow_expr".into(), cx));
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 1, cx)
+    });
+    wait(visual, "slow_expr answered by adapter", |_| {
+        slow_eval.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        assert!(
+            !model
+                .console
+                .iter()
+                .any(|line| line.text.as_ref() == "late-answer"),
+            "late answer must not update another frame"
+        );
+    });
+
+    // Stepping expires earlier references while keeping console history intact.
+    assert!(visual.update(|_, cx| sessions::act(Control::StepOver, cx)));
+    wait(visual, "stepped to 11", |_| stopped_on(&session, 11));
+    wait(visual, "expired eval rows", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    ConsoleRow::EvalVar { row, expired: true, .. }
+                        if row.value.as_ref() == "Object" && !row.expandable && !row.expanded
+                )
+            })
+        })
+    });
+
+    finish(&session, script);
 }

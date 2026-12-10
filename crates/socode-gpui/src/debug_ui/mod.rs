@@ -15,6 +15,7 @@ mod model;
 pub(crate) mod probe;
 mod sessions;
 mod tab;
+mod tree;
 mod values;
 
 #[cfg(test)]

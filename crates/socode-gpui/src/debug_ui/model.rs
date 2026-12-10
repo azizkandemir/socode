@@ -4,7 +4,8 @@
 //! sessions' events on a task and reads only their caches, and it does what
 //! a stop asks of the rest of the app: the execution line in the editor,
 //! the file opened at it, the debuggee's terminal, the agent's rail status.
-use super::{breakpoints, values};
+pub(super) use super::tree::{VarKind, VarPath, VarRow};
+use super::{breakpoints, tree::VarTree, values};
 use crate::{
     code_editor::{self, DocumentEvent, InlineNote, LineDecoration, LineStyle, Location},
     code_shell::{
@@ -16,8 +17,8 @@ use crate::{
 };
 use gpui::{Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task};
 use socode_core::code::dap::{
-    Actor, EvaluateContext, Frame, OutputCategory, Page, Refresh, Session, SessionEvent, SessionId,
-    SessionState, StepKind, Stop, TerminalRequest, Variable,
+    Actor, EvaluateContext, Evaluation, Frame, OutputCategory, Refresh, Session, SessionEvent,
+    SessionId, SessionState, StepKind, Stop, TerminalRequest,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -26,14 +27,8 @@ use std::{
     sync::Arc,
 };
 
-/// The children of a large sequence are fetched and listed this many at a time.
-pub(super) const PAGE_SIZE: u64 = 100;
 /// The console keeps this many lines; the oldest go first.
 const CONSOLE_KEPT: usize = 5000;
-
-/// Names from a scope down to a variable: what stays the same across stops,
-/// so that what was open stays open while stepping.
-pub(super) type VarPath = Vec<SharedString>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone {
@@ -49,10 +44,33 @@ pub(super) enum Tone {
     Divider,
 }
 
+/// Structured metadata for an expandable console evaluation result.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ConsoleEvaluation {
+    pub id: u64,
+    pub expression: SharedString,
+    pub session: SessionId,
+    pub stop_epoch: u64,
+    pub evaluation: Evaluation,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ConsoleLine {
     pub tone: Tone,
     pub text: SharedString,
+    pub evaluation: Option<ConsoleEvaluation>,
+}
+
+/// One visual row in the Debug Console: either a plain line or a variable-tree
+/// row belonging to an expandable evaluation result.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ConsoleRow {
+    Line(ConsoleLine),
+    EvalVar {
+        expression: SharedString,
+        row: VarRow,
+        expired: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,29 +96,6 @@ pub(super) enum StackRow {
         /// Library code, or a file outside the checkout.
         dim: bool,
     },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum VarKind {
-    Scope,
-    Variable,
-    /// Lists the next page of a large sequence when pressed.
-    More,
-    Loading,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct VarRow {
-    pub kind: VarKind,
-    pub depth: usize,
-    pub path: VarPath,
-    pub name: SharedString,
-    pub value: SharedString,
-    pub type_name: Option<SharedString>,
-    pub expandable: bool,
-    pub expanded: bool,
-    /// The reference whose child this is, for assigning to it.
-    pub parent: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,18 +124,14 @@ pub(super) struct Model {
     session: SessionId,
     thread: Option<i64>,
     frame: Option<i64>,
-    /// Scopes and variables whose open state differs from the default
-    /// (cheap scopes open, everything else closed).
-    toggled: HashSet<VarPath>,
-    /// Extra pages listed for a large sequence.
-    pages: HashMap<VarPath, u64>,
-    /// Lists asked of the adapter since the last stop, to ask once.
-    requested: HashSet<(SessionId, i64, Option<Page>)>,
+    /// Expansion, paging and in-flight requests shared across variable trees.
+    tree: VarTree,
     requested_scopes: HashSet<(SessionId, i64)>,
     /// A stop read from a session's state when it was first followed; its
     /// event, if it is still on its way, is the same stop.
     initial: HashMap<SessionId, Stop>,
     pub(super) console: Vec<ConsoleLine>,
+    next_eval_id: u64,
     /// The last console line has no line end yet; more of it may follow.
     open_line: Option<Tone>,
     pub(super) history: Vec<String>,
@@ -164,6 +155,7 @@ pub(super) struct Model {
     pub(super) console_focus: Option<FocusHandle>,
     pub(super) stack_rows: Rc<Vec<StackRow>>,
     pub(super) var_rows: Rc<Vec<VarRow>>,
+    pub(super) console_rows: Rc<Vec<ConsoleRow>>,
     tasks: Vec<Task<()>>,
     _hub: Subscription,
 }
@@ -197,12 +189,11 @@ impl Model {
             checkout,
             thread: None,
             frame: None,
-            toggled: HashSet::new(),
-            pages: HashMap::new(),
-            requested: HashSet::new(),
+            tree: VarTree::default(),
             requested_scopes: HashSet::new(),
             initial: HashMap::new(),
             console: Vec::new(),
+            next_eval_id: 0,
             open_line: None,
             history: Vec::new(),
             notice: None,
@@ -218,6 +209,7 @@ impl Model {
             console_focus: None,
             stack_rows: Rc::default(),
             var_rows: Rc::default(),
+            console_rows: Rc::default(),
             tasks: Vec::new(),
             // A file opened at a stop gets its inline values once it is there.
             _hub: cx.subscribe(&hub, |this, _, event: &DocumentEvent, cx| {
@@ -242,7 +234,7 @@ impl Model {
         self.session = root.id();
         self.root = root.clone();
         (self.thread, self.frame, self.notice) = (None, None, None);
-        self.requested.clear();
+        self.tree.clear_requests();
         self.requested_scopes.clear();
         self.initial.clear();
         self.terminal_asked = false;
@@ -394,6 +386,9 @@ impl Model {
     pub(super) fn can_set_variables(&self) -> bool {
         self.user_drives() && self.selected().supports("supportsSetVariable")
     }
+    pub(super) fn can_evaluate(&self) -> bool {
+        self.user_drives() && self.selected().state().stop().is_some()
+    }
 
     // Acting.
 
@@ -469,35 +464,65 @@ impl Model {
     }
 
     pub(super) fn toggle(&mut self, path: &VarPath, cx: &mut Context<Self>) {
-        if !self.toggled.remove(path) {
-            self.toggled.insert(path.clone());
-        }
+        self.tree.toggle(path);
         self.refresh(cx);
     }
 
     pub(super) fn show_more(&mut self, path: &VarPath, cx: &mut Context<Self>) {
-        *self.pages.entry(path.clone()).or_default() += 1;
+        self.tree.show_more(path);
         self.refresh(cx);
+    }
+
+    pub(super) fn record_history(&mut self, expression: &str) {
+        let trimmed = expression.trim();
+        if !trimmed.is_empty() && self.history.last().map(String::as_str) != Some(trimmed) {
+            self.history.push(trimmed.to_owned());
+        }
     }
 
     /// Evaluates in the selected frame and prints the answer in the console.
     pub(super) fn evaluate(&mut self, expression: String, cx: &mut Context<Self>) {
         let expression = expression.trim().to_owned();
-        if expression.is_empty() {
+        if expression.is_empty() || !self.can_evaluate() {
             return;
         }
-        if self.history.last() != Some(&expression) {
-            self.history.push(expression.clone());
-        }
+        self.record_history(&expression);
         self.line(Tone::Input, &expression);
-        let (session, frame) = (self.selected(), self.frame);
+        let session = self.selected();
+        let (session_id, stop_epoch, frame) = (session.id(), session.stop_epoch(), self.frame);
+        let asked_expr = expression.clone();
         let asked = cx
             .background_executor()
             .spawn(async move { session.evaluate(&expression, frame, EvaluateContext::Repl) });
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
+                let current = this.selected();
+                let still_matches = current.id() == session_id
+                    && this.frame == frame
+                    && current.state().stop().is_some()
+                    && current.stop_epoch() == stop_epoch;
+                if !still_matches {
+                    return;
+                }
                 match answer {
+                    Ok(value) if value.is_expandable() => {
+                        this.open_line = None;
+                        this.next_eval_id += 1;
+                        let id = this.next_eval_id;
+                        this.console.push(ConsoleLine {
+                            tone: Tone::Result,
+                            text: value.result.clone().into(),
+                            evaluation: Some(ConsoleEvaluation {
+                                id,
+                                expression: asked_expr.into(),
+                                session: session_id,
+                                stop_epoch,
+                                evaluation: value,
+                            }),
+                        });
+                        this.trim_console();
+                    }
                     Ok(value) => this.line(Tone::Result, &value.result),
                     Err(error) => this.line(Tone::Error, &error.to_string()),
                 }
@@ -582,11 +607,7 @@ impl Model {
             }
             SessionEvent::Variables { reference } => {
                 // A list the session dropped is asked for again when shown.
-                self.requested.retain(|(session_id, known, page)| {
-                    *session_id != id
-                        || *known != reference
-                        || session.cached_variables(reference, *page).is_some()
-                });
+                self.tree.invalidate_reference(&session, reference);
             }
             SessionEvent::Threads | SessionEvent::Scopes { .. } => {}
             SessionEvent::Output(output) => self.print(output.category, &output.text),
@@ -618,7 +639,7 @@ impl Model {
             return;
         }
         (self.session, self.thread, self.frame) = (session.id(), stop.thread_id, stop.frame_id);
-        self.requested.clear();
+        self.tree.clear_requests();
         self.requested_scopes.clear();
         self.notice = stop.exception.clone().map(Into::into);
         if let Some(exception) = &stop.exception {
@@ -723,6 +744,7 @@ impl Model {
             self.console.push(ConsoleLine {
                 tone,
                 text: line.trim_end_matches('\r').to_owned().into(),
+                evaluation: None,
             });
         }
         self.trim_console();
@@ -755,6 +777,7 @@ impl Model {
             self.console.push(ConsoleLine {
                 tone,
                 text: piece.trim_end_matches('\r').to_owned().into(),
+                evaluation: None,
             });
         }
         self.open_line = ends_open.then_some(tone);
@@ -764,7 +787,11 @@ impl Model {
     fn trim_console(&mut self) {
         if self.console.len() > CONSOLE_KEPT {
             let extra = self.console.len() - CONSOLE_KEPT * 4 / 5;
-            self.console.drain(..extra);
+            for dropped in self.console.drain(..extra) {
+                if let Some(eval) = dropped.evaluation {
+                    self.tree.remove_prefix(&format!("$eval:{}", eval.id));
+                }
+            }
         }
     }
 
@@ -778,6 +805,7 @@ impl Model {
         }
         self.stack_rows = Rc::new(self.build_stack());
         self.var_rows = Rc::new(self.build_variables());
+        self.console_rows = Rc::new(self.build_console_rows());
         self.decorate(cx);
         self.note_values(cx);
         self.follow_driver(cx);
@@ -860,7 +888,7 @@ impl Model {
             let path: VarPath = vec![scope.name.clone().into()];
             // A cheap scope is open unless it was closed; a costly one
             // (the globals of a large module) only once it is asked for.
-            let expanded = self.toggled.contains(&path) == scope.expensive;
+            let expanded = self.tree.is_toggled(&path) == scope.expensive;
             rows.push(VarRow {
                 kind: VarKind::Scope,
                 depth: 0,
@@ -870,15 +898,19 @@ impl Model {
                 expandable: true,
                 expanded,
                 parent: 0,
+                variables_reference: scope.variables_reference,
+                evaluate_name: None,
                 path: path.clone(),
             });
             if expanded {
-                self.push_children(
+                let mut ancestors = HashSet::new();
+                self.tree.push_children(
                     &session,
                     scope.variables_reference,
                     None,
                     &path,
                     1,
+                    &mut ancestors,
                     &mut rows,
                 );
             }
@@ -886,93 +918,39 @@ impl Model {
         rows
     }
 
-    /// The cached list, or a request for it and nothing yet.
-    fn children_of(
-        &mut self,
-        session: &Arc<Session>,
-        reference: i64,
-        page: Option<Page>,
-    ) -> Option<Vec<Variable>> {
-        let cached = session.cached_variables(reference, page);
-        if cached.is_none() && self.requested.insert((session.id(), reference, page)) {
-            session.refresh(Refresh::Variables(reference, page));
-        }
-        cached
-    }
-
-    fn push_children(
-        &mut self,
-        session: &Arc<Session>,
-        reference: i64,
-        indexed: Option<u64>,
-        path: &VarPath,
-        depth: usize,
-        rows: &mut Vec<VarRow>,
-    ) {
-        let filler = |kind: VarKind, name: String| VarRow {
-            kind,
-            depth,
-            path: path.clone(),
-            name: name.into(),
-            value: "".into(),
-            type_name: None,
-            expandable: false,
-            expanded: false,
-            parent: reference,
-        };
-        let total = indexed.filter(|count| *count > PAGE_SIZE);
-        let pages = match total {
-            Some(_) => 1 + self.pages.get(path).copied().unwrap_or(0),
-            None => 1,
-        };
-        for index in 0..pages {
-            let page = total.map(|_| Page {
-                start: index * PAGE_SIZE,
-                count: PAGE_SIZE,
-            });
-            if total.is_some_and(|total| index * PAGE_SIZE >= total) {
-                break;
-            }
-            let Some(variables) = self.children_of(session, reference, page) else {
-                rows.push(filler(VarKind::Loading, "Loading…".into()));
-                return;
+    fn build_console_rows(&mut self) -> Vec<ConsoleRow> {
+        let mut rows = Vec::new();
+        let count = self.console.len();
+        for ix in 0..count {
+            let line = self.console[ix].clone();
+            let Some(eval) = line.evaluation else {
+                rows.push(ConsoleRow::Line(line));
+                continue;
             };
-            for variable in variables {
-                let mut child = path.clone();
-                child.push(variable.name.clone().into());
-                let expandable = variable.variables_reference != 0;
-                let expanded = expandable && self.toggled.contains(&child);
-                rows.push(VarRow {
-                    kind: VarKind::Variable,
-                    depth,
-                    name: variable.name.into(),
-                    value: variable.value.into(),
-                    type_name: variable.type_name.map(Into::into),
-                    expandable,
-                    expanded,
-                    parent: reference,
-                    path: child.clone(),
+            let session = self.find(eval.session);
+            let live = session.as_ref().is_some_and(|session| {
+                session.state().stop().is_some() && session.stop_epoch() == eval.stop_epoch
+            });
+            let mut tree_rows = Vec::new();
+            self.tree.push_evaluation(
+                session.as_ref(),
+                live,
+                format!("$eval:{}", eval.id).into(),
+                "".into(),
+                &eval.evaluation,
+                false,
+                0,
+                &mut tree_rows,
+            );
+            for row in tree_rows {
+                rows.push(ConsoleRow::EvalVar {
+                    expression: eval.expression.clone(),
+                    row,
+                    expired: !live,
                 });
-                if expanded {
-                    self.push_children(
-                        session,
-                        variable.variables_reference,
-                        variable.indexed_children,
-                        &child,
-                        depth + 1,
-                        rows,
-                    );
-                }
             }
         }
-        if let Some(total) = total
-            && pages * PAGE_SIZE < total
-        {
-            rows.push(filler(
-                VarKind::More,
-                format!("Show more ({} of {total})", pages * PAGE_SIZE),
-            ));
-        }
+        rows
     }
 
     /// The execution line of every paused process, and the line of the
