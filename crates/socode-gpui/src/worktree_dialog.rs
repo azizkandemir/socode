@@ -358,39 +358,6 @@ impl CreateWorktreeDialog {
             .into_any_element()
     }
 
-    fn field(
-        label: &'static str,
-        selector: &'static str,
-        input: &Entity<Input>,
-        disabled: bool,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .debug_selector(move || selector.to_owned())
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.04))
-                    .when(disabled, |d| d.opacity(0.5))
-                    .child(div().flex_1().min_w_0().child(input.clone())),
-            )
-            .into_any_element()
-    }
-
     fn base_suggestions(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.base.read(cx).focus_handle(cx).is_focused(window) {
             return None;
@@ -593,7 +560,7 @@ impl Render for CreateWorktreeDialog {
                             .text_size(px(12.)),
                         ),
                 )
-                .child(Self::field(
+                .child(crate::modal::field(
                     "Name",
                     "worktree-dialog-name",
                     &self.name,
@@ -603,7 +570,7 @@ impl Render for CreateWorktreeDialog {
                     div()
                         .flex()
                         .flex_col()
-                        .child(Self::field(
+                        .child(crate::modal::field(
                             "Start from",
                             "worktree-dialog-base",
                             &self.base,
@@ -659,7 +626,7 @@ impl Render for CreateWorktreeDialog {
                         )
                         .when(advanced, |d| {
                             let on = self.use_existing;
-                            d.child(Self::field(
+                            d.child(crate::modal::field(
                                 "Branch name",
                                 "worktree-dialog-branch",
                                 &self.branch,
