@@ -367,7 +367,7 @@ fn login_shell_vars(
 
 /// Variables that pick the GitHub account `gh` uses, and through its
 /// credential helper the account git pushes with.
-const GH_ACCOUNT_VARS: [&str; 5] = [
+pub(crate) const GH_ACCOUNT_VARS: [&str; 5] = [
     "GH_CONFIG_DIR",
     "GH_TOKEN",
     "GITHUB_TOKEN",
