@@ -7,6 +7,7 @@ use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude
 
 mod breakpoints;
 mod columns;
+mod evaluate_dialog;
 mod hover;
 mod keys;
 mod launch;

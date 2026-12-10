@@ -126,6 +126,8 @@ pub(super) struct Model {
     frame: Option<i64>,
     /// Expansion, paging and in-flight requests shared across variable trees.
     tree: VarTree,
+    /// Bumped whenever variable caches are invalidated (Repl eval, stop, adopt).
+    pub(super) variables_invalidated: u64,
     requested_scopes: HashSet<(SessionId, i64)>,
     /// A stop read from a session's state when it was first followed; its
     /// event, if it is still on its way, is the same stop.
@@ -190,6 +192,7 @@ impl Model {
             thread: None,
             frame: None,
             tree: VarTree::default(),
+            variables_invalidated: 0,
             requested_scopes: HashSet::new(),
             initial: HashMap::new(),
             console: Vec::new(),
@@ -235,6 +238,7 @@ impl Model {
         self.root = root.clone();
         (self.thread, self.frame, self.notice) = (None, None, None);
         self.tree.clear_requests();
+        self.variables_invalidated = self.variables_invalidated.wrapping_add(1);
         self.requested_scopes.clear();
         self.initial.clear();
         self.terminal_asked = false;
@@ -315,6 +319,18 @@ impl Model {
         self.sessions()
             .into_iter()
             .find(|session| session.id() == id)
+    }
+    pub(super) fn find_session(&self, id: SessionId) -> Option<Arc<Session>> {
+        self.find(id)
+    }
+    /// A short human-readable description of the selected frame for dialogs.
+    pub(super) fn selected_frame_label(&self) -> Option<SharedString> {
+        let frame = self.selected_frame()?;
+        let label = match frame.path.as_deref() {
+            Some(path) => format!("{} · {}:{}", frame.name, file_name(path), frame.line),
+            None => frame.name,
+        };
+        Some(label.into())
     }
     /// The session the columns show and the controls steer. Where the
     /// debugger only launches the program (Node's), that is the session of
@@ -608,6 +624,11 @@ impl Model {
             SessionEvent::Variables { reference } => {
                 // A list the session dropped is asked for again when shown.
                 self.tree.invalidate_reference(&session, reference);
+                if session.cached_variables(reference, None).is_none()
+                    && session.cached_variable_error(reference, None).is_none()
+                {
+                    self.variables_invalidated = self.variables_invalidated.wrapping_add(1);
+                }
             }
             SessionEvent::Threads | SessionEvent::Scopes { .. } => {}
             SessionEvent::Output(output) => self.print(output.category, &output.text),
@@ -640,6 +661,7 @@ impl Model {
         }
         (self.session, self.thread, self.frame) = (session.id(), stop.thread_id, stop.frame_id);
         self.tree.clear_requests();
+        self.variables_invalidated = self.variables_invalidated.wrapping_add(1);
         self.requested_scopes.clear();
         self.notice = stop.exception.clone().map(Into::into);
         if let Some(exception) = &stop.exception {

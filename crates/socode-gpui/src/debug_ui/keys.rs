@@ -2,10 +2,11 @@
 //! bound everywhere but only act while a session they apply to exists;
 //! otherwise the key goes on to whatever else wants it (a terminal's
 //! program, for one). F12, Shift+F12 and F1 are the editor's and stay so.
-use super::{breakpoints, launch, model::Control, sessions};
+use super::{breakpoints, evaluate_dialog, launch, model::Control, sessions};
 use crate::{
     code_editor,
     code_shell::{
+        self,
         commands::{self, Command, Scope},
         context,
     },
@@ -23,7 +24,8 @@ actions!(
         StepOut,
         Stop,
         Restart,
-        ToggleBreakpoint
+        ToggleBreakpoint,
+        EvaluateExpression
     ]
 );
 
@@ -41,6 +43,7 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("shift-f5", Stop, None),
         KeyBinding::new(restart, Restart, None),
         KeyBinding::new("f9", ToggleBreakpoint, Some("CodeEditor")),
+        KeyBinding::new("alt-f8", EvaluateExpression, None),
     ]);
     // F5 continues a paused program and pauses a running one.
     cx.on_action(|_: &Continue, cx| press(&[Control::Continue, Control::Pause], cx));
@@ -54,7 +57,23 @@ pub(super) fn init(cx: &mut App) {
             cx.propagate();
         }
     });
+    cx.on_action(|_: &EvaluateExpression, cx| {
+        if !open_evaluate_dialog(cx) {
+            cx.propagate();
+        }
+    });
     commands::register_commands("debug", commands, cx);
+}
+
+fn open_evaluate_dialog(cx: &mut App) -> bool {
+    let Some(model) = sessions::current(cx).filter(|model| model.read(cx).can_evaluate()) else {
+        return false;
+    };
+    // Key dispatch borrows the window, so open the modal right after it unwinds.
+    cx.defer(move |cx| {
+        code_shell::in_window(cx, |window, cx| evaluate_dialog::open(model, window, cx));
+    });
+    true
 }
 
 fn press(controls: &[Control], cx: &mut App) {
@@ -142,6 +161,16 @@ fn commands(_: &Scope, cx: &App) -> Vec<Command> {
                     }),
                 ));
             }
+        }
+        if model.read(cx).can_evaluate() {
+            let model = model.clone();
+            list.push(command(
+                "Debug: Evaluate Expression".into(),
+                evaluate_dialog::shortcut_label(),
+                Rc::new(move |window, cx| {
+                    evaluate_dialog::open(model.clone(), window, cx);
+                }),
+            ));
         }
         if model.read(cx).driven_by().is_some() {
             let model = model.downgrade();

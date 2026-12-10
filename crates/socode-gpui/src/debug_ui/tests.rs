@@ -4,6 +4,7 @@
 //! debuggee's terminal, an agent's session, and the hover wrapper.
 use super::{
     breakpoints,
+    evaluate_dialog::{DialogOutcome, EvaluateDialog},
     hover::DebugHover,
     model::{ConsoleRow, Control, Model, StackRow, Tone, VarKind},
     sessions,
@@ -1329,6 +1330,236 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
             })
         })
     });
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_closes_on_escape(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let eval_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let eval_count_script = eval_count.clone();
+    let request = DebugRequest {
+        adapter: DEBUGPY,
+        kind: RequestKind::Launch,
+        label: "app.py".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (session, script) = services()
+        .dap()
+        .start_scripted(request, Actor::User, move |peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap_or_default() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [
+                            { "id": 1010, "name": "work", "line": 10, "column": 1,
+                              "source": { "path": app_path } },
+                        ] }),
+                    ),
+                    "scopes" => peer.respond(
+                        &message,
+                        json!({ "scopes": [
+                            { "name": "Locals", "variablesReference": 10, "expensive": false },
+                        ] }),
+                    ),
+                    "evaluate" => {
+                        eval_count_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let expr = arguments["expression"].as_str().unwrap();
+                        assert_eq!(arguments["frameId"], json!(1010));
+                        match expr {
+                            "total + n" => peer.respond(
+                                &message,
+                                json!({
+                                    "result": "Object",
+                                    "type": "dict",
+                                    "variablesReference": 400,
+                                    "namedVariables": 2,
+                                }),
+                            ),
+                            "bad_expr" => peer.refuse(&message, "NameError: name 'bad_expr' is not defined"),
+                            other => peer.respond(
+                                &message,
+                                json!({ "result": format!("val({other})"), "type": "str", "variablesReference": 0 }),
+                            ),
+                        }
+                    }
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        400 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
+                                { "name": "ok", "value": "True", "type": "bool", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "continue" => {
+                        peer.respond(&message, json!({}));
+                        peer.event("exited", json!({ "exitCode": 0 }));
+                        peer.event("terminated", json!({}));
+                    }
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        })
+        .unwrap();
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let _model = model_of(&session, visual).unwrap();
+
+    // Wait for the editor to open on the stopped file, then select "total + n".
+    wait(visual, "focused editor opened", |cx| {
+        app(cx, |cx| context::focused_file(cx).is_some())
+    });
+    app(visual, |cx| {
+        let editor = context::focused_file(cx).unwrap().editor.upgrade().unwrap();
+        let needle = "total + n";
+        let start = SOURCE.find(needle).unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.input.update(cx, |input, cx| {
+                input.select_range(start..start + needle.len(), cx)
+            });
+        });
+    });
+
+    // Option+F8 / Alt+F8 opens the dialog prefilled with selection without evaluating on open.
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("evaluate dialog should open")
+        .downcast::<EvaluateDialog>()
+        .expect("dialog view is EvaluateDialog");
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.expression(cx), "total + n");
+        assert!(dialog.outcome().is_none());
+        assert!(!dialog.is_evaluating());
+    });
+    assert_eq!(
+        eval_count.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "opening the dialog must not evaluate automatically"
+    );
+
+    // Evaluate structured result: auto-expands root and loads children.
+    dialog.update(visual, |dialog, cx| dialog.evaluate(cx));
+    wait(visual, "structured dialog result", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            dialog
+                .rows()
+                .iter()
+                .any(|row| row.name.as_ref() == "status" && row.value.as_ref() == "200")
+        })
+    });
+
+    // Copy result and expression to clipboard.
+    dialog.read_with(visual, |dialog, _cx| {
+        assert!(matches!(
+            dialog.outcome(),
+            Some(DialogOutcome::Value { evaluation, .. }) if evaluation.result == "Object"
+        ));
+    });
+    dialog.update(visual, |dialog, cx| dialog.copy_result(cx));
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|c| c.text()),
+        Some("Object".to_owned())
+    );
+    dialog.update(visual, |dialog, cx| dialog.copy_expression(cx));
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|c| c.text()),
+        Some("total + n".to_owned())
+    );
+
+    // Evaluate an error expression and check history recall.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("bad_expr".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "dialog error outcome", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.outcome(),
+                Some(DialogOutcome::Error { message, .. })
+                    if message.contains("NameError")
+            )
+        })
+    });
+    dialog.update(visual, |dialog, cx| dialog.recall(true, cx));
+    assert_eq!(
+        dialog.read_with(visual, |dialog, cx| dialog.expression(cx)),
+        "bad_expr"
+    );
+    dialog.update(visual, |dialog, cx| dialog.recall(true, cx));
+    assert_eq!(
+        dialog.read_with(visual, |dialog, cx| dialog.expression(cx)),
+        "total + n"
+    );
+    dialog.update(visual, |dialog, cx| dialog.recall(false, cx));
+    assert_eq!(
+        dialog.read_with(visual, |dialog, cx| dialog.expression(cx)),
+        "bad_expr"
+    );
+
+    // Escape closes the dialog.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(
+        !window
+            .update(visual, |shell, _, _| shell.action_dialog_open())
+            .unwrap(),
+        "escape should close Evaluate Expression dialog"
+    );
+
+    // Once terminated, Alt+F8 does not open the dialog.
+    visual.simulate_keystrokes("f5");
+    wait(visual, "session terminated", |_| {
+        session.state().is_terminated()
+    });
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    assert!(
+        !window
+            .update(visual, |shell, _, _| shell.action_dialog_open())
+            .unwrap(),
+        "dialog must not open without a paused session"
+    );
 
     finish(&session, script);
 }
