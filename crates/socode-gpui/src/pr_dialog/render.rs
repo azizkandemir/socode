@@ -4,9 +4,10 @@ use crate::{
     change_tree::basename,
     diff_view::diff_counts,
     file_icons::file_type_icon,
+    git_status::status_color,
     modal,
     popover::{Align, Anchor, AnchorSlot, menu_popover},
-    right_panel::{DIFF_ADD, DIFF_DEL, icon_action, spinner, stroke},
+    right_panel::{icon_action, spinner, stroke},
     theme::tip,
 };
 use gpui::{AnyElement, ClickEvent, FontWeight, Hsla, Role, div, px, rgb, uniform_list};
@@ -293,11 +294,7 @@ impl PrDialog {
                 };
                 let selected = self.selected.as_deref() == Some(file.relative.as_str());
                 let name = basename(&file.relative).to_owned();
-                let tint = match file.status.as_str() {
-                    "deleted" => Some(rgb(DIFF_DEL)),
-                    "added" => Some(rgb(DIFF_ADD)),
-                    _ => None,
-                };
+                let tint = status_color(&file.status);
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .text_color(content(if selected { 1. } else { 0.8 }))
                     .when(selected, |d| d.bg(content(0.1)))

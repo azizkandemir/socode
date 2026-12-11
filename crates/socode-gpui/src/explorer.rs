@@ -4,7 +4,7 @@
 //! every file operation run off the UI thread.
 use crate::{
     file_icons::file_type_icon,
-    git_status::{GitChanged, ProjectGit},
+    git_status::{GitChanged, ProjectGit, status_color},
     input::{self, Input},
     popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
     project_search::{ProjectSearch, SearchEvent},
@@ -13,7 +13,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, KeyDownEvent, ListAlignment, ListState,
+    FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, ListAlignment, ListState,
     MouseButton, MouseDownEvent, Point, PromptLevel, Role, SharedString, Subscription, Window,
     actions, div, list, prelude::*, px, rgb,
 };
@@ -1545,12 +1545,7 @@ impl Explorer {
                 } else {
                     statuses.files.get(&entry.path)
                 };
-                let git_color: Option<Hsla> = status.and_then(|s| match s.as_str() {
-                    "modified" => Some(rgb(AMBER_400).into()),
-                    "added" | "untracked" => Some(rgb(DIFF_ADD).into()),
-                    "deleted" => Some(rgb(DIFF_DEL).into()),
-                    _ => None,
-                });
+                let git_color = status.and_then(|s| status_color(s));
                 let path = entry.path.clone();
                 let menu_path = entry.path.clone();
                 let drop_path = entry.path.clone();

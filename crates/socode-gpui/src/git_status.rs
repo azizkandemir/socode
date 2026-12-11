@@ -3,7 +3,8 @@
 //! useProjectDiffStats over one off-thread reader. Reads never overlap; a
 //! read requested meanwhile runs once the current one returns, and only a
 //! changed snapshot notifies.
-use gpui::{Context, EventEmitter, Task};
+use crate::right_panel::{BLUE_400, DIFF_ADD, DIFF_DEL, RED_400};
+use gpui::{Context, EventEmitter, Hsla, Task, rgb};
 use socode_core::scm::{self, DiffIndex, DiffStats};
 use std::{
     collections::HashMap,
@@ -27,6 +28,19 @@ pub(crate) struct StatusMap {
     pub files: HashMap<String, String>,
     pub dirs: HashMap<String, String>,
 }
+/// The name tint for a Git status string, shared by the Explorer and the
+/// changed-file lists in Git dialogs.
+pub(crate) fn status_color(status: &str) -> Option<Hsla> {
+    let hex = match status {
+        "added" => DIFF_ADD,
+        "modified" => BLUE_400,
+        "untracked" => RED_400,
+        "deleted" => DIFF_DEL,
+        _ => return None,
+    };
+    Some(rgb(hex).into())
+}
+
 fn priority(status: &str) -> u8 {
     match status {
         "modified" => 3,
@@ -330,5 +344,26 @@ mod tests {
         assert_eq!(map.dirs["/r/a"], "modified");
         assert!(!map.dirs.contains_key("/r"));
         assert_eq!(map.files["/r/a/gone.rs"], "deleted");
+    }
+    #[test]
+    fn status_colors_distinguish_each_known_status() {
+        let added = status_color("added");
+        let modified = status_color("modified");
+        let untracked = status_color("untracked");
+        let deleted = status_color("deleted");
+
+        assert_eq!(added, Some(rgb(DIFF_ADD).into()));
+        assert_eq!(modified, Some(rgb(BLUE_400).into()));
+        assert_eq!(untracked, Some(rgb(RED_400).into()));
+        assert_eq!(deleted, Some(rgb(DIFF_DEL).into()));
+        assert_eq!(status_color("unknown"), None);
+        assert_eq!(status_color(""), None);
+
+        let all = [added, modified, untracked, deleted];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j]);
+            }
+        }
     }
 }
