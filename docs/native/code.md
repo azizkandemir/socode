@@ -782,7 +782,7 @@ agents' tools use, so either side sees what the other does.
 | `watches.rs` | per-project watch expression store (`debug-watches` code setting) |
 | `sessions.rs` | `Debugger`: every top-level session of the manager, one model and dock tab each |
 | `model.rs` | `Model`: one session and its subprocesses as the tab shows them, watch refresh, and what a stop does outside the tab |
-| `tree.rs` | shared `VarTree` expansion, paging, cycle/depth bounds and row rendering |
+| `tree.rs` | shared `VarTree` expansion, paging, depth bounds and row rendering |
 | `tab.rs`, `columns.rs` | the dock tab: header controls, the three columns (including the Watch section) |
 | `evaluate_dialog.rs` | dedicated Evaluate Expression modal with multiline input and Tree / JSON / Raw views |
 | `launch.rs` | the launcher behind `code_shell::launch::debug`, the notice when a start fails |

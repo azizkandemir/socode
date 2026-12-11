@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use socode_core::code::{
     dap::{
         Actor, Breakpoint, DebugRequest, ExceptionFilters, RequestKind, Session, SessionState,
-        adapter::DEBUGPY, fake::Peer,
+        adapter::DEBUGPY,
+        fake::{Peer, fake_listening},
     },
     services::services,
     spawn::Spawn,
@@ -1019,204 +1020,166 @@ fn a_new_start_begins_with_an_empty_console_and_a_restart_goes_on_under_a_divide
     finish(&third, script);
 }
 
-#[gpui::test]
-fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
-    cx: &mut TestAppContext,
-) {
-    let (_window, mut visual, _) = shell(cx);
-    let visual = &mut visual;
-    let (_dir, path) = app_file();
-    let app_path = path.to_string_lossy().into_owned();
-    let drop_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let drop_ref_script = drop_ref.clone();
-    let slow_eval = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let slow_eval_script = slow_eval.clone();
-    let flaky_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flaky_failed_script = flaky_failed.clone();
+fn scripted_session(
+    path: &Path,
+    label: &str,
+    script: impl FnOnce(&mut Peer) + Send + 'static,
+) -> (Arc<Session>, JoinHandle<()>) {
     let request = DebugRequest {
         adapter: DEBUGPY,
         kind: RequestKind::Launch,
-        label: "app.py".into(),
+        label: label.into(),
         cwd: PROJECT.into(),
         arguments: json!({ "program": path, "console": "internalConsole" })
             .as_object()
             .unwrap()
             .clone(),
     };
-    let (session, script) = services()
+    services()
         .dap()
-        .start_scripted(
-            request,
-            Actor::User,
-            move |peer| {
-                let mut launch = None;
-                let mut line = 10;
-                while let Some(message) = peer.next() {
-                    if message["type"] != json!("request") {
-                        continue;
-                    }
-                    let arguments = &message["arguments"];
-                    match message["command"].as_str().unwrap_or_default() {
-                        "initialize" => peer.respond(
-                            &message,
-                            json!({
-                                "supportsConfigurationDoneRequest": true,
-                                "supportsVariablePaging": true,
-                            }),
-                        ),
-                        "launch" => {
-                            launch = Some(message.clone());
-                            peer.event("initialized", json!({}));
-                        }
-                        "configurationDone" => {
-                            peer.respond(&message, json!({}));
-                            peer.respond(launch.as_ref().unwrap(), json!({}));
-                            peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
-                        }
-                        "threads" => peer.respond(
-                            &message,
-                            json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
-                        ),
-                        "stackTrace" => peer.respond(
-                            &message,
-                            json!({ "stackFrames": [
-                                { "id": 1000 + line, "name": "work", "line": line, "column": 1,
-                                  "source": { "path": app_path } },
-                                { "id": 1, "name": "<module>", "line": 12, "column": 1,
-                                  "source": { "path": app_path } },
-                            ] }),
-                        ),
-                        "scopes" => peer.respond(
-                            &message,
-                            json!({ "scopes": [
-                                { "name": "Locals", "variablesReference": 10, "expensive": false },
-                            ] }),
-                        ),
-                        "evaluate" => {
-                            let expr = arguments["expression"].as_str().unwrap();
-                            match expr {
-                                "response.data" => peer.respond(
-                                    &message,
-                                    json!({
-                                        "result": "Object",
-                                        "type": "dict",
-                                        "variablesReference": 300,
-                                        "namedVariables": 3,
-                                    }),
-                                ),
-                                "flaky_obj" => peer.respond(
-                                    &message,
-                                    json!({
-                                        "result": "Flaky",
-                                        "type": "dict",
-                                        "variablesReference": 330,
-                                    }),
-                                ),
-                                "big_list" => peer.respond(
-                                    &message,
-                                    json!({
-                                        "result": "Array(150)",
-                                        "type": "list",
-                                        "variablesReference": 320,
-                                        "indexedVariables": 150,
-                                    }),
-                                ),
-                                "mutate()" => {
-                                    drop_ref_script.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    peer.respond(
-                                        &message,
-                                        json!({ "result": "None", "type": "NoneType", "variablesReference": 0 }),
-                                    );
-                                }
-                                "slow_expr" => {
-                                    slow_eval_script
-                                        .store(true, std::sync::atomic::Ordering::SeqCst);
-                                    peer.respond(
-                                        &message,
-                                        json!({
-                                            "result": "late-answer",
-                                            "type": "dict",
-                                            "variablesReference": 399,
-                                        }),
-                                    );
-                                }
-                                _ => peer.respond(
-                                    &message,
-                                    json!({ "result": "42", "type": "int", "variablesReference": 0 }),
-                                ),
-                            }
-                        }
-                        "variables" => match arguments["variablesReference"].as_i64().unwrap() {
-                            10 => peer.respond(
-                                &message,
-                                json!({ "variables": [
-                                    { "name": "n", "value": "1", "type": "int", "variablesReference": 0 },
-                                ] }),
-                            ),
-                            300 => {
-                                if drop_ref_script.load(std::sync::atomic::Ordering::SeqCst) {
-                                    peer.refuse(&message, "Reference dropped by adapter");
-                                } else {
-                                    peer.respond(
-                                        &message,
-                                        json!({ "variables": [
-                                            { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
-                                            { "name": "user", "value": "Object", "type": "dict", "variablesReference": 301 },
-                                            { "name": "self_ref", "value": "Object", "type": "dict", "variablesReference": 300 },
-                                        ] }),
-                                    );
-                                }
-                            }
-                            301 => peer.respond(
-                                &message,
-                                json!({ "variables": [
-                                    { "name": "name", "value": "\"John\"", "type": "str", "variablesReference": 0 },
-                                ] }),
-                            ),
-                            330 => {
-                                if !flaky_failed_script
-                                    .swap(true, std::sync::atomic::Ordering::SeqCst)
-                                {
-                                    peer.refuse(&message, "Temporary adapter error");
-                                } else {
-                                    peer.respond(
-                                        &message,
-                                        json!({ "variables": [
-                                            { "name": "recovered", "value": "True", "type": "bool", "variablesReference": 0 },
-                                        ] }),
-                                    );
-                                }
-                            }
-                            320 => {
-                                let start = arguments["start"].as_u64().unwrap_or(0);
-                                let count = arguments["count"].as_u64().unwrap_or(150);
-                                let items: Vec<Value> = (start..(start + count).min(150))
-                                    .map(|i| json!({ "name": i.to_string(), "value": format!("item-{i}"), "variablesReference": 0 }))
-                                    .collect();
-                                peer.respond(&message, json!({ "variables": items }));
-                            }
-                            _ => peer.refuse(&message, "Unknown reference"),
-                        },
-                        "next" => {
-                            peer.respond(&message, json!({}));
-                            line += 1;
-                            peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
-                        }
-                        "disconnect" => {
-                            peer.respond(&message, json!({}));
-                            break;
-                        }
-                        _ => peer.respond(&message, json!({})),
-                    }
+        .start_scripted(request, Actor::User, script)
+        .unwrap()
+}
+
+#[gpui::test]
+fn console_evaluation_expands_lazily_paginates_allows_self_refs_and_retries_errors(
+    cx: &mut TestAppContext,
+) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let flaky_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flaky_failed_script = flaky_failed.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportsVariablePaging": true,
+                    }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
                 }
-            },
-        )
-        .unwrap();
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "response.data" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "Object",
+                            "type": "dict",
+                            "variablesReference": 300,
+                            "namedVariables": 3,
+                        }),
+                    ),
+                    "flaky_obj" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "Flaky",
+                            "type": "dict",
+                            "variablesReference": 330,
+                        }),
+                    ),
+                    "big_list" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "Array(150)",
+                            "type": "list",
+                            "variablesReference": 320,
+                            "indexedVariables": 150,
+                        }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "42", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    10 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "n", "value": "1", "type": "int", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    300 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
+                            { "name": "user", "value": "Object", "type": "dict", "variablesReference": 301 },
+                            { "name": "self_ref", "value": "Object", "type": "dict", "variablesReference": 300 },
+                        ] }),
+                    ),
+                    301 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "name", "value": "\"John\"", "type": "str", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    330 => {
+                        if !flaky_failed_script.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            peer.refuse(&message, "Temporary adapter error");
+                        } else {
+                            peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "recovered", "value": "True", "type": "bool", "variablesReference": 0 },
+                                ] }),
+                            );
+                        }
+                    }
+                    320 => {
+                        let start = arguments["start"].as_u64().unwrap_or(0);
+                        let count = arguments["count"].as_u64().unwrap_or(150);
+                        let items: Vec<Value> = (start..(start + count).min(150))
+                            .map(|i| json!({ "name": i.to_string(), "value": format!("item-{i}"), "variablesReference": 0 }))
+                            .collect();
+                        peer.respond(&message, json!({ "variables": items }));
+                    }
+                    _ => peer.refuse(&message, "Unknown reference"),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
 
     wait(visual, "stopped", |_| stopped_on(&session, 10));
     let model = model_of(&session, visual).unwrap();
 
-    // Evaluate a structured object in the console.
+    // Evaluate a structured object and expand root, nested child, and self-referencing node.
     model.update(visual, |model, cx| {
         model.evaluate("response.data".into(), cx)
     });
@@ -1231,8 +1194,6 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
             })
         })
     });
-
-    // Expand the root, nested user, and cyclic self_ref.
     let root_path = model.read_with(visual, |model, _| {
         model
             .console_rows
@@ -1261,7 +1222,6 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
             })
         })
     });
-    // Self-referencing nodes can be expanded freely by the user (bounded only by MAX_DEPTH).
     let mut cycle_path = root_path.clone();
     cycle_path.push("self_ref".into());
     model.update(visual, |model, cx| model.toggle(&cycle_path, cx));
@@ -1318,7 +1278,6 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
             })
         })
     });
-    // Collapse then expand again: retries the DAP variables request and succeeds.
     model.update(visual, |model, cx| {
         model.toggle(&flaky_path, cx);
         model.toggle(&flaky_path, cx);
@@ -1335,7 +1294,7 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
         })
     });
 
-    // Evaluate a paged list and expand its pages.
+    // Paged list loads the first 100 items and expands the rest via show_more.
     model.update(visual, |model, cx| model.evaluate("big_list".into(), cx));
     wait(visual, "big_list row", |cx| {
         model.read_with(cx, |model, _| {
@@ -1373,6 +1332,177 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
         })
     });
 
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn console_evaluation_survives_repl_cache_reset_and_expires_on_step(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let drop_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drop_ref_script = drop_ref.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut line = 10;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1000 + line, "name": "work", "line": line, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "response.data" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "Object",
+                            "type": "dict",
+                            "variablesReference": 300,
+                        }),
+                    ),
+                    "kept_list" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "KeptList",
+                            "type": "list",
+                            "variablesReference": 320,
+                        }),
+                    ),
+                    "mutate()" => {
+                        drop_ref_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({ "result": "None", "type": "NoneType", "variablesReference": 0 }),
+                        );
+                    }
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    300 => {
+                        if drop_ref_script.load(std::sync::atomic::Ordering::SeqCst) {
+                            peer.refuse(&message, "Reference dropped by adapter");
+                        } else {
+                            peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
+                                ] }),
+                            );
+                        }
+                    }
+                    320 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "0", "value": "still-here", "type": "str", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "next" => {
+                    peer.respond(&message, json!({}));
+                    line += 1;
+                    peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+
+    model.update(visual, |model, cx| {
+        model.evaluate("response.data".into(), cx);
+        model.evaluate("kept_list".into(), cx);
+    });
+    wait(visual, "both structured rows ready", |cx| {
+        model.read_with(cx, |model, _| {
+            let has_obj = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Object")
+            });
+            let has_list = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "KeptList")
+            });
+            has_obj && has_list
+        })
+    });
+    let (obj_path, list_path) = model.read_with(visual, |model, _| {
+        let obj = model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Object" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let list = model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "KeptList" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        (obj, list)
+    });
+    model.update(visual, |model, cx| {
+        model.toggle(&obj_path, cx);
+        model.toggle(&list_path, cx);
+    });
+    wait(visual, "both trees expanded", |cx| {
+        model.read_with(cx, |model, _| {
+            let obj_child = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "status")
+            });
+            let list_child = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "still-here")
+            });
+            obj_child && list_child
+        })
+    });
+
     // A Repl evaluation clears cached variables: surviving trees stay open and
     // references dropped by the adapter surface an inline error instead of hanging.
     model.update(visual, |model, cx| model.evaluate("mutate()".into(), cx));
@@ -1382,39 +1512,10 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
                 matches!(row, ConsoleRow::EvalVar { row, .. } if row.kind == VarKind::Error && row.name.as_ref() == "Reference dropped by adapter")
             });
             let list_still_open = model.console_rows.iter().any(|row| {
-                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "149")
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "still-here")
             });
             dropped_error && list_still_open
         })
-    });
-
-    // A late evaluation answer arriving after frame selection changes prints as flat
-    // text with no live variable reference instead of disappearing silently.
-    model.update(visual, |model, cx| model.evaluate("slow_expr".into(), cx));
-    model.update(visual, |model, cx| {
-        model.select_frame(session.id(), 1, 1, cx)
-    });
-    wait(visual, "slow_expr answered by adapter", |_| {
-        slow_eval.load(std::sync::atomic::Ordering::SeqCst)
-    });
-    wait(visual, "late answer printed flat", |cx| {
-        model.read_with(cx, |model, _| {
-            model
-                .console
-                .iter()
-                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "late-answer")
-        })
-    });
-    model.read_with(visual, |model, _| {
-        let late = model
-            .console
-            .iter()
-            .find(|line| line.text.as_ref() == "late-answer")
-            .unwrap();
-        assert!(
-            late.evaluation.is_none(),
-            "late console answer must be flat text without a variable reference"
-        );
     });
 
     // Stepping expires earlier references while keeping console history intact.
@@ -1436,7 +1537,7 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
 }
 
 #[gpui::test]
-fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_closes_on_escape(
+fn evaluate_dialog_opens_with_shortcut_prefills_selection_and_closes_on_escape(
     cx: &mut TestAppContext,
 ) {
     let (window, mut visual, _) = shell(cx);
@@ -1445,106 +1546,68 @@ fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_close
     let app_path = path.to_string_lossy().into_owned();
     let eval_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let eval_count_script = eval_count.clone();
-    let request = DebugRequest {
-        adapter: DEBUGPY,
-        kind: RequestKind::Launch,
-        label: "app.py".into(),
-        cwd: PROJECT.into(),
-        arguments: json!({ "program": path, "console": "internalConsole" })
-            .as_object()
-            .unwrap()
-            .clone(),
-    };
-    let (session, script) = services()
-        .dap()
-        .start_scripted(request, Actor::User, move |peer| {
-            let mut launch = None;
-            while let Some(message) = peer.next() {
-                if message["type"] != json!("request") {
-                    continue;
-                }
-                let arguments = &message["arguments"];
-                match message["command"].as_str().unwrap_or_default() {
-                    "initialize" => peer.respond(
-                        &message,
-                        json!({ "supportsConfigurationDoneRequest": true }),
-                    ),
-                    "launch" => {
-                        launch = Some(message.clone());
-                        peer.event("initialized", json!({}));
-                    }
-                    "configurationDone" => {
-                        peer.respond(&message, json!({}));
-                        peer.respond(launch.as_ref().unwrap(), json!({}));
-                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
-                    }
-                    "threads" => peer.respond(
-                        &message,
-                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
-                    ),
-                    "stackTrace" => peer.respond(
-                        &message,
-                        json!({ "stackFrames": [
-                            { "id": 1010, "name": "work", "line": 10, "column": 1,
-                              "source": { "path": app_path } },
-                        ] }),
-                    ),
-                    "scopes" => peer.respond(
-                        &message,
-                        json!({ "scopes": [
-                            { "name": "Locals", "variablesReference": 10, "expensive": false },
-                        ] }),
-                    ),
-                    "evaluate" => {
-                        eval_count_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let expr = arguments["expression"].as_str().unwrap();
-                        assert_eq!(arguments["frameId"], json!(1010));
-                        match expr {
-                            "total + n" => peer.respond(
-                                &message,
-                                json!({
-                                    "result": "Object",
-                                    "type": "dict",
-                                    "variablesReference": 400,
-                                    "namedVariables": 2,
-                                }),
-                            ),
-                            "bad_expr" => peer.refuse(&message, "NameError: name 'bad_expr' is not defined"),
-                            other => peer.respond(
-                                &message,
-                                json!({ "result": format!("val({other})"), "type": "str", "variablesReference": 0 }),
-                            ),
-                        }
-                    }
-                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
-                        400 => peer.respond(
-                            &message,
-                            json!({ "variables": [
-                                { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
-                                { "name": "ok", "value": "True", "type": "bool", "variablesReference": 0 },
-                            ] }),
-                        ),
-                        _ => peer.respond(&message, json!({ "variables": [] })),
-                    },
-                    "continue" => {
-                        peer.respond(&message, json!({}));
-                        peer.event("exited", json!({ "exitCode": 0 }));
-                        peer.event("terminated", json!({}));
-                    }
-                    "disconnect" => {
-                        peer.respond(&message, json!({}));
-                        break;
-                    }
-                    _ => peer.respond(&message, json!({})),
-                }
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
             }
-        })
-        .unwrap();
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    eval_count_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    );
+                }
+                "continue" => {
+                    peer.respond(&message, json!({}));
+                    peer.event("exited", json!({ "exitCode": 0 }));
+                    peer.event("terminated", json!({}));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
 
     wait(visual, "stopped", |_| stopped_on(&session, 10));
     let _model = model_of(&session, visual).unwrap();
 
-    // Wait for the editor to open on the stopped file, then select "total + n".
+    // Select "total + n" in the opened editor before invoking the shortcut.
     wait(visual, "focused editor opened", |cx| {
         app(cx, |cx| context::focused_file(cx).is_some())
     });
@@ -1559,7 +1622,7 @@ fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_close
         });
     });
 
-    // Option+F8 / Alt+F8 opens the dialog prefilled with selection without evaluating on open.
+    // Option+F8 / Alt+F8 opens the dialog prefilled without evaluating on open.
     visual.simulate_keystrokes("alt-f8");
     visual.run_until_parked();
     let dialog = window
@@ -1579,8 +1642,146 @@ fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_close
         "opening the dialog must not evaluate automatically"
     );
 
-    // Evaluate structured result: auto-expands root and loads children.
-    dialog.update(visual, |dialog, cx| dialog.evaluate(cx));
+    // Escape closes the dialog.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(
+        !window
+            .update(visual, |shell, _, _| shell.action_dialog_open())
+            .unwrap(),
+        "escape should close Evaluate Expression dialog"
+    );
+
+    // Once terminated, Alt+F8 does not open the dialog.
+    visual.simulate_keystrokes("f5");
+    wait(visual, "session terminated", |_| {
+        session.state().is_terminated()
+    });
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    assert!(
+        !window
+            .update(visual, |shell, _, _| shell.action_dialog_open())
+            .unwrap(),
+        "dialog must not open without a paused session"
+    );
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_evaluates_structured_results_errors_history_and_discards_late_answers(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                        { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    let expr = arguments["expression"].as_str().unwrap();
+                    match expr {
+                        "total + n" => {
+                            assert_eq!(arguments["frameId"], json!(1010));
+                            peer.respond(
+                                &message,
+                                json!({
+                                    "result": "Object",
+                                    "type": "dict",
+                                    "variablesReference": 400,
+                                    "namedVariables": 2,
+                                }),
+                            );
+                        }
+                        "bad_expr" => peer.refuse(
+                            &message,
+                            "NameError: name 'bad_expr' is not defined",
+                        ),
+                        "slow_dialog" => peer.respond(
+                            &message,
+                            json!({ "result": "stale_dialog", "type": "str", "variablesReference": 0 }),
+                        ),
+                        other => peer.respond(
+                            &message,
+                            json!({ "result": format!("val({other})"), "type": "str", "variablesReference": 0 }),
+                        ),
+                    }
+                }
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    400 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
+                            { "name": "ok", "value": "True", "type": "bool", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("evaluate dialog should open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+
+    // Evaluate structured result: auto-expands root, loads children, and copies value/expression.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("total + n".into(), cx);
+        dialog.evaluate(cx);
+    });
     wait(visual, "structured dialog result", |cx| {
         dialog.read_with(cx, |dialog, _| {
             dialog
@@ -1588,14 +1789,6 @@ fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_close
                 .iter()
                 .any(|row| row.name.as_ref() == "status" && row.value.as_ref() == "200")
         })
-    });
-
-    // Copy result and expression to clipboard.
-    dialog.read_with(visual, |dialog, _cx| {
-        assert!(matches!(
-            dialog.outcome(),
-            Some(DialogOutcome::Value { evaluation, .. }) if evaluation.result == "Object"
-        ));
     });
     dialog.update(visual, |dialog, cx| dialog.copy_result(cx));
     assert_eq!(
@@ -1638,36 +1831,42 @@ fn evaluate_dialog_opens_with_shortcut_prefills_selection_uses_history_and_close
         "bad_expr"
     );
 
-    // Escape closes the dialog.
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert!(
-        !window
-            .update(visual, |shell, _, _| shell.action_dialog_open())
-            .unwrap(),
-        "escape should close Evaluate Expression dialog"
-    );
-
-    // Once terminated, Alt+F8 does not open the dialog.
-    visual.simulate_keystrokes("f5");
-    wait(visual, "session terminated", |_| {
-        session.state().is_terminated()
+    // A slow evaluation followed by a frame change clears the previous result and shows Discarded.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("total + n".into(), cx);
+        dialog.evaluate(cx);
     });
-    visual.simulate_keystrokes("alt-f8");
-    visual.run_until_parked();
-    assert!(
-        !window
-            .update(visual, |shell, _, _| shell.action_dialog_open())
-            .unwrap(),
-        "dialog must not open without a paused session"
-    );
+    wait(visual, "structured rows restored", |cx| {
+        dialog.read_with(cx, |dialog, _| !dialog.rows().is_empty())
+    });
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("slow_dialog".into(), cx);
+        dialog.evaluate(cx);
+    });
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx)
+    });
+    wait(visual, "dialog discarded notice", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.outcome(),
+                Some(DialogOutcome::Discarded { reason, .. })
+                    if reason.contains("discarded")
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, _| {
+        assert!(dialog.rows().is_empty(), "old tree rows must be cleared");
+    });
 
     finish(&session, script);
 }
 
 #[gpui::test]
-fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &mut TestAppContext) {
-    use socode_core::code::dap::{JsonRepresentation, looks_truncated};
+fn evaluate_dialog_builds_json_on_demand_highlights_and_copies_representations(
+    cx: &mut TestAppContext,
+) {
+    use socode_core::code::dap::JsonRepresentation;
 
     let (window, mut visual, _) = shell(cx);
     let visual = &mut visual;
@@ -1675,136 +1874,80 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
     let app_path = path.to_string_lossy().into_owned();
     let nested_fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let nested_fetches_script = nested_fetches.clone();
-    let request = DebugRequest {
-        adapter: DEBUGPY,
-        kind: RequestKind::Launch,
-        label: "app.py".into(),
-        cwd: PROJECT.into(),
-        arguments: json!({ "program": path, "console": "internalConsole" })
-            .as_object()
-            .unwrap()
-            .clone(),
-    };
-    let (session, script) = services()
-        .dap()
-        .start_scripted(request, Actor::User, move |peer| {
-            let mut launch = None;
-            let mut line = 10;
-            while let Some(message) = peer.next() {
-                if message["type"] != json!("request") {
-                    continue;
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
                 }
-                let arguments = &message["arguments"];
-                match message["command"].as_str().unwrap_or_default() {
-                    "initialize" => peer.respond(
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => peer.respond(
+                    &message,
+                    json!({
+                        "result": "{'status': 200, 'user': {'name': 'Ada'}}",
+                        "type": "dict",
+                        "variablesReference": 600,
+                        "namedVariables": 2,
+                    }),
+                ),
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    600 => peer.respond(
                         &message,
-                        json!({ "supportsConfigurationDoneRequest": true }),
-                    ),
-                    "launch" => {
-                        launch = Some(message.clone());
-                        peer.event("initialized", json!({}));
-                    }
-                    "configurationDone" => {
-                        peer.respond(&message, json!({}));
-                        peer.respond(launch.as_ref().unwrap(), json!({}));
-                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
-                    }
-                    "threads" => peer.respond(
-                        &message,
-                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
-                    ),
-                    "stackTrace" => peer.respond(
-                        &message,
-                        json!({ "stackFrames": [
-                            { "id": 1000 + line, "name": "work", "line": line, "column": 1,
-                              "source": { "path": app_path } },
+                        json!({ "variables": [
+                            { "name": "'status'", "value": "200", "type": "int", "variablesReference": 0 },
+                            { "name": "'user'", "value": "{'name': 'Ada'}", "type": "dict", "variablesReference": 601 },
                         ] }),
                     ),
-                    "scopes" => peer.respond(
-                        &message,
-                        json!({ "scopes": [
-                            { "name": "Locals", "variablesReference": 10, "expensive": false },
-                        ] }),
-                    ),
-                    "evaluate" => match arguments["expression"].as_str().unwrap() {
-                        "response" => peer.respond(
-                            &message,
-                            json!({
-                                "result": "{'status': 200, 'user': {'name': 'Ada'}}",
-                                "type": "dict",
-                                "variablesReference": 600,
-                                "namedVariables": 2,
-                            }),
-                        ),
-                        "point_obj" => peer.respond(
-                            &message,
-                            json!({
-                                "result": "Point(x=1, y=2)",
-                                "type": "Point",
-                                "variablesReference": 610,
-                            }),
-                        ),
-                        "step_mid_walk" => peer.respond(
-                            &message,
-                            json!({
-                                "result": "{'nested': {'k': 1}}",
-                                "type": "dict",
-                                "variablesReference": 620,
-                            }),
-                        ),
-                        "long_str" => peer.respond(
-                            &message,
-                            json!({
-                                "result": "'prefix of a very long value...",
-                                "type": "str",
-                                "variablesReference": 0,
-                            }),
-                        ),
-                        _ => peer.respond(
-                            &message,
-                            json!({ "result": "0", "type": "int", "variablesReference": 0 }),
-                        ),
-                    },
-                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
-                        600 => peer.respond(
+                    601 => {
+                        nested_fetches_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
                             &message,
                             json!({ "variables": [
-                                { "name": "'status'", "value": "200", "type": "int", "variablesReference": 0 },
-                                { "name": "'user'", "value": "{'name': 'Ada'}", "type": "dict", "variablesReference": 601 },
+                                { "name": "'name'", "value": "'Ada'", "type": "str", "variablesReference": 0 },
                             ] }),
-                        ),
-                        601 => {
-                            nested_fetches_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            peer.respond(
-                                &message,
-                                json!({ "variables": [
-                                    { "name": "'name'", "value": "'Ada'", "type": "str", "variablesReference": 0 },
-                                ] }),
-                            );
-                        }
-                        620 => {
-                            // Step to a new stop while JSON view is walking this reference.
-                            line += 1;
-                            peer.event("continued", json!({ "threadId": 1 }));
-                            peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
-                            peer.respond(
-                                &message,
-                                json!({ "variables": [
-                                    { "name": "'nested'", "value": "{'k': 1}", "type": "dict", "variablesReference": 621 },
-                                ] }),
-                            );
-                        }
-                        _ => peer.respond(&message, json!({ "variables": [] })),
-                    },
-                    "disconnect" => {
-                        peer.respond(&message, json!({}));
-                        break;
+                        );
                     }
-                    _ => peer.respond(&message, json!({})),
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
                 }
+                _ => peer.respond(&message, json!({})),
             }
-        })
-        .unwrap();
+        }
+    });
 
     wait(visual, "stopped", |_| stopped_on(&session, 10));
     let _model = model_of(&session, visual).unwrap();
@@ -1818,7 +1961,7 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         .downcast::<EvaluateDialog>()
         .unwrap();
 
-    // Structured plain-data dict: Tree by default, JSON stays Idle (no eager nested walk).
+    // Plain-data dict: Tree by default, JSON stays Idle (no eager nested walk).
     dialog.update(visual, |dialog, cx| {
         dialog.set_expression("response".into(), cx);
         dialog.evaluate(cx);
@@ -1871,6 +2014,7 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
     let parsed: Value = serde_json::from_str(&copied_json).unwrap();
     assert_eq!(parsed, json!({ "status": 200, "user": { "name": "Ada" } }));
 
+    // Raw copies the adapter's original result unchanged.
     dialog.update(visual, |dialog, cx| {
         dialog.set_view(ResultView::Raw, cx);
         dialog.copy_result(cx);
@@ -1879,6 +2023,123 @@ fn evaluate_dialog_supports_tree_json_highlighting_raw_and_clipboard_copy(cx: &m
         visual.read_from_clipboard().and_then(|c| c.text()),
         Some("{'status': 200, 'user': {'name': 'Ada'}}".to_owned())
     );
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_refuses_non_plain_json_flags_truncation_and_discards_mid_walk_step(
+    cx: &mut TestAppContext,
+) {
+    use socode_core::code::dap::{JsonRepresentation, looks_truncated};
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut line = 10;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1000 + line, "name": "work", "line": line, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "point_obj" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "Point(x=1, y=2)",
+                            "type": "Point",
+                            "variablesReference": 610,
+                        }),
+                    ),
+                    "step_mid_walk" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'nested': {'k': 1}}",
+                            "type": "dict",
+                            "variablesReference": 620,
+                        }),
+                    ),
+                    "long_str" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "'prefix of a very long value...",
+                            "type": "str",
+                            "variablesReference": 0,
+                        }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    620 => {
+                        line += 1;
+                        peer.event("continued", json!({ "threadId": 1 }));
+                        peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'nested'", "value": "{'k': 1}", "type": "dict", "variablesReference": 621 },
+                            ] }),
+                        );
+                    }
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let _model = model_of(&session, visual).unwrap();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
 
     // Arbitrary class instance: JSON view is refused immediately; Raw unchanged.
     dialog.update(visual, |dialog, cx| {
@@ -2132,153 +2393,275 @@ fn evaluate_dialog_supports_multiline_expressions_and_surfaces_adapter_refusals(
 }
 
 #[gpui::test]
-fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestAppContext) {
-    const OTHER_PROJECT: &str = "/work/another-project";
+fn console_evaluation_stays_available_while_running_and_prints_late_answers_flat(
+    cx: &mut TestAppContext,
+) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let slow_eval = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slow_eval_script = slow_eval.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                }
+                "pause" => {
+                    peer.respond(&message, json!({}));
+                    peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                        { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "running_obj" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'running': True}",
+                            "type": "dict",
+                            "variablesReference": 900,
+                        }),
+                    ),
+                    "slow_expr" => {
+                        slow_eval_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({
+                                "result": "late-answer",
+                                "type": "dict",
+                                "variablesReference": 399,
+                            }),
+                        );
+                    }
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "ok", "type": "str", "variablesReference": 0 }),
+                    ),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
 
+    wait(visual, "running session", |_| {
+        session.state() == SessionState::Running
+    });
+    wait(visual, "model ready", |cx| model_of(&session, cx).is_some());
+    let model = model_of(&session, visual).unwrap();
+
+    // Console input remains available while running, and results stay flat (not expandable).
+    model.read_with(visual, |model, _| {
+        assert!(model.can_console_evaluate());
+        assert!(!model.can_evaluate());
+    });
+    model.update(visual, |model, cx| model.evaluate("running_obj".into(), cx));
+    wait(visual, "running console result", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "{'running': True}")
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let line = model
+            .console
+            .iter()
+            .find(|line| line.text.as_ref() == "{'running': True}")
+            .unwrap();
+        assert!(
+            line.evaluation.is_none(),
+            "console results arriving while running must stay flat and non-expandable"
+        );
+    });
+
+    // Pause, evaluate slow_expr, and switch frames immediately: late answer prints flat.
+    session.threads().unwrap();
+    assert!(visual.update(|_, cx| sessions::act(Control::Pause, cx)));
+    wait(visual, "paused", |_| stopped_on(&session, 10));
+    model.update(visual, |model, cx| model.evaluate("slow_expr".into(), cx));
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx)
+    });
+    wait(visual, "slow_expr answered by adapter", |_| {
+        slow_eval.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    wait(visual, "late answer printed flat", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "late-answer")
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let late = model
+            .console
+            .iter()
+            .find(|line| line.text.as_ref() == "late-answer")
+            .unwrap();
+        assert!(
+            late.evaluation.is_none(),
+            "late console answer must be flat text without a variable reference"
+        );
+    });
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn watches_wait_for_pause_avoid_repeats_expand_and_refresh_on_step_and_frame(
+    cx: &mut TestAppContext,
+) {
     let (window, mut visual, _) = shell(cx);
     let visual = &mut visual;
     app(visual, |cx| {
         watches::clear(PROJECT, cx);
-        watches::clear(OTHER_PROJECT, cx);
-    });
-
-    // Add a watch while the session is still running: must NOT evaluate until stopped.
-    app(visual, |cx| {
         assert!(watches::add(PROJECT, "counter".into(), cx));
-        assert!(watches::add(OTHER_PROJECT, "secret_other".into(), cx));
     });
 
     let (_dir, path) = app_file();
     let app_path = path.to_string_lossy().into_owned();
     let watch_calls: Arc<Mutex<Vec<(String, Option<i64>, Option<String>)>>> = Arc::default();
     let watch_calls_script = watch_calls.clone();
-    let request = DebugRequest {
-        adapter: DEBUGPY,
-        kind: RequestKind::Launch,
-        label: "app.py".into(),
-        cwd: PROJECT.into(),
-        arguments: json!({ "program": path, "console": "internalConsole" })
-            .as_object()
-            .unwrap()
-            .clone(),
-    };
-    let (session, script) = services()
-        .dap()
-        .start_scripted(request, Actor::User, move |peer| {
-            let mut launch = None;
-            let mut line = 10;
-            let mut step = 0;
-            let mut mutated = false;
-            while let Some(message) = peer.next() {
-                if message["type"] != json!("request") {
-                    continue;
-                }
-                let arguments = &message["arguments"];
-                match message["command"].as_str().unwrap_or_default() {
-                    "initialize" => peer.respond(
-                        &message,
-                        json!({ "supportsConfigurationDoneRequest": true }),
-                    ),
-                    "launch" => {
-                        launch = Some(message.clone());
-                        peer.event("initialized", json!({}));
-                    }
-                    "configurationDone" => {
-                        peer.respond(&message, json!({}));
-                        peer.respond(launch.as_ref().unwrap(), json!({}));
-                        // Start running first (not stopped) so we can verify no running evals.
-                    }
-                    "pause" => {
-                        peer.respond(&message, json!({}));
-                        peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
-                    }
-                    "threads" => peer.respond(
-                        &message,
-                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
-                    ),
-                    "stackTrace" => peer.respond(
-                        &message,
-                        json!({ "stackFrames": [
-                            { "id": 1000 + line, "name": "work", "line": line, "column": 1,
-                              "source": { "path": app_path } },
-                            { "id": 2, "name": "<module>", "line": 12, "column": 1,
-                              "source": { "path": app_path } },
-                        ] }),
-                    ),
-                    "scopes" => peer.respond(
-                        &message,
-                        json!({ "scopes": [
-                            { "name": "Locals", "variablesReference": 10, "expensive": false },
-                        ] }),
-                    ),
-                    "evaluate" => {
-                        let expr = arguments["expression"].as_str().unwrap().to_owned();
-                        let frame_id = arguments["frameId"].as_i64();
-                        let ctx = arguments["context"].as_str().map(ToOwned::to_owned);
-                        if ctx.as_deref() == Some("watch") {
-                            watch_calls_script
-                                .lock()
-                                .unwrap()
-                                .push((expr.clone(), frame_id, ctx.clone()));
-                        }
-                        match expr.as_str() {
-                            "counter = 500" => {
-                                mutated = true;
-                                peer.respond(
-                                    &message,
-                                    json!({ "result": "None", "type": "NoneType", "variablesReference": 0 }),
-                                );
-                            }
-                            "counter" => peer.respond(
-                                &message,
-                                json!({
-                                    "result": format!("{}", if mutated { 500 } else if frame_id == Some(2) { 99 } else { step + 1 }),
-                                    "type": "int",
-                                    "variablesReference": 0,
-                                }),
-                            ),
-                            "payload" => peer.respond(
-                                &message,
-                                json!({
-                                    "result": "{'ok': True}",
-                                    "type": "dict",
-                                    "variablesReference": 700,
-                                    "namedVariables": 1,
-                                }),
-                            ),
-                            "missing_var" => {
-                                peer.refuse(&message, "NameError: name 'missing_var' is not defined")
-                            }
-                            other => peer.respond(
-                                &message,
-                                json!({ "result": format!("val({other})"), "type": "str", "variablesReference": 0 }),
-                            ),
-                        }
-                    }
-                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
-                        700 => peer.respond(
-                            &message,
-                            json!({ "variables": [
-                                { "name": "'ok'", "value": "True", "type": "bool", "variablesReference": 0 },
-                            ] }),
-                        ),
-                        _ => peer.respond(&message, json!({ "variables": [] })),
-                    },
-                    "next" => {
-                        peer.respond(&message, json!({}));
-                        step += 1;
-                        line += 1;
-                        peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
-                    }
-                    "disconnect" => {
-                        peer.respond(&message, json!({}));
-                        break;
-                    }
-                    _ => peer.respond(&message, json!({})),
-                }
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut line = 10;
+        let mut step = 0;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
             }
-        })
-        .unwrap();
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                }
+                "pause" => {
+                    peer.respond(&message, json!({}));
+                    peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1000 + line, "name": "work", "line": line, "column": 1,
+                          "source": { "path": app_path } },
+                        { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    let expr = arguments["expression"].as_str().unwrap().to_owned();
+                    let frame_id = arguments["frameId"].as_i64();
+                    let ctx = arguments["context"].as_str().map(ToOwned::to_owned);
+                    if ctx.as_deref() == Some("watch") {
+                        watch_calls_script
+                            .lock()
+                            .unwrap()
+                            .push((expr.clone(), frame_id, ctx));
+                    }
+                    match expr.as_str() {
+                        "counter" => peer.respond(
+                            &message,
+                            json!({
+                                "result": format!("{}", if frame_id == Some(2) { 99 } else { step + 1 }),
+                                "type": "int",
+                                "variablesReference": 0,
+                            }),
+                        ),
+                        "payload" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'ok': True}",
+                                "type": "dict",
+                                "variablesReference": 700,
+                                "namedVariables": 1,
+                            }),
+                        ),
+                        _ => peer.respond(
+                            &message,
+                            json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                        ),
+                    }
+                }
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    700 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'ok'", "value": "True", "type": "bool", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "next" => {
+                    peer.respond(&message, json!({}));
+                    step += 1;
+                    line += 1;
+                    peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
 
     wait(visual, "running session", |_| {
         session.state() == SessionState::Running
@@ -2306,20 +2689,12 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
             })
         })
     });
-    // Project isolation: OTHER_PROJECT's watch must not appear or evaluate here.
-    model.read_with(visual, |model, _| {
-        assert!(!model.watch_rows.iter().any(|row| match row {
-            WatchRow::Tree { expression, .. } | WatchRow::Status { expression, .. } => {
-                expression.as_ref() == "secret_other"
-            }
-        }));
-    });
     assert_eq!(
         watch_calls.lock().unwrap().as_slice(),
         &[("counter".to_owned(), Some(1010), Some("watch".to_owned()))]
     );
 
-    // Repeated refreshes at the same stop & frame must NOT re-evaluate the watch.
+    // Repeated refreshes at the same stop & frame must not re-evaluate watches.
     model.update(visual, |model, cx| model.refresh(cx));
     visual.run_until_parked();
     assert_eq!(
@@ -2328,7 +2703,7 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         "watch must not be evaluated repeatedly on the same stop and frame"
     );
 
-    // Add an evaluated expression from the dialog to watches, expand it, and add an error watch.
+    // Add a structured watch from the dialog and expand it.
     visual.simulate_keystrokes("alt-f8");
     visual.run_until_parked();
     let dialog = window
@@ -2378,27 +2753,7 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         })
     });
 
-    // Adding an error watch surfaces inline without setting notice or breaking the session.
-    model.update(visual, |model, cx| {
-        assert!(model.add_watch("missing_var".into(), cx));
-    });
-    wait(visual, "watch error row", |cx| {
-        model.read_with(cx, |model, _| {
-            model.watch_rows.iter().any(|row| {
-                matches!(
-                    row,
-                    WatchRow::Status { expression, text, is_error: true, .. }
-                        if expression.as_ref() == "missing_var" && text.contains("NameError")
-                )
-            })
-        })
-    });
-    model.read_with(visual, |model, _| {
-        assert!(model.notice.is_none());
-    });
-    assert!(session.state().stop().is_some());
-
-    // Step refreshes watches; frame change refreshes watches in the new frame.
+    // Step and frame switch both refresh watches.
     assert!(visual.update(|_, cx| sessions::act(Control::StepOver, cx)));
     wait(visual, "stepped to 11", |_| stopped_on(&session, 11));
     wait(visual, "counter refreshed after step", |cx| {
@@ -2412,7 +2767,6 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
             })
         })
     });
-
     model.update(visual, |model, cx| {
         model.select_frame(session.id(), 1, 2, cx)
     });
@@ -2428,8 +2782,151 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         })
     });
 
-    // Repl mutation does not automatically re-evaluate watches; manual refresh updates them.
-    let before_repl_watches = watch_calls.lock().unwrap().len();
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::persist_now(cx);
+    });
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn watches_handle_errors_manual_refresh_and_late_answers(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        assert!(watches::add(PROJECT, "counter".into(), cx));
+    });
+
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let watch_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let watch_calls_script = watch_calls.clone();
+    let old_watch_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let old_watch_answered_script = old_watch_answered.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut mutated = false;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                        { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    let expr = arguments["expression"].as_str().unwrap();
+                    let frame_id = arguments["frameId"].as_i64();
+                    if arguments["context"].as_str() == Some("watch") {
+                        watch_calls_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    match expr {
+                        "counter = 500" => {
+                            mutated = true;
+                            peer.respond(
+                                &message,
+                                json!({ "result": "None", "type": "NoneType", "variablesReference": 0 }),
+                            );
+                        }
+                        "counter" => peer.respond(
+                            &message,
+                            json!({
+                                "result": if mutated { "500" } else { "1" },
+                                "type": "int",
+                                "variablesReference": 0,
+                            }),
+                        ),
+                        "missing_var" => {
+                            peer.refuse(&message, "NameError: name 'missing_var' is not defined")
+                        }
+                        "watch_expr" if frame_id == Some(1010) => {
+                            old_watch_answered_script
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                            peer.respond(
+                                &message,
+                                json!({ "result": "from_frame_1010", "type": "str", "variablesReference": 0 }),
+                            );
+                        }
+                        "watch_expr" => peer.respond(
+                            &message,
+                            json!({ "result": "from_frame_2", "type": "str", "variablesReference": 0 }),
+                        ),
+                        _ => peer.respond(
+                            &message,
+                            json!({ "result": "ok", "type": "str", "variablesReference": 0 }),
+                        ),
+                    }
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+    wait(visual, "initial counter watch", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, row, .. } if expression.as_ref() == "counter" && row.value.as_ref() == "1")
+            })
+        })
+    });
+
+    // Error watch surfaces inline without setting notice or disturbing the session.
+    model.update(visual, |model, cx| {
+        assert!(model.add_watch("missing_var".into(), cx));
+    });
+    wait(visual, "watch error row", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Status { expression, text, is_error: true, .. }
+                        if expression.as_ref() == "missing_var" && text.contains("NameError")
+                )
+            })
+        })
+    });
+    model.read_with(visual, |model, _| assert!(model.notice.is_none()));
+    assert!(session.state().stop().is_some());
+
+    // Repl mutation does not auto-re-evaluate watches; manual refresh updates them.
+    let before_repl = watch_calls.load(std::sync::atomic::Ordering::SeqCst);
     model.update(visual, |model, cx| {
         model.evaluate("counter = 500".into(), cx)
     });
@@ -2443,8 +2940,8 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
     });
     visual.run_until_parked();
     assert_eq!(
-        watch_calls.lock().unwrap().len(),
-        before_repl_watches,
+        watch_calls.load(std::sync::atomic::Ordering::SeqCst),
+        before_repl,
         "Repl evaluation must not automatically re-evaluate watches"
     );
     model.update(visual, |model, cx| model.force_refresh_watches(cx));
@@ -2460,7 +2957,133 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         })
     });
 
-    // Edit, remove, and add a multiline watch with leading indentation; verify persistence.
+    // Late watch answer from frame 1010 arriving after switching to frame 2 does not overwrite frame 2.
+    model.update(visual, |model, cx| {
+        assert!(model.add_watch("watch_expr".into(), cx));
+    });
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx);
+    });
+    wait(visual, "old watch answered by adapter", |_| {
+        old_watch_answered.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    wait(visual, "new frame watch value", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "watch_expr" && row.value.as_ref() == "from_frame_2"
+                )
+            })
+        })
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        assert!(
+            !model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { row, .. } if row.value.as_ref() == "from_frame_1010")
+            }),
+            "late watch answer from old frame must not overwrite new frame"
+        );
+    });
+
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::persist_now(cx);
+    });
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn watches_persist_with_multiline_indentation_and_isolate_projects(cx: &mut TestAppContext) {
+    const OTHER_PROJECT: &str = "/work/another-project";
+
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::clear(OTHER_PROJECT, cx);
+        assert!(watches::add(PROJECT, "counter".into(), cx));
+        assert!(watches::add(PROJECT, "removable".into(), cx));
+        assert!(watches::add(PROJECT, "to_edit".into(), cx));
+        assert!(watches::add(OTHER_PROJECT, "secret_other".into(), cx));
+    });
+
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    let expr = arguments["expression"].as_str().unwrap();
+                    assert_ne!(expr, "secret_other", "other project's watch must not run");
+                    peer.respond(
+                        &message,
+                        json!({ "result": format!("val({expr})"), "type": "str", "variablesReference": 0 }),
+                    );
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+    wait(visual, "initial watches evaluated", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, .. } if expression.as_ref() == "counter")
+            })
+        })
+    });
+    model.read_with(visual, |model, _| {
+        assert!(!model.watch_rows.iter().any(|row| match row {
+            WatchRow::Tree { expression, .. } | WatchRow::Status { expression, .. } => {
+                expression.as_ref() == "secret_other"
+            }
+        }));
+    });
+
     let multiline_watch = "    sum([\n        1,\n        2,\n    ])";
     model.update(visual, |model, cx| {
         assert!(model.edit_watch(2, "edited_expr".into(), cx));
@@ -2513,30 +3136,20 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
+fn session_restart_resets_watches_keeps_console_history_and_expires_references(
     cx: &mut TestAppContext,
 ) {
-    let (window, mut visual, _) = shell(cx);
+    let (_window, mut visual, _) = shell(cx);
     let visual = &mut visual;
-    app(visual, |cx| watches::clear(PROJECT, cx));
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        assert!(watches::add(PROJECT, "counter".into(), cx));
+    });
 
     let (_dir, path) = app_file();
-    let app_path = path.to_string_lossy().into_owned();
-    let old_watch_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let old_watch_answered_script = old_watch_answered.clone();
-    let request = DebugRequest {
-        adapter: DEBUGPY,
-        kind: RequestKind::Launch,
-        label: "app.py".into(),
-        cwd: PROJECT.into(),
-        arguments: json!({ "program": path, "console": "internalConsole" })
-            .as_object()
-            .unwrap()
-            .clone(),
-    };
-    let (session, script) = services()
-        .dap()
-        .start_scripted(request, Actor::User, move |peer| {
+    let start_run = |run_number: i64, path: &Path| {
+        let app_path = path.to_string_lossy().into_owned();
+        scripted_session(path, "app.py", move |peer| {
             let mut launch = None;
             while let Some(message) = peer.next() {
                 if message["type"] != json!("request") {
@@ -2546,7 +3159,10 @@ fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
                 match message["command"].as_str().unwrap_or_default() {
                     "initialize" => peer.respond(
                         &message,
-                        json!({ "supportsConfigurationDoneRequest": true }),
+                        json!({
+                            "supportsConfigurationDoneRequest": true,
+                            "supportsTerminateRequest": true,
+                        }),
                     ),
                     "launch" => {
                         launch = Some(message.clone());
@@ -2555,10 +3171,7 @@ fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
                     "configurationDone" => {
                         peer.respond(&message, json!({}));
                         peer.respond(launch.as_ref().unwrap(), json!({}));
-                    }
-                    "pause" => {
-                        peer.respond(&message, json!({}));
-                        peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
                     }
                     "threads" => peer.respond(
                         &message,
@@ -2569,8 +3182,6 @@ fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
                         json!({ "stackFrames": [
                             { "id": 1010, "name": "work", "line": 10, "column": 1,
                               "source": { "path": app_path } },
-                            { "id": 2, "name": "<module>", "line": 12, "column": 1,
-                              "source": { "path": app_path } },
                         ] }),
                     ),
                     "scopes" => peer.respond(
@@ -2579,43 +3190,41 @@ fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
                             { "name": "Locals", "variablesReference": 10, "expensive": false },
                         ] }),
                     ),
-                    "evaluate" => {
-                        let expr = arguments["expression"].as_str().unwrap();
-                        let frame_id = arguments["frameId"].as_i64();
-                        match expr {
-                            "running_obj" => peer.respond(
-                                &message,
-                                json!({
-                                    "result": "{'running': True}",
-                                    "type": "dict",
-                                    "variablesReference": 900,
-                                }),
-                            ),
-                            "first_val" => peer.respond(
-                                &message,
-                                json!({ "result": "123", "type": "int", "variablesReference": 0 }),
-                            ),
-                            "slow_dialog" => peer.respond(
-                                &message,
-                                json!({ "result": "stale_dialog", "type": "str", "variablesReference": 0 }),
-                            ),
-                            "watch_expr" if frame_id == Some(1010) => {
-                                old_watch_answered_script
-                                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                                peer.respond(
-                                    &message,
-                                    json!({ "result": "from_frame_1010", "type": "str", "variablesReference": 0 }),
-                                );
-                            }
-                            "watch_expr" => peer.respond(
-                                &message,
-                                json!({ "result": "from_frame_2", "type": "str", "variablesReference": 0 }),
-                            ),
-                            _ => peer.respond(
-                                &message,
-                                json!({ "result": "ok", "type": "str", "variablesReference": 0 }),
-                            ),
-                        }
+                    "evaluate" => match arguments["expression"].as_str().unwrap() {
+                        "counter" => peer.respond(
+                            &message,
+                            json!({
+                                "result": run_number.to_string(),
+                                "type": "int",
+                                "variablesReference": 0,
+                            }),
+                        ),
+                        "response.data" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Object",
+                                "type": "dict",
+                                "variablesReference": 300,
+                            }),
+                        ),
+                        _ => peer.respond(
+                            &message,
+                            json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                        ),
+                    },
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        300 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "status", "value": "200", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "terminate" => {
+                        peer.respond(&message, json!({}));
+                        peer.event("exited", json!({ "exitCode": 0 }));
+                        peer.event("terminated", json!({}));
                     }
                     "disconnect" => {
                         peer.respond(&message, json!({}));
@@ -2625,117 +3234,100 @@ fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
                 }
             }
         })
-        .unwrap();
+    };
 
-    wait(visual, "running session", |_| {
-        session.state() == SessionState::Running
-    });
-    wait(visual, "model ready", |cx| model_of(&session, cx).is_some());
-    let model = model_of(&session, visual).unwrap();
-
-    // Console input remains available while running, and results are flat (not expandable).
-    model.read_with(visual, |model, _| {
-        assert!(model.can_console_evaluate());
-        assert!(!model.can_evaluate());
-    });
-    model.update(visual, |model, cx| model.evaluate("running_obj".into(), cx));
-    wait(visual, "running console result", |cx| {
-        model.read_with(cx, |model, _| {
-            model
-                .console
-                .iter()
-                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "{'running': True}")
-        })
-    });
-    model.read_with(visual, |model, _| {
-        let line = model
-            .console
-            .iter()
-            .find(|line| line.text.as_ref() == "{'running': True}")
-            .unwrap();
-        assert!(
-            line.evaluation.is_none(),
-            "console results arriving while running must stay flat and non-expandable"
-        );
-    });
-
-    // Pause, evaluate a valid dialog result, then trigger a slow evaluation and switch frames:
-    // the old result must be cleared and replaced by Discarded.
-    session.threads().unwrap();
-    assert!(visual.update(|_, cx| sessions::act(Control::Pause, cx)));
-    wait(visual, "paused", |_| stopped_on(&session, 10));
-
-    visual.simulate_keystrokes("alt-f8");
-    visual.run_until_parked();
-    let dialog = window
-        .update(visual, |shell, _, _| shell.action_dialog_view())
-        .unwrap()
-        .expect("dialog open")
-        .downcast::<EvaluateDialog>()
-        .unwrap();
-    dialog.update(visual, |dialog, cx| {
-        dialog.set_expression("first_val".into(), cx);
-        dialog.evaluate(cx);
-    });
-    wait(visual, "first dialog value", |cx| {
-        dialog.read_with(cx, |dialog, _| {
-            matches!(
-                dialog.outcome(),
-                Some(DialogOutcome::Value { evaluation, .. }) if evaluation.result == "123"
-            )
-        })
-    });
-    dialog.update(visual, |dialog, cx| {
-        dialog.set_expression("slow_dialog".into(), cx);
-        dialog.evaluate(cx);
-    });
-    model.update(visual, |model, cx| {
-        model.select_frame(session.id(), 1, 2, cx)
-    });
-    wait(visual, "dialog discarded notice", |cx| {
-        dialog.read_with(cx, |dialog, _| {
-            matches!(
-                dialog.outcome(),
-                Some(DialogOutcome::Discarded { reason, .. })
-                    if reason.contains("discarded")
-            )
-        })
-    });
-    dialog.read_with(visual, |dialog, _| {
-        assert!(dialog.rows().is_empty(), "old tree rows must be cleared");
-    });
-    dialog.update(visual, |dialog, cx| dialog.close(cx));
-
-    // Late watch answer from frame 1010 arriving after switching to frame 2 must not overwrite frame 2.
-    model.update(visual, |model, cx| {
-        model.select_frame(session.id(), 1, 1010, cx);
-        assert!(model.add_watch("watch_expr".into(), cx));
-    });
-    // Now WatchesChanged has fired and spawned the frame-1010 evaluation; switch to frame 2.
-    model.update(visual, |model, cx| {
-        model.select_frame(session.id(), 1, 2, cx);
-    });
-    wait(visual, "old watch answered by adapter", |_| {
-        old_watch_answered.load(std::sync::atomic::Ordering::SeqCst)
-    });
-    wait(visual, "new frame watch value", |cx| {
+    let (first, first_script) = start_run(1, &path);
+    wait(visual, "first run stopped", |_| stopped_on(&first, 10));
+    let model = model_of(&first, visual).unwrap();
+    wait(visual, "first run watch value", |cx| {
         model.read_with(cx, |model, _| {
             model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, row, .. } if expression.as_ref() == "counter" && row.value.as_ref() == "1")
+            })
+        })
+    });
+    model.update(visual, |model, cx| {
+        model.evaluate("response.data".into(), cx)
+    });
+    wait(visual, "first run structured eval", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
                 matches!(
                     row,
-                    WatchRow::Tree { expression, row, .. }
-                        if expression.as_ref() == "watch_expr" && row.value.as_ref() == "from_frame_2"
+                    ConsoleRow::EvalVar { row, expired: false, .. }
+                        if row.expandable && row.value.as_ref() == "Object"
                 )
             })
         })
     });
-    visual.run_until_parked();
+    let old_path = model.read_with(visual, |model, _| {
+        model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Object" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    model.update(visual, |model, cx| model.toggle(&old_path, cx));
+    wait(visual, "first run expanded eval", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "status")
+            })
+        })
+    });
+
+    // Restart into a second run reusing the tab.
+    visual.update(|_, cx| {
+        let debugger = sessions::debugger(cx).unwrap();
+        debugger.update(cx, |debugger, _| debugger.expect_restart(first.id()));
+    });
+    first.terminate();
+    wait(visual, "first run terminated", |_| {
+        first.state().is_terminated()
+    });
+    let (second, second_script) = start_run(2, &path);
+    wait(visual, "second run stopped", |_| stopped_on(&second, 10));
+    wait(visual, "watch refreshed in restarted session", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, row, expired: false, .. } if expression.as_ref() == "counter" && row.value.as_ref() == "2")
+            })
+        })
+    });
     model.read_with(visual, |model, _| {
         assert!(
-            !model.watch_rows.iter().any(|row| {
-                matches!(row, WatchRow::Tree { row, .. } if row.value.as_ref() == "from_frame_1010")
-            }),
-            "late watch answer from old frame must not overwrite new frame"
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Divider && line.text.as_ref() == "Restarted"),
+            "restart should keep console history under a Restarted divider"
+        );
+        assert!(
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Input && line.text.as_ref() == "response.data"),
+            "console history before restart must be preserved"
+        );
+        assert!(
+            model.console_rows.iter().any(|row| matches!(
+                row,
+                ConsoleRow::EvalVar { row, expired: true, .. }
+                    if row.value.as_ref() == "Object" && !row.expandable && !row.expanded
+            )),
+            "pre-restart evaluation references must be marked expired and collapsed"
+        );
+        assert!(
+            !model.console_rows.iter().any(|row| matches!(
+                row,
+                ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "status"
+            )),
+            "expired pre-restart children must not remain expanded"
         );
     });
 
@@ -2743,5 +3335,461 @@ fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
         watches::clear(PROJECT, cx);
         watches::persist_now(cx);
     });
+    finish(&first, first_script);
+    finish(&second, second_script);
+}
+
+#[gpui::test]
+fn separate_sessions_and_child_session_stay_isolated(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        assert!(watches::add(PROJECT, "who".into(), cx));
+    });
+
+    let (_dir1, path1) = app_file();
+    let app_path1 = path1.to_string_lossy().into_owned();
+    let child_app_path = app_path1.clone();
+    let (child_port, child_adapter) = fake_listening(move |peer| {
+        let mut attach = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "attach" => {
+                    attach = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(attach.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "ChildThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 2010, "name": "child_fn", "line": 10, "column": 1,
+                          "source": { "path": child_app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "who" => peer.respond(
+                        &message,
+                        json!({ "result": "child_val", "type": "str", "variablesReference": 0 }),
+                    ),
+                    "child_obj" => peer.respond(
+                        &message,
+                        json!({ "result": "ChildObj", "type": "dict", "variablesReference": 500 }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    500 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "role", "value": "child", "type": "str", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    let (parent, parent_script) = scripted_session(&path1, "parent.py", move |peer| {
+        let mut launch = None;
+        let mut spawn_child = Some(child_port);
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => {
+                    peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "ParentThread" }] }),
+                    );
+                    if let Some(port) = spawn_child.take() {
+                        peer.request(
+                            "startDebugging",
+                            json!({
+                                "request": "attach",
+                                "configuration": {
+                                    "name": "Subprocess 77",
+                                    "subProcessId": 77,
+                                    "connect": { "host": "127.0.0.1", "port": port },
+                                }
+                            }),
+                        );
+                    }
+                }
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "parent_fn", "line": 10, "column": 1,
+                          "source": { "path": app_path1 } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "who" => peer.respond(
+                        &message,
+                        json!({ "result": "parent_val", "type": "str", "variablesReference": 0 }),
+                    ),
+                    "parent_obj" => peer.respond(
+                        &message,
+                        json!({ "result": "ParentObj", "type": "dict", "variablesReference": 500 }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    500 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "role", "value": "parent", "type": "str", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    // Second independent top-level session on a separate program.
+    let (_dir2, path2) = app_file();
+    let app_path2 = path2.to_string_lossy().into_owned();
+    let (second, second_script) = scripted_session(&path2, "worker.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "WorkerThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 3010, "name": "worker_fn", "line": 10, "column": 1,
+                          "source": { "path": app_path2 } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "who" => peer.respond(
+                        &message,
+                        json!({ "result": "second_val", "type": "str", "variablesReference": 0 }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "parent stopped", |_| stopped_on(&parent, 10));
+    wait(visual, "child session attached", |_| {
+        !parent.children().is_empty()
+    });
+    let child = parent.children().remove(0);
+    wait(visual, "child stopped", |_| stopped_on(&child, 10));
+    wait(visual, "second session stopped", |_| {
+        stopped_on(&second, 10)
+    });
+
+    let model1 = model_of(&parent, visual).unwrap();
+    let model2 = model_of(&second, visual).unwrap();
+
+    // Select the parent explicitly (the newly stopped child auto-focuses in model1).
+    model1.update(visual, |model, cx| model.select_session(parent.id(), cx));
+
+    // Parent and second top-level session have independent watch values and consoles.
+    wait(visual, "parent watch evaluated", |cx| {
+        model1.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, row, .. } if expression.as_ref() == "who" && row.value.as_ref() == "parent_val")
+            })
+        })
+    });
+    wait(visual, "second session watch evaluated", |cx| {
+        model2.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, row, .. } if expression.as_ref() == "who" && row.value.as_ref() == "second_val")
+            })
+        })
+    });
+
+    model1.update(visual, |model, cx| model.evaluate("parent_obj".into(), cx));
+    wait(visual, "parent_obj evaluated", |cx| {
+        model1.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "ParentObj")
+            })
+        })
+    });
+    let parent_obj_path = model1.read_with(visual, |model, _| {
+        model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "ParentObj" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    model1.update(visual, |model, cx| model.toggle(&parent_obj_path, cx));
+    wait(visual, "parent_obj expanded", |cx| {
+        model1.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "role" && row.value.as_ref() == "parent")
+            })
+        })
+    });
+    model2.read_with(visual, |model, _| {
+        assert!(
+            !model
+                .console
+                .iter()
+                .any(|line| line.text.as_ref() == "parent_obj"),
+            "separate top-level session must not share console evaluations"
+        );
+    });
+
+    // Switching model1 to its child subprocess isolates watches and variable references (both use ref 500).
+    model1.update(visual, |model, cx| model.select_session(child.id(), cx));
+    wait(visual, "child watch evaluated", |cx| {
+        model1.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { expression, row, .. } if expression.as_ref() == "who" && row.value.as_ref() == "child_val")
+            })
+        })
+    });
+    model1.update(visual, |model, cx| model.evaluate("child_obj".into(), cx));
+    wait(visual, "child_obj evaluated", |cx| {
+        model1.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "ChildObj")
+            })
+        })
+    });
+    let child_obj_path = model1.read_with(visual, |model, _| {
+        model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "ChildObj" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    model1.update(visual, |model, cx| model.toggle(&child_obj_path, cx));
+    wait(
+        visual,
+        "child_obj expanded without clobbering parent_obj",
+        |cx| {
+            model1.read_with(cx, |model, _| {
+            let has_parent_role = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "role" && row.value.as_ref() == "parent")
+            });
+            let has_child_role = model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "role" && row.value.as_ref() == "child")
+            });
+            has_parent_role && has_child_role
+        })
+        },
+    );
+
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::persist_now(cx);
+    });
+    parent.disconnect();
+    drop(child);
+    finish(&parent, parent_script);
+    finish(&second, second_script);
+    drop(child_adapter);
+}
+
+#[gpui::test]
+fn hover_evaluation_unchanged_for_structured_results(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let hover_calls: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+    let hover_calls_script = hover_calls.clone();
+    let expanded_hover_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let expanded_hover_ref_script = expanded_hover_ref.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportsEvaluateForHovers": true,
+                    }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    let expr = arguments["expression"].as_str().unwrap().to_owned();
+                    let ctx = arguments["context"].as_str().map(ToOwned::to_owned);
+                    hover_calls_script.lock().unwrap().push((expr, ctx));
+                    peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'id': 1, 'name': 'Ada'}",
+                            "type": "dict",
+                            "variablesReference": 800,
+                            "namedVariables": 2,
+                        }),
+                    );
+                }
+                "variables" => {
+                    if arguments["variablesReference"].as_i64() == Some(800) {
+                        expanded_hover_ref_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    peer.respond(&message, json!({ "variables": [] }));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let _model = model_of(&session, visual).unwrap();
+
+    let hover = hover_at("return total + n", &path, visual).unwrap();
+    assert_eq!(
+        hover.markdown,
+        "```python\nn = {'id': 1, 'name': 'Ada'}\n```\n`dict`, while paused\n\n---\n\nWhat the language server says."
+    );
+    assert_eq!(
+        hover_calls.lock().unwrap().as_slice(),
+        &[("n".to_owned(), Some("hover".to_owned()))]
+    );
+    assert!(
+        !expanded_hover_ref.load(std::sync::atomic::Ordering::SeqCst),
+        "hover must not eagerly expand returned variable references"
+    );
+
     finish(&session, script);
 }
