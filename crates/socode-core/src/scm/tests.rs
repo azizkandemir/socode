@@ -1477,6 +1477,163 @@ fn fetch_downloads_remote_commits_without_moving_the_branch() {
 }
 
 #[test]
+fn update_branch_fast_forwards_a_behind_branch_without_touching_head_or_dirty_files() {
+    let (_root, a, b) = two_clones();
+    assert!(git(&b, &["branch", "--track", "local/main", "origin/main"]));
+    assert!(git(&b, &["switch", "-c", "preprod"]));
+    std::fs::write(b.join("shared.txt"), "unstaged local edit\n").unwrap();
+    std::fs::write(b.join("keep.txt"), "staged local edit\n").unwrap();
+    assert!(git(&b, &["add", "keep.txt"]));
+    std::fs::write(b.join("notes.txt"), "untracked\n").unwrap();
+    let head_before = git_stdout(&b, &["rev-parse", "HEAD"]).unwrap();
+
+    std::fs::write(a.join("shared.txt"), "remote update\n").unwrap();
+    std::fs::write(a.join("keep.txt"), "remote keep\n").unwrap();
+    assert!(git(&a, &["commit", "-am", "remote update"]) && git(&a, &["push"]));
+    let remote_tip = git_stdout(&a, &["rev-parse", "HEAD"]).unwrap();
+
+    update_branch(&b, "main").unwrap();
+    update_branch(&b, "local/main").unwrap();
+
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
+        remote_tip
+    );
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/remotes/origin/main"]).unwrap(),
+        remote_tip
+    );
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/local/main"]).unwrap(),
+        remote_tip
+    );
+    assert_eq!(git_head_branch(&b).as_deref(), Some("preprod"));
+    assert_eq!(git_stdout(&b, &["rev-parse", "HEAD"]).unwrap(), head_before);
+    assert_eq!(
+        std::fs::read_to_string(b.join("shared.txt")).unwrap(),
+        "unstaged local edit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("keep.txt")).unwrap(),
+        "staged local edit\n"
+    );
+    assert_eq!(
+        git_stdout(&b, &["diff", "--cached", "--name-only"]).as_deref(),
+        Some("keep.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "untracked\n"
+    );
+}
+
+#[test]
+fn update_branch_succeeds_without_moving_when_up_to_date_or_ahead_only() {
+    let (_root, _a, b) = two_clones();
+    assert!(git(&b, &["switch", "-c", "preprod"]));
+    let initial = git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap();
+
+    update_branch(&b, "main").unwrap();
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
+        initial
+    );
+
+    assert!(git(&b, &["switch", "main"]));
+    std::fs::write(b.join("local.txt"), "only local\n").unwrap();
+    assert!(git(&b, &["add", "local.txt"]) && git(&b, &["commit", "-m", "local only"]));
+    let ahead_tip = git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap();
+    assert!(git(&b, &["switch", "preprod"]));
+
+    update_branch(&b, "main").unwrap();
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
+        ahead_tip
+    );
+}
+
+#[test]
+fn update_branch_rejects_a_diverged_branch_without_moving_it() {
+    let (_root, a, b) = two_clones();
+    std::fs::write(b.join("local.txt"), "local\n").unwrap();
+    assert!(git(&b, &["add", "local.txt"]) && git(&b, &["commit", "-m", "local commit"]));
+    let local_tip = git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap();
+    assert!(git(&b, &["switch", "-c", "preprod"]));
+
+    std::fs::write(a.join("keep.txt"), "remote\n").unwrap();
+    assert!(git(&a, &["commit", "-am", "remote commit"]) && git(&a, &["push"]));
+    let remote_tip = git_stdout(&a, &["rev-parse", "HEAD"]).unwrap();
+
+    let error = update_branch(&b, "main").unwrap_err();
+    assert_eq!(
+        error,
+        "‘main’ has local commits its upstream does not have; check it out to update it"
+    );
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
+        local_tip
+    );
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/remotes/origin/main"]).unwrap(),
+        remote_tip
+    );
+}
+
+#[test]
+fn update_branch_requires_an_existing_branch_with_an_upstream() {
+    let (_root, _a, b) = two_clones();
+    assert!(git(&b, &["branch", "local-only"]));
+    assert!(git(&b, &["branch", "--track", "feat/sub", "origin/main"]));
+
+    let no_upstream = update_branch(&b, "local-only").unwrap_err();
+    assert!(no_upstream.contains("local-only"), "{no_upstream}");
+    assert!(no_upstream.contains("upstream"), "{no_upstream}");
+
+    let prefix_only = update_branch(&b, "feat").unwrap_err();
+    assert!(prefix_only.contains("does not exist"), "{prefix_only}");
+
+    assert!(update_branch(&b, "--all").is_err());
+    assert!(update_branch(tmp().path(), "main").is_err());
+}
+
+#[test]
+fn update_branch_refuses_a_branch_checked_out_in_another_worktree() {
+    let (root, a, b) = two_clones();
+    assert!(git(&b, &["switch", "-c", "preprod"]));
+    let wt = root.path().join("wt-main");
+    assert!(git(&b, &["worktree", "add", wt.to_str().unwrap(), "main"]));
+    let before = git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap();
+
+    std::fs::write(a.join("keep.txt"), "remote\n").unwrap();
+    assert!(git(&a, &["commit", "-am", "remote change"]) && git(&a, &["push"]));
+
+    let error = update_branch(&b, "main").unwrap_err();
+    assert!(error.contains("checked out at"), "{error}");
+    assert!(error.contains("wt-main"), "{error}");
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn update_branch_reports_git_error_when_upstream_is_deleted() {
+    let (_root, a, b) = two_clones();
+    assert!(git(&a, &["switch", "-c", "gone"]) && git(&a, &["push", "-u", "origin", "gone"]));
+    fetch(&b).unwrap();
+    assert!(git(&b, &["branch", "--track", "gone", "origin/gone"]));
+    let before = git_stdout(&b, &["rev-parse", "refs/heads/gone"]).unwrap();
+    assert!(git(&a, &["push", "origin", "--delete", "gone"]));
+
+    let error = update_branch(&b, "gone").unwrap_err();
+    assert!(error.contains("couldn't find remote ref"), "{error}");
+    assert_eq!(
+        git_stdout(&b, &["rev-parse", "refs/heads/gone"]).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn rebase_branch_replays_the_current_branch_onto_another() {
     let dir = tmp();
     assert!(init_git_commit(dir.path(), &[("a.txt", "a\n")]));
