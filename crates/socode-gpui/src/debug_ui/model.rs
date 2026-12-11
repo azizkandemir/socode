@@ -626,6 +626,18 @@ impl Model {
         watches::remove(&self.checkout.project, index, cx)
     }
 
+    /// Re-evaluates all watch expressions on demand without waiting for the
+    /// next stop (for example after a Repl evaluation or `set_variable`).
+    pub(super) fn force_refresh_watches(&mut self, cx: &mut Context<Self>) {
+        if !self.can_evaluate() || self.watches.is_empty() || self.frame.is_none() {
+            return;
+        }
+        for entry in &mut self.watches {
+            entry.evaluated_at = None;
+        }
+        self.refresh(cx);
+    }
+
     fn sync_watches(&mut self, cx: &gpui::App) {
         self.watches_project = self.checkout.project.clone();
         let desired = watches::list(&self.checkout.project, cx);

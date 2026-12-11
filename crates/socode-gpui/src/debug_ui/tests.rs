@@ -2168,6 +2168,7 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
             let mut launch = None;
             let mut line = 10;
             let mut step = 0;
+            let mut mutated = false;
             while let Some(message) = peer.next() {
                 if message["type"] != json!("request") {
                     continue;
@@ -2221,10 +2222,17 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
                                 .push((expr.clone(), frame_id, ctx.clone()));
                         }
                         match expr.as_str() {
+                            "counter = 500" => {
+                                mutated = true;
+                                peer.respond(
+                                    &message,
+                                    json!({ "result": "None", "type": "NoneType", "variablesReference": 0 }),
+                                );
+                            }
                             "counter" => peer.respond(
                                 &message,
                                 json!({
-                                    "result": format!("{}", if frame_id == Some(2) { 99 } else { step + 1 }),
+                                    "result": format!("{}", if mutated { 500 } else if frame_id == Some(2) { 99 } else { step + 1 }),
                                     "type": "int",
                                     "variablesReference": 0,
                                 }),
@@ -2420,10 +2428,44 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         })
     });
 
-    // Edit and remove watches, then verify persistence saves ONLY expressions per project.
+    // Repl mutation does not automatically re-evaluate watches; manual refresh updates them.
+    let before_repl_watches = watch_calls.lock().unwrap().len();
+    model.update(visual, |model, cx| {
+        model.evaluate("counter = 500".into(), cx)
+    });
+    wait(visual, "repl mutation done", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "None")
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        watch_calls.lock().unwrap().len(),
+        before_repl_watches,
+        "Repl evaluation must not automatically re-evaluate watches"
+    );
+    model.update(visual, |model, cx| model.force_refresh_watches(cx));
+    wait(visual, "manual watch refresh updated counter", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "counter" && row.value.as_ref() == "500"
+                )
+            })
+        })
+    });
+
+    // Edit, remove, and add a multiline watch with leading indentation; verify persistence.
+    let multiline_watch = "    sum([\n        1,\n        2,\n    ])";
     model.update(visual, |model, cx| {
         assert!(model.edit_watch(2, "edited_expr".into(), cx));
         assert!(model.remove_watch(1, cx));
+        assert!(model.add_watch(multiline_watch.into(), cx));
     });
     wait(visual, "edited watch evaluated", |cx| {
         model.read_with(cx, |model, _| {
@@ -2443,7 +2485,7 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         .expect("project watches persisted");
     assert_eq!(
         saved,
-        json!({ "version": 1, "expressions": ["counter", "edited_expr"] })
+        json!({ "version": 1, "expressions": ["counter", "edited_expr", multiline_watch] })
     );
     let saved_other = visual
         .update(|_, cx| settings::value(OTHER_PROJECT, watches::PAGE, cx))
@@ -2453,11 +2495,14 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         json!({ "version": 1, "expressions": ["secret_other"] })
     );
 
-    // Clear in-memory state and restore from workspace settings.
+    // Clear in-memory state and restore from workspace settings (keeping leading indentation).
     app(visual, |cx| {
         watches::clear(PROJECT, cx);
         watches::restore(PROJECT, cx);
-        assert_eq!(watches::list(PROJECT, cx), ["counter", "edited_expr"]);
+        assert_eq!(
+            watches::list(PROJECT, cx),
+            ["counter", "edited_expr", multiline_watch]
+        );
         assert_eq!(watches::list(OTHER_PROJECT, cx), ["secret_other"]);
         watches::clear(PROJECT, cx);
         watches::clear(OTHER_PROJECT, cx);

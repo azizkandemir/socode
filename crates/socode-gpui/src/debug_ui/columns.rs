@@ -393,9 +393,13 @@ impl DebugTab {
     // Watch Expressions.
 
     fn watch_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (rows, has_project) = {
+        let (rows, has_project, can_refresh) = {
             let model = self.model.read(cx);
-            (model.watch_rows.clone(), !model.checkout.project.is_empty())
+            (
+                model.watch_rows.clone(),
+                !model.checkout.project.is_empty(),
+                model.can_evaluate() && !model.watch_rows.is_empty(),
+            )
         };
         let entity = cx.entity();
         let adding = self.adding_watch.as_ref().map(|(field, _)| field.clone());
@@ -425,19 +429,44 @@ impl DebugTab {
                             .child("Watch"),
                     )
                     .child(
-                        icon_action(
-                            "debug-watch-add",
-                            "Add watch expression",
-                            "plus",
-                            has_project,
-                        )
-                        .debug_selector(|| "debug-watch-add".into())
-                        .tooltip(|_, cx| cx.new(|_| Tip("Add watch expression".into())).into())
-                        .when(has_project, |btn| {
-                            btn.on_click(cx.listener(|this, _, window, cx| {
-                                this.start_add_watch(window, cx);
-                            }))
-                        }),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(
+                                icon_action(
+                                    "debug-watch-refresh",
+                                    "Refresh watches",
+                                    "rotate-ccw",
+                                    can_refresh,
+                                )
+                                .debug_selector(|| "debug-watch-refresh".into())
+                                .tooltip(|_, cx| cx.new(|_| Tip("Refresh watches".into())).into())
+                                .when(can_refresh, |btn| {
+                                    btn.on_click(cx.listener(|this, _, _, cx| {
+                                        this.model.update(cx, |model, cx| {
+                                            model.force_refresh_watches(cx);
+                                        });
+                                    }))
+                                }),
+                            )
+                            .child(
+                                icon_action(
+                                    "debug-watch-add",
+                                    "Add watch expression",
+                                    "plus",
+                                    has_project,
+                                )
+                                .debug_selector(|| "debug-watch-add".into())
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| Tip("Add watch expression".into())).into()
+                                })
+                                .when(has_project, |btn| {
+                                    btn.on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_add_watch(window, cx);
+                                    }))
+                                }),
+                            ),
                     ),
             )
             .children(adding.map(|field| {

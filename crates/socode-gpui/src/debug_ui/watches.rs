@@ -98,16 +98,25 @@ pub(super) fn list(project: &str, cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn normalize_expression(expression: &str) -> Option<String> {
+    if expression.trim().is_empty() {
+        return None;
+    }
+    if expression.contains('\n') {
+        Some(expression.to_owned())
+    } else {
+        Some(expression.trim().to_owned())
+    }
+}
+
 /// Adds a watch expression to `project`. Empty expressions and exact duplicates
 /// are ignored; returns true if the list changed.
 pub(super) fn add(project: &str, expression: String, cx: &mut App) -> bool {
-    if project.is_empty() || expression.trim().is_empty() {
+    let Some(stored) = (!project.is_empty())
+        .then(|| normalize_expression(&expression))
+        .flatten()
+    else {
         return false;
-    }
-    let stored = if expression.contains('\n') {
-        expression
-    } else {
-        expression.trim().to_owned()
     };
     let key = path_key(project);
     let added = {
@@ -132,13 +141,8 @@ pub(super) fn edit(project: &str, index: usize, expression: String, cx: &mut App
     if project.is_empty() {
         return false;
     }
-    if expression.trim().is_empty() {
+    let Some(stored) = normalize_expression(&expression) else {
         return remove(project, index, cx);
-    }
-    let stored = if expression.contains('\n') {
-        expression
-    } else {
-        expression.trim().to_owned()
     };
     let key = path_key(project);
     let changed = {
@@ -225,11 +229,10 @@ fn parse_json(saved: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
     {
-        if let Some(expr) = item.as_str().map(str::trim)
-            && !expr.is_empty()
-            && !expressions.iter().any(|known| known == expr)
+        if let Some(expr) = item.as_str().and_then(normalize_expression)
+            && !expressions.iter().any(|known| known == &expr)
         {
-            expressions.push(expr.to_owned());
+            expressions.push(expr);
         }
     }
     expressions
@@ -276,11 +279,15 @@ mod tests {
 
     #[test]
     fn parses_expressions_and_ignores_runtime_fields() {
+        let multiline = "    sum([\n        1,\n        2,\n    ])";
         let saved = json!({
             "version": 1,
-            "expressions": ["  response.data ", "", "len(items)", "response.data"],
+            "expressions": ["  response.data ", "", "len(items)", "response.data", multiline],
             "values": ["should-be-ignored"],
         });
-        assert_eq!(parse_json(&saved), ["response.data", "len(items)"]);
+        assert_eq!(
+            parse_json(&saved),
+            ["response.data", "len(items)", multiline]
+        );
     }
 }

@@ -827,13 +827,15 @@ or the toolbar button opens the Evaluate Expression modal, prefilling from the f
 editor's selection without evaluating on open, sharing the session's expression history,
 and accepting multiline expressions (`Enter` inserts a newline; `Cmd+Enter` /
 `Ctrl+Enter` evaluates verbatim). Structured results render in **Tree** (lazy DAP
-variable tree), **JSON** (syntax-highlighted with `editor_syntax`, offered only when the
-result is valid JSON or plain DAP data via `dap::evaluation_to_json` without running
-extra expressions), and **Raw** (unchanged adapter text) views with full-representation
-copying. Watch expressions evaluate with `EvaluateContext::Watch` on breakpoint stops,
-steps, frame switches and newly paused sessions (never while running, and once per
-stop and frame), render structured results via `VarTree`, show errors inline on their
-row, and persist expression strings only per project under `debug-watches`.
+variable tree), **JSON** (built on demand when opened, syntax-highlighted with
+`editor_syntax`, offered only when the result is valid JSON or strictly plain DAP
+containers via `dap::evaluation_to_json_at_epoch` without running extra expressions),
+and **Raw** (unchanged adapter text) views with full-representation copying. Watch
+expressions evaluate with `EvaluateContext::Watch` on breakpoint stops, steps, frame
+switches, newly paused sessions, and when the user clicks **Refresh watches** (never
+while running, and never automatically after a `Repl` evaluation or `set_variable`),
+render structured results via `VarTree`, show errors inline on their row, and persist
+expression strings only per project under `debug-watches`.
 
 **A stop.** The stopped line gets `LineStyle::Execution` with the arrow, a selected frame
 that is another line `LineStyle::Frame`; the file opens at the stop with a history jump
