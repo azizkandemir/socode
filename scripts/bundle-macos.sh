@@ -41,15 +41,19 @@ for native_built in "$native_binary" "$native_helper" "$native_pty_exec"; do
 done
 
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
+# Clear any custom Finder icon from a previous development build before signing;
+# codesign refuses bundles carrying Icon\r or com.apple.FinderInfo detritus.
+rm -f "$native_bundle/Icon"$'\r'
+xattr -d com.apple.FinderInfo "$native_bundle" 2>/dev/null || true
 # Replace the inode atomically so macOS does not reuse an older signature cache.
 cp "$native_binary" "$native_bundle/Contents/MacOS/socode-gpui.next"
 mv -f "$native_bundle/Contents/MacOS/socode-gpui.next" "$native_bundle/Contents/MacOS/socode-gpui"
 # Starts terminal children without fork (crates/socode-core/src/process/pty.rs),
 # found beside the app.
 cp "$native_pty_exec" "$native_bundle/Contents/MacOS/socode-pty-exec"
-# Development builds (any profile other than release) carry their own .icns
-# and omit the production Assets.car / CFBundleIconName so macOS 26+ renders
-# the development icon instead of the Liquid Glass catalog.
+# Development builds (any profile other than release) omit the production
+# Assets.car / CFBundleIconName and ship socode-dev.icns as the fallback icon;
+# the full PNG is applied as a custom Finder icon after signing.
 # SOCodeDevelopmentBuild tells app_icon.rs to keep the bundle icon at run time.
 if [ "$native_profile" = release ]; then
   native_icon_source=crates/socode-gpui/icons/icon.icns
@@ -291,4 +295,31 @@ fi
 # Nested code first: the app's signature seals it.
 native_sign "$native_bundle/Contents/MacOS/socode-pty-exec"
 native_sign "$native_bundle"
+if [ "$native_profile" != release ]; then
+  # Apply the development PNG as a custom Finder icon after signing so macOS 26+
+  # renders the artwork directly without a grey legacy plate or an actool-built
+  # Assets.car. Plain `codesign --verify` still passes; `--strict` rejects the
+  # Icon\r / FinderInfo detritus by design.
+  native_dev_icon_png="$(pwd)/crates/socode-gpui/icons/socode-dev.png"
+  case "$native_bundle" in
+    /*) native_bundle_abs="$native_bundle" ;;
+    *) native_bundle_abs="$(pwd)/$native_bundle" ;;
+  esac
+  if ! osascript -l JavaScript - "$native_dev_icon_png" "$native_bundle_abs" >/dev/null <<'JXA'
+ObjC.import("AppKit");
+function run(argv) {
+  var image = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  if (image.isNil()) {
+    throw new Error("Cannot load development icon image: " + argv[0]);
+  }
+  if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, argv[1], 0)) {
+    throw new Error("NSWorkspace.setIcon failed for: " + argv[1]);
+  }
+}
+JXA
+  then
+    echo "Failed to apply custom development icon ($native_dev_icon_png) to $native_bundle." >&2
+    exit 1
+  fi
+fi
 printf 'App: %s\n' "$native_bundle"

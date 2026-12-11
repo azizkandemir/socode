@@ -79,6 +79,7 @@ test(
 
     const app = join(profileDir, `${appName}.app`);
     const resources = join(app, "Contents/Resources");
+    assert.equal(await exists(join(app, "Icon\r")), true);
     assert.equal(await exists(join(resources, "socode-dev.icns")), true);
     assert.equal(await exists(join(resources, "socode.icns")), false);
     assert.equal(await exists(join(resources, "Assets.car")), false);
@@ -99,6 +100,7 @@ test(
     for (const variant of helperVariants) {
       const helperApp = join(app, "Contents/Frameworks", `${appName} Helper${variant}.app`);
       const helperRes = join(helperApp, "Contents/Resources");
+      assert.equal(await exists(join(helperApp, "Icon\r")), false);
       assert.equal(await exists(join(helperRes, "socode-dev.icns")), true);
       assert.equal(await exists(join(helperRes, "socode.icns")), false);
       assert.deepEqual(await readFile(join(helperRes, "socode-dev.icns")), expectedDevIcns);
@@ -106,12 +108,21 @@ test(
       assert.match(helperPlist, /<key>CFBundleIconFile<\/key><string>socode-dev\.icns<\/string>/);
     }
 
-    runCommand("codesign", ["--verify", "--deep", "--strict", app]);
+    runCommand("codesign", ["--verify", app]);
+    const strict = spawnSync("codesign", ["--verify", "--deep", "--strict", app], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.notEqual(strict.status, 0);
+    assert.match(
+      (strict.stdout ?? "") + (strict.stderr ?? ""),
+      /resource fork, Finder information, or similar detritus not allowed/,
+    );
   },
 );
 
 test(
-  "repeated development packaging removes stale production icon resources",
+  "repeated development packaging cleans stale resources and reapplies the custom icon",
   { skip: !isMac },
   async (t) => {
     const { targetRoot, profileDir, cefDir } = await setupTarget(t, "native-dev");
@@ -122,12 +133,14 @@ test(
     await writeFile(join(resources, "socode.icns"), "stale-prod-icns");
     await writeFile(join(resources, "Assets.car"), "stale-prod-assets");
 
-    bundle("native-dev", targetRoot, cefDir, { appName, dataMode: "dev-data" });
-
-    assert.equal(await exists(join(resources, "socode-dev.icns")), true);
-    assert.equal(await exists(join(resources, "socode.icns")), false);
-    assert.equal(await exists(join(resources, "Assets.car")), false);
-    runCommand("codesign", ["--verify", "--deep", "--strict", app]);
+    for (let run = 0; run < 3; run += 1) {
+      bundle("native-dev", targetRoot, cefDir, { appName, dataMode: "dev-data" });
+      assert.equal(await exists(join(app, "Icon\r")), true);
+      assert.equal(await exists(join(resources, "socode-dev.icns")), true);
+      assert.equal(await exists(join(resources, "socode.icns")), false);
+      assert.equal(await exists(join(resources, "Assets.car")), false);
+      runCommand("codesign", ["--verify", app]);
+    }
   },
 );
 
@@ -141,9 +154,11 @@ test(
     const resources = join(app, "Contents/Resources");
     await mkdir(resources, { recursive: true });
     await writeFile(join(resources, "socode-dev.icns"), "stale-dev-icns");
+    await writeFile(join(app, "Icon\r"), "");
 
     bundle("release", targetRoot, cefDir, { appName, dataMode: "installed-data" });
 
+    assert.equal(await exists(join(app, "Icon\r")), false);
     assert.equal(await exists(join(resources, "socode.icns")), true);
     assert.equal(await exists(join(resources, "Assets.car")), true);
     assert.equal(await exists(join(resources, "socode-dev.icns")), false);
