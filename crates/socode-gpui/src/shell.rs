@@ -28,6 +28,7 @@ mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
 mod classic_surfaces;
+mod clone;
 #[cfg(test)]
 #[path = "code_insight/shell_tests.rs"]
 mod code_insight_tests;
@@ -161,6 +162,7 @@ actions!(
         NewCodex,
         NewClaude,
         OpenProject,
+        CloneRepository,
         CloseTab,
         CloseAllTabs,
         ArchiveSession,
@@ -906,6 +908,7 @@ pub(crate) struct Shell {
     removing_worktrees: HashMap<String, socode_core::worktree::remove::Removing>,
     /// The Create/Delete Worktree dialogs, kept-branch cards and open switchers.
     worktree_ui: worktree_dialog::WorktreeUi,
+    clone_dialog: Option<clone::OpenClone>,
     /// Each open rail project's worktrees, read in the background.
     rail_worktrees: project_rail_worktrees::RailWorktrees,
     spaces_start: usize,
@@ -1319,6 +1322,7 @@ impl Shell {
             worktree_creates: Default::default(),
             removing_worktrees: HashMap::new(),
             worktree_ui: Default::default(),
+            clone_dialog: None,
             rail_worktrees: Default::default(),
             spaces_start: 0,
             spaces_nudge: None,
@@ -5970,6 +5974,9 @@ impl Shell {
                     MenuAction::new("open-project", "Open folder…")
                         .icon("folder-add")
                         .into(),
+                    MenuAction::new("clone-repository", "Clone repository…")
+                        .icon("git-branch")
+                        .into(),
                     MenuAction::new("archived-projects", "Archived projects…")
                         .icon("archive")
                         .into(),
@@ -6304,6 +6311,7 @@ impl Shell {
             MenuTarget::Folder(folder) => self.run_folder_menu(folder, action, window, cx),
             MenuTarget::ProjectRailAdd => match action {
                 "open-project" => self.open_project(cx),
+                "clone-repository" => self.open_clone_dialog(window, cx),
                 "archived-projects" => {
                     self.open_archive(None, Some(crate::archive_view::Scope::Projects), window, cx)
                 }
@@ -8524,6 +8532,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &NewClaude, _, cx| this.create(Kind::Claude, cx)))
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
+            .on_action(cx.listener(|this, _: &CloneRepository, window, cx| {
+                this.open_clone_dialog(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 // A pinned tab stays put: ⌘W only closes what sits inside
                 // it, a dock terminal, a review file or one pane of a split.
@@ -8878,6 +8889,7 @@ impl Render for Shell {
             .children(self.search_modal(window, cx))
             .children(self.close_session_modal(window, cx))
             .children(self.worktree_modals(window, cx))
+            .children(self.clone_modal(window, cx))
             .children(self.start_card_modal(window, cx))
             .children(self.send_kanban_overlay(cx))
             .children(self.folder_picker_popover(window, cx))

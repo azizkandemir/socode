@@ -203,6 +203,9 @@ impl Shell {
         add("Project", "Open Project…", "folder-add", || {
             Box::new(OpenProject)
         });
+        add("Project", "Clone Repository…", "git-branch", || {
+            Box::new(CloneRepository)
+        });
         add("Project", "Previous Project", "arrow-left", || {
             Box::new(PreviousProject)
         });

@@ -20,6 +20,7 @@ mod browser;
 mod change_tree;
 mod changes;
 mod chats;
+mod clone_dialog;
 mod code_agent;
 mod code_editor;
 mod code_insight;
