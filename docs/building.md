@@ -12,8 +12,11 @@ scripts/build.sh   # optimized build; on macOS also the SOCode.app bundle
 
 On macOS, `scripts/build.sh` produces `crates/socode-gpui/target/release/SOCode.app`
 and `scripts/dev.sh` produces `crates/socode-gpui/target/native-dev/SOCode Dev.app`
-with the development icon (`crates/socode-gpui/icons/socode-dev.icns`;
-regenerate from `socode-dev.png` with `scripts/dev-icon.sh`).
+with the development icon (`crates/socode-gpui/icons/socode-dev.png` applied as
+a custom Finder icon after signing, with `socode-dev.icns` as fallback;
+regenerate the `.icns` with `scripts/dev-icon.sh`). Because of the custom
+Finder icon, `codesign --verify --deep --strict` fails on development bundles
+by design while plain `codesign --verify` passes.
 Builds are signed with the local certificate `scripts/signing-cert.sh` makes
 (run it once), or ad hoc when it is missing. They are not notarized, and the
 app does not update itself: rebuild to update.
