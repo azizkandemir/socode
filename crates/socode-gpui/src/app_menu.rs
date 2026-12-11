@@ -145,6 +145,8 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Sidebar Appearance…", SidebarAppearance),
         ]),
         Menu::new("Git").items([
+            MenuItem::action("Clone Repository…", CloneRepository),
+            MenuItem::separator(),
             MenuItem::action("Commit…", GitCommit),
             MenuItem::action("New Pull Request…", GitNewPullRequest),
             MenuItem::action("Update Project", GitUpdate),
