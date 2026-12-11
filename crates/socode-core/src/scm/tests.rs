@@ -2604,3 +2604,55 @@ fn a_rebase_names_its_sides_and_goes_on_after_each_resolution() {
         "one\nsecond\nthree\n"
     );
 }
+
+#[test]
+fn ignoring_locally_hides_exactly_the_named_untracked_files() {
+    let dir = repo_with_changes();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes/mine [1].txt"), "x\n").unwrap();
+    std::fs::write(root.join("notes/mine 11.txt"), "x\n").unwrap();
+    std::fs::write(root.join("#draft.txt"), "x\n").unwrap();
+    let untracked = |root: &Path| -> Vec<String> {
+        index(root)
+            .files
+            .into_iter()
+            .filter(|f| f.status == "untracked")
+            .map(|f| f.relative)
+            .collect()
+    };
+    assert_eq!(untracked(root).len(), 3);
+    let chosen = ["notes/mine [1].txt".to_string(), "#draft.txt".to_string()];
+    ignore_locally(root, &chosen).unwrap();
+    assert_eq!(
+        untracked(root),
+        ["notes/mine 11.txt"],
+        "the name is no pattern"
+    );
+    let exclude = root.join(".git/info/exclude");
+    let text = std::fs::read_to_string(&exclude).unwrap();
+    assert!(
+        text.ends_with("/notes/mine \\[1].txt\n/#draft.txt\n"),
+        "{text}"
+    );
+    // Asking again adds nothing, and nothing is committed or shared.
+    ignore_locally(root, &chosen).unwrap();
+    assert_eq!(std::fs::read_to_string(&exclude).unwrap(), text);
+    assert!(!root.join(".gitignore").exists());
+    // From a folder inside the repository, names are relative to that folder.
+    ignore_locally(&root.join("notes"), &["mine 11.txt".to_string()]).unwrap();
+    assert!(untracked(root).is_empty());
+    assert_eq!(
+        ignore_locally(root, &["../out.txt".to_string()]).unwrap_err(),
+        "Invalid path"
+    );
+    // A folder goes with everything in it, what is added later included.
+    std::fs::create_dir_all(root.join("scratch/deep")).unwrap();
+    std::fs::write(root.join("scratch/deep/one.txt"), "x\n").unwrap();
+    ignore_locally(root, &["scratch/".to_string()]).unwrap();
+    std::fs::write(root.join("scratch/two.txt"), "x\n").unwrap();
+    assert!(untracked(root).is_empty());
+    assert!(std::fs::read_to_string(&exclude)
+        .unwrap()
+        .ends_with("/scratch/\n"));
+}

@@ -17,7 +17,10 @@ use gpui::{
     MouseButton, MouseDownEvent, Point, PromptLevel, Role, SharedString, Subscription, Window,
     actions, div, list, prelude::*, px, rgb,
 };
-use socode_core::files::{self, DirEntry, NameIssueKind, Severity};
+use socode_core::{
+    files::{self, DirEntry, NameIssueKind, Severity},
+    scm,
+};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -1126,6 +1129,42 @@ impl Explorer {
         );
     }
 
+    /// Git does not track this file yet, or something in this folder.
+    fn has_untracked(&self, target: &Target, cx: &App) -> bool {
+        let git = self.git.read(cx);
+        if !target.is_dir {
+            return git.statuses.files.get(&target.path).map(String::as_str) == Some("untracked");
+        }
+        let inside = format!("{}/", target.path);
+        git.index.as_ref().is_some_and(|index| {
+            index
+                .files
+                .iter()
+                .any(|file| file.status == "untracked" && file.path.starts_with(&inside))
+        })
+    }
+    /// Hides the file, or the folder with everything in it, from Git in this
+    /// clone only (`.git/info/exclude`, never committed).
+    fn ignore_locally(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(relative) = target
+            .path
+            .strip_prefix(&self.cwd)
+            .map(|rest| rest.trim_start_matches('/'))
+            .filter(|rest| !rest.is_empty())
+        else {
+            return;
+        };
+        let relative = format!("{relative}{}", if target.is_dir { "/" } else { "" });
+        let cwd = self.cwd.clone();
+        self.run(
+            move || scm::ignore_locally(Path::new(&cwd), &[relative]).map(|_| None),
+            Vec::new(),
+            None,
+            window,
+            cx,
+        );
+    }
+
     fn open_menu(
         &mut self,
         target: Target,
@@ -1145,6 +1184,7 @@ impl Explorer {
                 && (paste_parent == c.path || paste_parent.starts_with(&format!("{}/", c.path)))
         });
         let root = target.root;
+        let ignorable = !root && self.has_untracked(&target, cx);
         let sources = if target.is_dir {
             Vec::new()
         } else {
@@ -1190,6 +1230,14 @@ impl Explorer {
                 .into(),
             MenuAction::new("reveal", REVEAL_LABEL).into(),
         ];
+        if ignorable {
+            // After Git History.
+            let at = items.len() - 1;
+            items.insert(
+                at,
+                MenuAction::new("git-ignore", "Ignore Locally (.git/info/exclude)").into(),
+            );
+        }
         if !sources.is_empty() {
             items.extend([
                 MenuItem::Separator,
@@ -1257,6 +1305,7 @@ impl Explorer {
             "rename" => self.start_rename(target.path, window, cx),
             "delete" => self.delete(target.path, window, cx),
             "reveal" => self.reveal(target.path, window, cx),
+            "git-ignore" if !target.root => self.ignore_locally(target, window, cx),
             "git-history" if !target.is_dir => cx.emit(ShowFileHistory {
                 cwd: self.cwd.clone(),
                 path: target.path,
@@ -1970,6 +2019,84 @@ mod tests {
                 assert_eq!(explorer.selected.as_deref(), Some(file.as_str()));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn ignoring_locally_is_offered_for_what_git_does_not_track_and_hides_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&cwd)
+                    .env("GIT_AUTHOR_NAME", "t")
+                    .env("GIT_AUTHOR_EMAIL", "t@t")
+                    .env("GIT_COMMITTER_NAME", "t")
+                    .env("GIT_COMMITTER_EMAIL", "t@t")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(cwd.join("a.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "first"]);
+        std::fs::write(cwd.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(cwd.join("mine.txt"), "x\n").unwrap();
+        std::fs::create_dir_all(cwd.join("scratch")).unwrap();
+        std::fs::write(cwd.join("scratch/note.txt"), "x\n").unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(cwd.clone(), cx));
+                cx.new(|cx| Explorer::new(git, window, cx))
+            })
+            .unwrap()
+        });
+        let settle = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..5 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(300));
+                cx.run_until_parked();
+            }
+        };
+        window
+            .update(cx, |explorer, _, cx| explorer.set_enabled(true, cx))
+            .unwrap();
+        settle(cx);
+        let target = |name: &str, is_dir: bool| Target {
+            path: format!("{cwd}/{name}"),
+            is_dir,
+            root: false,
+        };
+        window
+            .update(cx, |explorer, window, cx| {
+                assert!(explorer.has_untracked(&target("mine.txt", false), cx));
+                assert!(explorer.has_untracked(&target("scratch", true), cx));
+                assert!(!explorer.has_untracked(&target("a.txt", false), cx));
+                explorer.run_action("git-ignore", target("mine.txt", false), window, cx);
+            })
+            .unwrap();
+        settle(cx);
+        window
+            .update(cx, |explorer, window, cx| {
+                assert!(!explorer.has_untracked(&target("mine.txt", false), cx));
+                explorer.run_action("git-ignore", target("scratch", true), window, cx);
+            })
+            .unwrap();
+        settle(cx);
+        window
+            .update(cx, |explorer, _, cx| {
+                assert!(!explorer.has_untracked(&target("scratch", true), cx));
+            })
+            .unwrap();
+        let exclude = std::fs::read_to_string(format!("{cwd}/.git/info/exclude")).unwrap();
+        assert!(exclude.ends_with("/mine.txt\n/scratch/\n"), "{exclude}");
+        assert!(std::path::Path::new(&format!("{cwd}/mine.txt")).exists());
     }
 
     #[gpui::test]

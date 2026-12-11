@@ -2,6 +2,7 @@
 //! As in the earlier desktop app. Synchronous: callers run these on a background executor.
 mod blame;
 mod conflict;
+mod ignore;
 mod landing;
 mod pull_request;
 mod review;
@@ -29,6 +30,7 @@ pub use conflict::{
     abort_conflicts, conflict_sides, conflicts, continue_after_conflicts, resolve_conflict_content,
     resolve_conflict_with, ConflictFile, ConflictOperation, ConflictSides, Conflicts, Continued,
 };
+pub use ignore::ignore_locally;
 pub use landing::{commit_info, CommitInfo, CommitRef, Landing};
 pub(crate) use pull_request::github_enterprise_authenticated;
 pub use pull_request::{
