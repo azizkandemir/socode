@@ -43,9 +43,10 @@ pub(crate) fn status_color(status: &str) -> Option<Hsla> {
 
 fn priority(status: &str) -> u8 {
     match status {
-        "modified" => 3,
-        "deleted" => 2,
-        "added" | "untracked" => 1,
+        "modified" => 4,
+        "deleted" => 3,
+        "untracked" => 2,
+        "added" => 1,
         _ => 0,
     }
 }
@@ -344,6 +345,26 @@ mod tests {
         assert_eq!(map.dirs["/r/a"], "modified");
         assert!(!map.dirs.contains_key("/r"));
         assert_eq!(map.files["/r/a/gone.rs"], "deleted");
+    }
+    #[test]
+    fn folders_prefer_untracked_over_added_in_either_order() {
+        for files in [
+            vec![
+                file("/r/a/staged.rs", "added"),
+                file("/r/a/new.rs", "untracked"),
+            ],
+            vec![
+                file("/r/a/new.rs", "untracked"),
+                file("/r/a/staged.rs", "added"),
+            ],
+        ] {
+            let index = DiffIndex {
+                files,
+                ..Default::default()
+            };
+            let map = status_maps(&index, "/r");
+            assert_eq!(map.dirs["/r/a"], "untracked");
+        }
     }
     #[test]
     fn status_colors_distinguish_each_known_status() {
