@@ -130,8 +130,39 @@ Type `r` then Enter in the terminal to rebuild and restart. The current app stay
 open until the new build succeeds. Ctrl+C stops the app and runner. There is no
 hot reload or automatic rebuild on save.
 
-On macOS, the command packages and launches `SOCode.app`. Other
-platforms launch the executable directly.
+On macOS, the command packages and launches `SOCode Dev.app` with the dedicated
+development icon: `scripts/bundle-macos.sh` applies
+`crates/socode-gpui/icons/socode-dev.png` as a custom Finder icon on the bundle
+after signing (so macOS 26+ renders the full artwork without a grey legacy
+plate) and ships `crates/socode-gpui/icons/socode-dev.icns` as the fallback.
+Development bundles omit the production `Assets.car` catalog and
+`CFBundleIconName`, and ignore the light/dark Dock icon preference at run time
+so they stay distinct from an installed `SOCode.app`. Other platforms launch
+the executable directly.
+
+Because the custom Finder icon adds `Icon\r` and `com.apple.FinderInfo` to the
+bundle directory after signing, `codesign --verify --deep --strict` fails on
+development bundles by design (plain `codesign --verify` passes). Release
+bundles never set a custom Finder icon and remain strictly signed. To remove
+the custom Finder icon by hand (or in Finder: Get Info, select the icon, press
+Delete):
+
+```sh
+rm -f "crates/socode-gpui/target/native-dev/SOCode Dev.app/Icon"$'\r'
+xattr -d com.apple.FinderInfo "crates/socode-gpui/target/native-dev/SOCode Dev.app"
+```
+
+If `crates/socode-gpui/icons/socode-dev.png` is updated, regenerate the fallback
+`.icns` on macOS and commit both files:
+
+```sh
+scripts/dev-icon.sh
+```
+
+If Finder or the Dock briefly shows a previously cached icon for an existing
+`SOCode Dev.app` after updating a checkout, refresh the macOS icon cache
+manually (for example `touch crates/socode-gpui/target/native-dev/SOCode\ Dev.app`
+or `killall Finder Dock`); the build scripts do not reset global icon caches.
 
 ## Build
 
