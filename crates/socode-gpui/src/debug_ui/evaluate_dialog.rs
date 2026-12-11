@@ -531,6 +531,17 @@ impl EvaluateDialog {
     }
 
     pub(super) fn toggle(&mut self, path: &VarPath, cx: &mut Context<Self>) {
+        if let Some(reference) = self
+            .rows
+            .iter()
+            .find(|row| &row.path == path)
+            .map(|row| row.variables_reference)
+            .filter(|reference| *reference > 0)
+            && let Some(DialogOutcome::Value { session, .. }) = &self.outcome
+            && let Some(found) = self.model.read(cx).find_session(*session)
+        {
+            self.tree.forget_reference(&found, reference);
+        }
         self.tree.toggle(path);
         self.rebuild_rows(cx);
         cx.notify();

@@ -1139,6 +1139,13 @@ fn evaluation_keeps_structure_metadata_and_tracks_variable_errors_and_epochs() {
         !seen.iter().any(|line| line.starts_with("failed")),
         "{seen:?}"
     );
+    // Clearing a cached variable error allows retrying the reference within the same stop.
+    session.clear_variable_error(999);
+    assert!(session.cached_variable_error(999, None).is_none());
+    session.refresh(Refresh::Variables(999, None));
+    wait_until("retried variable error", || {
+        session.cached_variable_error(999, None).is_some()
+    });
 
     // Repl evaluation clears cached variables and errors while keeping stop_epoch unchanged.
     session

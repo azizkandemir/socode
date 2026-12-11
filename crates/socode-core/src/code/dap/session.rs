@@ -460,6 +460,14 @@ impl Session {
             .cloned()
     }
 
+    /// Clears cached variable fetch errors for `reference` so collapsing and
+    /// expanding a node again retries the request within the current stop.
+    pub fn clear_variable_error(&self, reference: i64) {
+        lock(&self.cache)
+            .variable_errors
+            .retain(|(known, _), _| *known != reference);
+    }
+
     /// What the debuggee and the debugger printed, oldest first.
     pub fn output(&self) -> Vec<Output> {
         lock(&self.cache).output.iter().cloned().collect()

@@ -548,8 +548,60 @@ impl Model {
     }
 
     pub(super) fn toggle(&mut self, path: &VarPath, cx: &mut Context<Self>) {
+        if let Some((session, reference)) = self.reference_for_path(path) {
+            self.tree.forget_reference(&session, reference);
+        }
         self.tree.toggle(path);
         self.refresh(cx);
+    }
+
+    fn reference_for_path(&self, path: &VarPath) -> Option<(Arc<Session>, i64)> {
+        if let Some(row) = self.var_rows.iter().find(|row| &row.path == path)
+            && row.variables_reference > 0
+        {
+            return Some((self.selected(), row.variables_reference));
+        }
+        if let Some(reference) = self.console_rows.iter().find_map(|entry| match entry {
+            ConsoleRow::EvalVar { row, .. } if &row.path == path && row.variables_reference > 0 => {
+                Some(row.variables_reference)
+            }
+            _ => None,
+        }) {
+            let session = path
+                .first()
+                .and_then(|root| root.as_ref().strip_prefix("$eval:"))
+                .and_then(|id| id.parse::<u64>().ok())
+                .and_then(|id| {
+                    self.console.iter().find_map(|line| {
+                        line.evaluation
+                            .as_ref()
+                            .filter(|eval| eval.id == id)
+                            .and_then(|eval| self.find(eval.session))
+                    })
+                })
+                .unwrap_or_else(|| self.selected());
+            return Some((session, reference));
+        }
+        if let Some((watch_index, reference)) = self.watch_rows.iter().find_map(|entry| match entry
+        {
+            WatchRow::Tree {
+                watch_index, row, ..
+            } if &row.path == path && row.variables_reference > 0 => {
+                Some((*watch_index, row.variables_reference))
+            }
+            _ => None,
+        }) {
+            let session = self
+                .watches
+                .get(watch_index)
+                .and_then(|entry| match &entry.value {
+                    WatchValue::Value { session, .. } => self.find(*session),
+                    _ => None,
+                })
+                .unwrap_or_else(|| self.selected());
+            return Some((session, reference));
+        }
+        None
     }
 
     pub(super) fn show_more(&mut self, path: &VarPath, cx: &mut Context<Self>) {
@@ -1104,14 +1156,12 @@ impl Model {
                 path: path.clone(),
             });
             if expanded {
-                let mut ancestors = HashSet::new();
                 self.tree.push_children(
                     &session,
                     scope.variables_reference,
                     None,
                     &path,
                     1,
-                    &mut ancestors,
                     &mut rows,
                 );
             }

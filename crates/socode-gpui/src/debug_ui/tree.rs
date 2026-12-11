@@ -90,6 +90,16 @@ impl VarTree {
         self.requested.clear();
     }
 
+    pub(super) fn forget_reference(&mut self, session: &Session, reference: i64) {
+        if reference <= 0 {
+            return;
+        }
+        session.clear_variable_error(reference);
+        let id = session.id();
+        self.requested
+            .retain(|(session_id, known, _)| *session_id != id || *known != reference);
+    }
+
     pub(super) fn invalidate_reference(&mut self, session: &Session, reference: i64) {
         let id = session.id();
         self.requested.retain(|(session_id, known, page)| {
@@ -127,7 +137,6 @@ impl VarTree {
         ChildFetch::Loading
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn push_children(
         &mut self,
         session: &Arc<Session>,
@@ -135,7 +144,6 @@ impl VarTree {
         indexed: Option<u64>,
         path: &VarPath,
         depth: usize,
-        ancestors: &mut HashSet<i64>,
         rows: &mut Vec<VarRow>,
     ) {
         let filler = |kind: VarKind, name: String| VarRow {
@@ -159,10 +167,6 @@ impl VarTree {
             return;
         }
         if reference <= 0 {
-            return;
-        }
-        if !ancestors.insert(reference) {
-            rows.push(filler(VarKind::Error, "Circular reference.".into()));
             return;
         }
         let total = indexed.filter(|count| *count > PAGE_SIZE);
@@ -217,7 +221,6 @@ impl VarTree {
                         variable.indexed_children,
                         &child,
                         depth + 1,
-                        ancestors,
                         rows,
                     );
                 }
@@ -232,7 +235,6 @@ impl VarTree {
                 format!("Show more ({} of {total})", pages * PAGE_SIZE),
             ));
         }
-        ancestors.remove(&reference);
     }
 
     /// Appends an evaluation result as a root row and, when expanded and live,
@@ -270,14 +272,12 @@ impl VarTree {
             evaluate_name: None,
         });
         if expanded && let Some(session) = session {
-            let mut ancestors = HashSet::new();
             self.push_children(
                 session,
                 evaluation.variables_reference,
                 evaluation.indexed_children,
                 &path,
                 depth + 1,
-                &mut ancestors,
                 rows,
             );
         }

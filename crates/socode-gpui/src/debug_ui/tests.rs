@@ -1031,6 +1031,8 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
     let drop_ref_script = drop_ref.clone();
     let slow_eval = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slow_eval_script = slow_eval.clone();
+    let flaky_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flaky_failed_script = flaky_failed.clone();
     let request = DebugRequest {
         adapter: DEBUGPY,
         kind: RequestKind::Launch,
@@ -1102,6 +1104,14 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
                                         "namedVariables": 3,
                                     }),
                                 ),
+                                "flaky_obj" => peer.respond(
+                                    &message,
+                                    json!({
+                                        "result": "Flaky",
+                                        "type": "dict",
+                                        "variablesReference": 330,
+                                    }),
+                                ),
                                 "big_list" => peer.respond(
                                     &message,
                                     json!({
@@ -1163,6 +1173,20 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
                                     { "name": "name", "value": "\"John\"", "type": "str", "variablesReference": 0 },
                                 ] }),
                             ),
+                            330 => {
+                                if !flaky_failed_script
+                                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                                {
+                                    peer.refuse(&message, "Temporary adapter error");
+                                } else {
+                                    peer.respond(
+                                        &message,
+                                        json!({ "variables": [
+                                            { "name": "recovered", "value": "True", "type": "bool", "variablesReference": 0 },
+                                        ] }),
+                                    );
+                                }
+                            }
                             320 => {
                                 let start = arguments["start"].as_u64().unwrap_or(0);
                                 let count = arguments["count"].as_u64().unwrap_or(150);
@@ -1237,13 +1261,76 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
             })
         })
     });
+    // Self-referencing nodes can be expanded freely by the user (bounded only by MAX_DEPTH).
     let mut cycle_path = root_path.clone();
     cycle_path.push("self_ref".into());
     model.update(visual, |model, cx| model.toggle(&cycle_path, cx));
-    wait(visual, "cycle notice", |cx| {
+    wait(visual, "expanded self_ref children", |cx| {
         model.read_with(cx, |model, _| {
             model.console_rows.iter().any(|row| {
-                matches!(row, ConsoleRow::EvalVar { row, .. } if row.kind == VarKind::Error && row.name.as_ref() == "Circular reference.")
+                matches!(
+                    row,
+                    ConsoleRow::EvalVar { row, .. }
+                        if row.depth == 2 && row.name.as_ref() == "status" && row.value.as_ref() == "200"
+                )
+            })
+        })
+    });
+    model.read_with(visual, |model, _| {
+        assert!(
+            !model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "Circular reference.")
+            }),
+            "user-driven tree expansion must not block self-referencing nodes"
+        );
+    });
+
+    // A failed variable fetch shows an inline error, and collapsing + expanding retries it.
+    model.update(visual, |model, cx| model.evaluate("flaky_obj".into(), cx));
+    wait(visual, "flaky_obj row", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Flaky")
+            })
+        })
+    });
+    let flaky_path = model.read_with(visual, |model, _| {
+        model
+            .console_rows
+            .iter()
+            .find_map(|row| match row {
+                ConsoleRow::EvalVar { row, .. } if row.value.as_ref() == "Flaky" => {
+                    Some(row.path.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    model.update(visual, |model, cx| model.toggle(&flaky_path, cx));
+    wait(visual, "temporary variable fetch error", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    ConsoleRow::EvalVar { row, .. }
+                        if row.kind == VarKind::Error && row.name.as_ref() == "Temporary adapter error"
+                )
+            })
+        })
+    });
+    // Collapse then expand again: retries the DAP variables request and succeeds.
+    model.update(visual, |model, cx| {
+        model.toggle(&flaky_path, cx);
+        model.toggle(&flaky_path, cx);
+    });
+    wait(visual, "retried variable fetch succeeded", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    ConsoleRow::EvalVar { row, .. }
+                        if row.name.as_ref() == "recovered" && row.value.as_ref() == "True"
+                )
             })
         })
     });
