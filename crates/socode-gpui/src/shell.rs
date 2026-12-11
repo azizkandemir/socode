@@ -5587,7 +5587,13 @@ impl Shell {
                     d.cursor_pointer()
                         .hover(|s| s.bg(content(0.1)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // A second click closes the pane the first one opened.
+                            if selected {
+                                this.set_right_panel_open(false, window, cx);
+                                this.invalidate_chrome(cx);
+                                return;
+                            }
                             this.ensure_right_panel(window, cx);
                             let panel = this.right_panel.clone().unwrap();
                             let previous = panel.read(cx).tab();

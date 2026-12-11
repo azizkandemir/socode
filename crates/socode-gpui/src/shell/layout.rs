@@ -1059,6 +1059,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_diff_stat_opens_changes_and_closes_it_on_the_next_click(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let click = |visual: &mut gpui::VisualTestContext| {
+            visual.refresh().unwrap();
+            let stat = visual.debug_bounds("project-diff-stat").unwrap();
+            visual.simulate_click(stat.center(), Default::default());
+            visual.run_until_parked();
+        };
+        let state = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |shell, _, cx| {
+                    (
+                        shell.workspace.right_panel_open,
+                        shell.right_panel.as_ref().map(|p| p.read(cx).tab()),
+                    )
+                })
+                .unwrap()
+        };
+        assert!(!state(visual).0);
+        click(visual);
+        assert_eq!(state(visual), (true, Some(RightTab::Changes)));
+        click(visual);
+        assert!(!state(visual).0, "the second click closes the pane");
+        click(visual);
+        assert_eq!(state(visual), (true, Some(RightTab::Changes)));
+        // On another tab the click shows Changes instead of closing the pane.
+        window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .right_panel
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |panel, cx| panel.select(RightTab::Files, cx));
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        click(visual);
+        assert_eq!(state(visual), (true, Some(RightTab::Changes)));
+    }
+
+    #[gpui::test]
     fn right_sidebar_width_and_visibility_follow_both_tab_types_and_layouts(
         cx: &mut TestAppContext,
     ) {
