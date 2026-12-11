@@ -48,12 +48,14 @@ pub(crate) fn image(
     if let Some(image) = image {
         img(image)
             .size(px(side))
+            .flex_shrink_0()
             .rounded_full()
             .object_fit(gpui::ObjectFit::Cover)
             .into_any_element()
     } else {
         div()
             .size(px(side))
+            .flex_shrink_0()
             .rounded_full()
             .bg(content(0.12))
             .flex()

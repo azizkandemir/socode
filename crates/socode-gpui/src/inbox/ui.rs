@@ -350,7 +350,7 @@ impl Inbox {
         )
     }
 
-    fn list_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let connected = model::PROVIDERS
             .into_iter()
             .filter(|provider| {
@@ -533,9 +533,16 @@ impl Inbox {
                 } else {
                     self.project_label(&item.project_path)
                 };
+                let author = item.author.login.trim().to_owned();
+                let source_empty = source.is_empty();
                 let attention = attention_label(&item.attention_reason);
+                let row_key = key.clone();
+                let source_key = key.clone();
+                let author_key = key.clone();
+                let label_key = key.clone();
                 div()
                     .id(SharedString::from(format!("inbox-item-{key}")))
+                    .debug_selector(move || format!("inbox-row-{row_key}"))
                     .role(Role::Button)
                     .aria_label(item.title.clone())
                     .px(px(10.))
@@ -607,6 +614,7 @@ impl Inbox {
                                 div()
                                     .min_w_0()
                                     .flex_1()
+                                    .overflow_hidden()
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
@@ -615,14 +623,48 @@ impl Inbox {
                                     .when(!tracker && !item.project_path.is_empty(), |d| {
                                         d.child(self.project_mark(&item.project_path, 12.))
                                     })
-                                    .child(div().min_w_0().truncate().child(source)),
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("inbox-row-source-{source_key}")
+                                            })
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(source),
+                                    )
+                                    .when(!author.is_empty(), |d| {
+                                        let avatar = avatar::image(
+                                            &item.provider,
+                                            &author,
+                                            &item.author.avatar_url,
+                                            12.,
+                                            window,
+                                            cx,
+                                        );
+                                        d.when(!source_empty, |d| {
+                                            d.child(div().flex_shrink_0().child("·"))
+                                        })
+                                        .child(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("inbox-row-author-{author_key}")
+                                                })
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .child(avatar)
+                                                .child(div().min_w_0().truncate().child(author)),
+                                        )
+                                    }),
                             )
-                            .children(
-                                item.labels
-                                    .iter()
-                                    .take(2)
-                                    .map(|label| label_badge(label, true)),
-                            ),
+                            .children(item.labels.iter().take(2).enumerate().map(|(ix, label)| {
+                                let label_key = label_key.clone();
+                                label_badge(label, true).debug_selector(move || {
+                                    format!("inbox-row-label-{label_key}-{ix}")
+                                })
+                            })),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx)))
             })
@@ -3376,7 +3418,7 @@ impl gpui::Render for Inbox {
             self.focus_comment = false;
             window.focus(&self.comment.focus_handle(cx), cx);
         }
-        let list = self.list_view(cx);
+        let list = self.list_view(window, cx);
         let detail = self.detail_view(window, cx);
         div()
             .id("inbox-view")
@@ -3487,11 +3529,17 @@ mod tests {
         item: Item,
         /// Draw the whole detail pane instead.
         detail: bool,
+        /// Draw the list pane instead.
+        list: bool,
     }
     impl Render for Fixture {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let detail = self.detail;
+            let list = self.list;
             self.inbox.update(cx, |inbox, cx| {
+                if list {
+                    return div().size_full().flex().child(inbox.list_view(window, cx));
+                }
                 if detail {
                     return div()
                         .size_full()
@@ -3527,7 +3575,7 @@ mod tests {
                 view.thread = Some(Thread { comments, ..Default::default() });
                 view.rebuild_activity(); view
             });
-            Fixture { inbox, item, detail: false }
+            Fixture { inbox, item, detail: false, list: false }
         })).unwrap());
         draw(window, cx);
         window
@@ -3946,6 +3994,146 @@ mod tests {
                 })
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn list_rows_show_author_without_wrapping_or_crowding_labels(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        let window = fixture(cx);
+        let with_author = Item {
+            provider: "gitlab".into(),
+            kind: "pr".into(),
+            state: "open".into(),
+            repo: "acme/very-long-example-api-service-repository".into(),
+            number: 120,
+            title: "Show author on inbox list rows".into(),
+            author: model::Person {
+                login: "octocat-with-a-very-long-login".into(),
+                avatar_url: String::new(),
+            },
+            labels: vec![
+                model::Label {
+                    name: "frontend".into(),
+                    color: "0e8a16".into(),
+                },
+                model::Label {
+                    name: "priority".into(),
+                    color: "d93f0b".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let without_author = Item {
+            provider: "gitlab".into(),
+            kind: "issue".into(),
+            state: "open".into(),
+            repo: "acme/app".into(),
+            number: 121,
+            title: "Row without an author".into(),
+            labels: vec![model::Label {
+                name: "bug".into(),
+                color: "d93f0b".into(),
+            }],
+            ..Default::default()
+        };
+        const WITH_ROW: &str =
+            "inbox-row-gitlab:acme/very-long-example-api-service-repository:pr:120";
+        const WITHOUT_ROW: &str = "inbox-row-gitlab:acme/app:issue:121";
+        const WITHOUT_AUTHOR: &str = "inbox-row-author-gitlab:acme/app:issue:121";
+        const WITH_SOURCE: &str =
+            "inbox-row-source-gitlab:acme/very-long-example-api-service-repository:pr:120";
+        const WITH_AUTHOR: &str =
+            "inbox-row-author-gitlab:acme/very-long-example-api-service-repository:pr:120";
+        const WITH_LABEL_0: &str =
+            "inbox-row-label-gitlab:acme/very-long-example-api-service-repository:pr:120-0";
+        const WITH_LABEL_1: &str =
+            "inbox-row-label-gitlab:acme/very-long-example-api-service-repository:pr:120-1";
+        assert_eq!(
+            with_author.key(),
+            "gitlab:acme/very-long-example-api-service-repository:pr:120"
+        );
+        assert_eq!(without_author.key(), "gitlab:acme/app:issue:121");
+        window
+            .update(cx, |fixture, _, cx| {
+                fixture.list = true;
+                fixture.inbox.update(cx, |inbox, _| {
+                    inbox.state.source = "gitlab".into();
+                    inbox.state.list_width = 240.;
+                    inbox.snapshot.connections.insert(
+                        "gitlab".into(),
+                        model::Status {
+                            connected: true,
+                            ..Default::default()
+                        },
+                    );
+                    inbox.snapshot.items = vec![with_author.clone(), without_author.clone()];
+                });
+            })
+            .unwrap();
+        draw(window, cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+
+        let check_width = |visual: &mut VisualTestContext, expected_width: f32| {
+            let row_with = visual.debug_bounds(WITH_ROW).expect("row with author");
+            let row_without = visual
+                .debug_bounds(WITHOUT_ROW)
+                .expect("row without author");
+            // Adding the author must not wrap or change row height.
+            assert!(
+                (row_with.size.height - row_without.size.height).abs() < px(1.),
+                "row height changed at {expected_width}px: with={:?} without={:?}",
+                row_with.size.height,
+                row_without.size.height
+            );
+            assert!(
+                visual.debug_bounds(WITHOUT_AUTHOR).is_none(),
+                "empty author renders no author element"
+            );
+            let source = visual.debug_bounds(WITH_SOURCE).expect("source bounds");
+            let author = visual.debug_bounds(WITH_AUTHOR).expect("author bounds");
+            let label0 = visual
+                .debug_bounds(WITH_LABEL_0)
+                .expect("first label bounds");
+            let label1 = visual
+                .debug_bounds(WITH_LABEL_1)
+                .expect("second label bounds");
+            assert!(source.size.width > px(0.));
+            assert!(author.size.width > px(0.));
+            assert!(
+                source.right() < author.left(),
+                "author follows source on the same line: source={source:?} author={author:?}"
+            );
+            assert!(
+                author.right() <= label0.left(),
+                "author does not overlap labels: author={author:?} label={label0:?}"
+            );
+            assert!(
+                label0.right() <= label1.left() && label1.right() <= row_with.right(),
+                "labels stay in place inside row: label0={label0:?} label1={label1:?} row={row_with:?}"
+            );
+            // Source, author, and labels stay on the same horizontal line (no wrapping).
+            assert!(
+                (source.center().y - author.center().y).abs() < px(2.),
+                "source and author share line 3: source={source:?} author={author:?}"
+            );
+            assert!(
+                (author.center().y - label0.center().y).abs() < px(2.),
+                "author and labels share line 3: author={author:?} label={label0:?}"
+            );
+        };
+
+        check_width(visual, 240.);
+
+        window
+            .update(visual, |fixture, _, cx| {
+                fixture.inbox.update(cx, |inbox, _| {
+                    inbox.state.list_width = 420.;
+                });
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        check_width(visual, 420.);
     }
 
     #[test]
