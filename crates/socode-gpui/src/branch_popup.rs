@@ -9,7 +9,10 @@ use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton,
     Role, SharedString, Subscription, Window, div, prelude::*, px, rgb, uniform_list,
 };
-use socode_core::git::{self, Branch, BranchInfo, BranchRow};
+use socode_core::{
+    git::{self, Branch, BranchInfo, BranchRow},
+    scm,
+};
 use std::{collections::HashSet, path::PathBuf};
 
 const ROW: f32 = 28.;
@@ -18,7 +21,7 @@ const BLUE: u32 = 0x60a5fa;
 
 pub(crate) enum PopupEvent {
     Close,
-    /// A branch was created, switched, renamed or deleted.
+    /// A branch was created, switched, updated, renamed or deleted.
     Changed(String),
     Merge(String),
     Rebase(String),
@@ -32,12 +35,14 @@ pub(crate) enum PopupEvent {
 struct Target {
     name: String,
     remote: Option<String>,
+    has_upstream: bool,
 }
 impl Target {
     fn of(row: &BranchRow) -> Self {
         Self {
             name: row.name.clone(),
             remote: row.remote.clone(),
+            has_upstream: row.upstream.is_some(),
         }
     }
     /// `origin/feature` for a remote branch, `feature` for a local one.
@@ -489,7 +494,7 @@ impl BranchPopup {
 
     fn run(
         &mut self,
-        done: &'static str,
+        done: impl Into<String>,
         work: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -499,6 +504,7 @@ impl BranchPopup {
         self.busy = true;
         self.error = None;
         cx.notify();
+        let done = done.into();
         let cwd = self.cwd.clone();
         let task = cx.background_executor().spawn(async move { work(cwd) });
         cx.spawn(async move |this, cx| {
@@ -506,7 +512,7 @@ impl BranchPopup {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => cx.emit(PopupEvent::Changed(done.to_owned())),
+                    Ok(()) => cx.emit(PopupEvent::Changed(done)),
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
@@ -557,26 +563,7 @@ impl BranchPopup {
 
     /// (id, label, enabled) for one branch's actions, after IntelliJ's menu.
     fn branch_actions(&self, target: &Target) -> Vec<(&'static str, String, bool)> {
-        let full = target.full();
-        let current = self.current().map(str::to_owned);
-        let is_current = target.remote.is_none() && current.as_deref() == Some(&target.name);
-        let mut out = vec![
-            ("checkout", "Checkout".to_owned(), !is_current),
-            ("branch", format!("New Branch from ‘{full}’…"), true),
-        ];
-        if let Some(current) = current.filter(|_| !is_current) {
-            out.push(("rebase", format!("Rebase ‘{current}’ onto ‘{full}’"), true));
-            out.push(("merge", format!("Merge ‘{full}’ into ‘{current}’"), true));
-        }
-        if is_current {
-            out.push(("update", "Update Project".to_owned(), true));
-            out.push(("push", "Push…".to_owned(), true));
-        }
-        if target.remote.is_none() {
-            out.push(("rename", "Rename…".to_owned(), true));
-            out.push(("delete", "Delete".to_owned(), !is_current));
-        }
-        out
+        branch_actions_for(target, self.current())
     }
     fn run_branch_action(&mut self, id: &str, cx: &mut Context<Self>) {
         let Mode::Branch(target) = &self.mode else {
@@ -590,6 +577,14 @@ impl BranchPopup {
             "rebase" => cx.emit(PopupEvent::Rebase(full)),
             "merge" => cx.emit(PopupEvent::Merge(full)),
             "update" => cx.emit(PopupEvent::Update),
+            "update-branch" => {
+                let name = target.name;
+                self.run(
+                    format!("Updated ‘{name}’"),
+                    move |cwd| scm::update_branch(&cwd, &name),
+                    cx,
+                );
+            }
             "push" => cx.emit(PopupEvent::Push),
             "rename" => {
                 let old = target.name.clone();
@@ -898,6 +893,31 @@ impl BranchPopup {
     }
 }
 
+/// (id, label, enabled) for one branch's actions, after IntelliJ's menu.
+fn branch_actions_for(target: &Target, current: Option<&str>) -> Vec<(&'static str, String, bool)> {
+    let full = target.full();
+    let is_current = target.remote.is_none() && current == Some(target.name.as_str());
+    let mut out = vec![
+        ("checkout", "Checkout".to_owned(), !is_current),
+        ("branch", format!("New Branch from ‘{full}’…"), true),
+    ];
+    if let Some(current) = current.filter(|_| !is_current) {
+        out.push(("rebase", format!("Rebase ‘{current}’ onto ‘{full}’"), true));
+        out.push(("merge", format!("Merge ‘{full}’ into ‘{current}’"), true));
+    }
+    if is_current {
+        out.push(("update", "Update Project".to_owned(), true));
+        out.push(("push", "Push…".to_owned(), true));
+    } else if target.remote.is_none() && target.has_upstream {
+        out.push(("update-branch", "Update".to_owned(), true));
+    }
+    if target.remote.is_none() {
+        out.push(("rename", "Rename…".to_owned(), true));
+        out.push(("delete", "Delete".to_owned(), !is_current));
+    }
+    out
+}
+
 impl gpui::Render for BranchPopup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match &self.mode {
@@ -1084,5 +1104,75 @@ mod tests {
         let target = Target::of(&row("AK/x", Some("origin")));
         assert_eq!(target.full(), "origin/AK/x");
         assert_eq!(Target::of(&row("main", None)).full(), "main");
+    }
+
+    #[test]
+    fn update_action_is_offered_only_for_non_current_local_branches_with_upstream() {
+        let tracked = |name: &str, upstream: Option<&str>| BranchRow {
+            name: name.into(),
+            remote: None,
+            upstream: upstream.map(str::to_owned),
+            ..Default::default()
+        };
+
+        let other_tracked = branch_actions_for(
+            &Target::of(&tracked("master", Some("origin/master"))),
+            Some("preprod"),
+        );
+        let ids: Vec<&str> = other_tracked.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(
+            ids,
+            [
+                "checkout",
+                "branch",
+                "rebase",
+                "merge",
+                "update-branch",
+                "rename",
+                "delete"
+            ]
+        );
+        assert_eq!(
+            other_tracked[4],
+            ("update-branch", "Update".to_owned(), true)
+        );
+
+        let current_tracked = branch_actions_for(
+            &Target::of(&tracked("preprod", Some("origin/preprod"))),
+            Some("preprod"),
+        );
+        let ids: Vec<&str> = current_tracked.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(
+            ids,
+            ["checkout", "branch", "update", "push", "rename", "delete"]
+        );
+        assert_eq!(
+            current_tracked[2],
+            ("update", "Update Project".to_owned(), true)
+        );
+
+        let local_no_upstream =
+            branch_actions_for(&Target::of(&tracked("scratch", None)), Some("preprod"));
+        assert!(
+            !local_no_upstream
+                .iter()
+                .any(|(id, _, _)| *id == "update-branch" || *id == "update")
+        );
+
+        let remote_branch =
+            branch_actions_for(&Target::of(&row("master", Some("origin"))), Some("preprod"));
+        assert!(
+            !remote_branch
+                .iter()
+                .any(|(id, _, _)| *id == "update-branch" || *id == "update")
+        );
+
+        let detached =
+            branch_actions_for(&Target::of(&tracked("master", Some("origin/master"))), None);
+        let ids: Vec<&str> = detached.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(
+            ids,
+            ["checkout", "branch", "update-branch", "rename", "delete"]
+        );
     }
 }
