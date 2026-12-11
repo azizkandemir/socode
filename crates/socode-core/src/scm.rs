@@ -385,9 +385,11 @@ pub fn update_branch(cwd: &Path, branch: &str) -> Result<(), String> {
         return Err(format!("‘{branch}’ has no upstream branch to update from"));
     }
     let refspec = format!("{remote_ref}:{local_ref}");
-    let Err(error) = git_checked(
+    // Pin Git's message language so `(non-fast-forward)` matches under any locale.
+    let Err(error) = git_checked_with_env(
         &root,
         &["fetch", "--no-tags", "--end-of-options", remote, &refspec],
+        &[("LC_ALL", "C")],
     )
     .map_err(with_signing_hint) else {
         return Ok(());
@@ -1439,6 +1441,10 @@ fn git_cmd_for_args(args: &[&str]) -> Command {
 }
 
 fn git_checked(root: &Path, args: &[&str]) -> Result<(), String> {
+    git_checked_with_env(root, args, &[])
+}
+
+fn git_checked_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
     let mut cmd = git_cmd_for_args(args);
     if matches!(
         args.first().copied(),
@@ -1452,7 +1458,8 @@ fn git_checked(root: &Path, args: &[&str]) -> Result<(), String> {
         .arg("-C")
         .arg(root)
         .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0");
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(envs.iter().copied());
     let output = crate::process::output(&mut cmd).map_err(|e| e.to_string())?;
     if output.status.success() {
         return Ok(());
