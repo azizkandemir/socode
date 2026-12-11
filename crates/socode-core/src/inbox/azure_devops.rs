@@ -58,6 +58,7 @@ pub struct AzureDevOpsWorkItem {
     pub state: String,
     pub updated_at: String,
     pub labels: Vec<AzureDevOpsLabel>,
+    pub author: super::Person,
     pub assignees: Vec<AzureDevOpsAssignee>,
     pub draft: bool,
     pub repo: String,
@@ -646,6 +647,18 @@ fn azure_query_wit_ids(
         .collect())
 }
 
+const WIT_FIELDS: &[&str] = &[
+    "System.Id",
+    "System.Title",
+    "System.State",
+    "System.ChangedDate",
+    "System.CreatedDate",
+    "System.CreatedBy",
+    "System.AssignedTo",
+    "System.Tags",
+    "System.TeamProject",
+];
+
 fn azure_fetch_wit_batch(
     config: &AzureDevOpsConfig,
     ids: &[i64],
@@ -655,17 +668,7 @@ fn azure_fetch_wit_batch(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let fields = [
-        "System.Id",
-        "System.Title",
-        "System.State",
-        "System.ChangedDate",
-        "System.CreatedDate",
-        "System.AssignedTo",
-        "System.Tags",
-        "System.TeamProject",
-    ]
-    .join(",");
+    let fields = WIT_FIELDS.join(",");
     let path = format!(
         "/_apis/wit/workitems?ids={joined}&fields={fields}&$expand=relations&api-version={API_VERSION}"
     );
@@ -697,6 +700,25 @@ fn parse_pr_list(
         .collect())
 }
 
+fn parse_person(user: Option<&Value>) -> super::Person {
+    let Some(user) = user else {
+        return super::Person::default();
+    };
+    let login = string_field(user, "displayName").unwrap_or_default();
+    if login.is_empty() {
+        return super::Person::default();
+    }
+    let avatar_url = string_field(user, "imageUrl")
+        .filter(|url| !url.is_empty())
+        .or_else(|| {
+            user.get("_links")
+                .and_then(|links| links.get("avatar"))
+                .and_then(|avatar| string_field(avatar, "href"))
+        })
+        .unwrap_or_default();
+    super::Person { login, avatar_url }
+}
+
 fn parse_pr(row: &Value, repo: &str, base_url: &str) -> Option<AzureDevOpsWorkItem> {
     let number = row.get("pullRequestId").and_then(Value::as_i64)?;
     if number <= 0 {
@@ -718,6 +740,7 @@ fn parse_pr(row: &Value, repo: &str, base_url: &str) -> Option<AzureDevOpsWorkIt
             .or_else(|| string_field(row, "creationDate"))
             .unwrap_or_default(),
         labels: parse_pr_labels(row),
+        author: parse_person(row.get("createdBy")),
         assignees: parse_pr_assignees(row),
         draft: row.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
         repo: repo.into(),
@@ -729,22 +752,11 @@ fn parse_pr_details(value: &Value) -> Result<AzureDevOpsWorkItemDetails, String>
     if !value.is_object() {
         return Err("Azure DevOps did not return that pull request".into());
     }
-    let creator = value.get("createdBy");
+    let author = parse_person(value.get("createdBy"));
     Ok(AzureDevOpsWorkItemDetails {
         body: string_field(value, "description").unwrap_or_default(),
-        author: creator
-            .and_then(|user| string_field(user, "displayName"))
-            .unwrap_or_default(),
-        author_avatar_url: creator
-            .and_then(|user| string_field(user, "imageUrl"))
-            .or_else(|| {
-                creator.and_then(|user| {
-                    user.get("_links")
-                        .and_then(|links| links.get("avatar"))
-                        .and_then(|avatar| string_field(avatar, "href"))
-                })
-            })
-            .unwrap_or_default(),
+        author: author.login,
+        author_avatar_url: author.avatar_url,
         base_ref_name: short_ref(&string_field(value, "targetRefName").unwrap_or_default()),
         head_ref_name: short_ref(&string_field(value, "sourceRefName").unwrap_or_default()),
         review_decision: String::new(),
@@ -851,6 +863,7 @@ fn parse_wit(row: &Value) -> Option<AzureDevOpsWorkItem> {
             .or_else(|| string_field(fields, "System.CreatedDate"))
             .unwrap_or_default(),
         labels: parse_wit_labels(fields),
+        author: parse_person(fields.get("System.CreatedBy")),
         assignees: parse_wit_assignees(fields),
         draft: false,
         repo: project,
@@ -865,15 +878,11 @@ fn parse_wit_details(value: &Value) -> Result<AzureDevOpsWorkItemDetails, String
     let fields = value
         .get("fields")
         .ok_or_else(|| "Azure DevOps did not return that work item".to_string())?;
-    let creator = fields.get("System.CreatedBy");
+    let author = parse_person(fields.get("System.CreatedBy"));
     Ok(AzureDevOpsWorkItemDetails {
         body: string_field(fields, "System.Description").unwrap_or_default(),
-        author: creator
-            .and_then(|user| string_field(user, "displayName"))
-            .unwrap_or_default(),
-        author_avatar_url: creator
-            .and_then(|user| string_field(user, "imageUrl"))
-            .unwrap_or_default(),
+        author: author.login,
+        author_avatar_url: author.avatar_url,
         base_ref_name: String::new(),
         head_ref_name: String::new(),
         review_decision: String::new(),
@@ -2038,4 +2047,89 @@ fn expand_home(input: &str) -> PathBuf {
             .join(rest);
     }
     PathBuf::from(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_pr, parse_wit, WIT_FIELDS};
+    use crate::inbox::Person;
+    use serde_json::json;
+
+    #[test]
+    fn wit_field_list_requests_created_by() {
+        assert!(WIT_FIELDS.contains(&"System.CreatedBy"));
+    }
+
+    #[test]
+    fn pr_reads_created_by_and_handles_missing_creator() {
+        let pr = parse_pr(
+            &json!({
+                "pullRequestId": 7,
+                "title": "Add author",
+                "status": "active",
+                "createdBy": {
+                    "displayName": "Ada Lovelace",
+                    "imageUrl": "https://dev.azure.com/org/_apis/GraphProfile/MemberAvatars/ada"
+                }
+            }),
+            "proj/repo",
+            "https://dev.azure.com/org",
+        )
+        .unwrap();
+        assert_eq!(
+            pr.author,
+            Person {
+                login: "Ada Lovelace".into(),
+                avatar_url: "https://dev.azure.com/org/_apis/GraphProfile/MemberAvatars/ada".into(),
+            }
+        );
+
+        let without_creator = parse_pr(
+            &json!({
+                "pullRequestId": 8,
+                "title": "No creator",
+                "status": "active"
+            }),
+            "proj/repo",
+            "https://dev.azure.com/org",
+        )
+        .unwrap();
+        assert_eq!(without_creator.author, Person::default());
+    }
+
+    #[test]
+    fn wit_reads_created_by_and_handles_missing_creator() {
+        let wit = parse_wit(&json!({
+            "id": 99,
+            "fields": {
+                "System.Title": "Fix crash",
+                "System.State": "Active",
+                "System.TeamProject": "Platform",
+                "System.CreatedBy": {
+                    "displayName": "Grace Hopper",
+                    "imageUrl": "https://dev.azure.com/org/_apis/GraphProfile/MemberAvatars/grace"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            wit.author,
+            Person {
+                login: "Grace Hopper".into(),
+                avatar_url: "https://dev.azure.com/org/_apis/GraphProfile/MemberAvatars/grace"
+                    .into(),
+            }
+        );
+
+        let without_creator = parse_wit(&json!({
+            "id": 100,
+            "fields": {
+                "System.Title": "No creator",
+                "System.State": "Active",
+                "System.TeamProject": "Platform"
+            }
+        }))
+        .unwrap();
+        assert_eq!(without_creator.author, Person::default());
+    }
 }

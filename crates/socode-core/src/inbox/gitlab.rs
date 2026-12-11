@@ -49,6 +49,7 @@ pub struct GitlabWorkItem {
     pub state: String,
     pub updated_at: String,
     pub labels: Vec<GitlabLabel>,
+    pub author: super::Person,
     pub assignees: Vec<GitlabAssignee>,
     pub draft: bool,
     pub repo: String,
@@ -446,6 +447,7 @@ fn parse_work_item(row: &Value, kind: &str, repo: &str) -> Option<GitlabWorkItem
         state: normalize_state(&string_field(row, "state").unwrap_or_default()),
         updated_at: string_field(row, "updated_at").unwrap_or_default(),
         labels: parse_labels(row),
+        author: parse_author(row),
         assignees: parse_assignees(row),
         draft,
         repo: repo.into(),
@@ -462,20 +464,32 @@ fn validate_repo(repo: &str) -> Result<String, String> {
     }
 }
 
+fn parse_author(row: &Value) -> super::Person {
+    let Some(author) = row.get("author") else {
+        return super::Person::default();
+    };
+    let login = string_field(author, "username")
+        .filter(|value| !value.is_empty())
+        .or_else(|| string_field(author, "name").filter(|value| !value.is_empty()))
+        .unwrap_or_default();
+    if login.is_empty() {
+        return super::Person::default();
+    }
+    super::Person {
+        login,
+        avatar_url: string_field(author, "avatar_url").unwrap_or_default(),
+    }
+}
+
 fn parse_work_item_details(value: &Value, kind: &str) -> Result<GitlabWorkItemDetails, String> {
     if !value.is_object() {
         return Err("GitLab did not return that item".into());
     }
-    let author = value.get("author");
+    let author = parse_author(value);
     Ok(GitlabWorkItemDetails {
         body: string_field(value, "description").unwrap_or_default(),
-        author: author
-            .and_then(|author| string_field(author, "username"))
-            .or_else(|| author.and_then(|author| string_field(author, "name")))
-            .unwrap_or_default(),
-        author_avatar_url: author
-            .and_then(|author| string_field(author, "avatar_url"))
-            .unwrap_or_default(),
+        author: author.login,
+        author_avatar_url: author.avatar_url,
         base_ref_name: if kind == "pr" {
             string_field(value, "target_branch").unwrap_or_default()
         } else {
@@ -1083,4 +1097,100 @@ fn expand_home(input: &str) -> PathBuf {
             .join(rest);
     }
     PathBuf::from(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_todos, parse_work_item};
+    use crate::inbox::Person;
+    use serde_json::json;
+
+    #[test]
+    fn work_item_reads_author_from_username_falls_back_to_name_and_handles_missing() {
+        let by_username = parse_work_item(
+            &json!({
+                "iid": 10,
+                "title": "Fix pipeline",
+                "state": "opened",
+                "author": {
+                    "username": "ada",
+                    "name": "Ada Lovelace",
+                    "avatar_url": "https://gitlab.example/ada.png"
+                }
+            }),
+            "pr",
+            "group/app",
+        )
+        .unwrap();
+        assert_eq!(
+            by_username.author,
+            Person {
+                login: "ada".into(),
+                avatar_url: "https://gitlab.example/ada.png".into(),
+            }
+        );
+
+        let by_name = parse_work_item(
+            &json!({
+                "iid": 11,
+                "title": "Name fallback",
+                "state": "opened",
+                "author": {
+                    "name": "Grace Hopper",
+                    "avatar_url": "https://gitlab.example/grace.png"
+                }
+            }),
+            "issue",
+            "group/app",
+        )
+        .unwrap();
+        assert_eq!(
+            by_name.author,
+            Person {
+                login: "Grace Hopper".into(),
+                avatar_url: "https://gitlab.example/grace.png".into(),
+            }
+        );
+
+        let without_author = parse_work_item(
+            &json!({
+                "iid": 12,
+                "title": "No author",
+                "state": "opened"
+            }),
+            "issue",
+            "group/app",
+        )
+        .unwrap();
+        assert_eq!(without_author.author, Person::default());
+    }
+
+    #[test]
+    fn todo_target_carries_its_author() {
+        let items = parse_todos(
+            &json!([{
+                "action_name": "review_requested",
+                "project": {"path_with_namespace": "group/app"},
+                "target": {
+                    "iid": 15,
+                    "title": "Review me",
+                    "state": "opened",
+                    "author": {
+                        "username": "linus",
+                        "avatar_url": "https://gitlab.example/linus.png"
+                    }
+                }
+            }]),
+            "pr",
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].author,
+            Person {
+                login: "linus".into(),
+                avatar_url: "https://gitlab.example/linus.png".into(),
+            }
+        );
+    }
 }

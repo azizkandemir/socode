@@ -72,6 +72,7 @@ pub struct Item {
     pub created_at: String,
     pub updated_at: String,
     pub labels: Vec<Label>,
+    pub author: Person,
     pub assignees: Vec<Person>,
     pub draft: bool,
     pub repo: String,
@@ -1386,5 +1387,46 @@ mod notification_tests {
                 "from {cwd:?}: {checkouts:?}"
             );
         }
+    }
+
+    #[test]
+    fn item_without_author_deserializes_with_empty_author() {
+        let item: Item = serde_json::from_str(
+            r#"{"provider":"github","kind":"pr","number":42,"title":"Old cached item"}"#,
+        )
+        .unwrap();
+        assert_eq!(item.author, Person::default());
+        assert!(item.author.login.is_empty());
+        assert!(item.author.avatar_url.is_empty());
+    }
+
+    #[test]
+    fn provider_work_items_carry_author_through_convert() {
+        let gh = github::GitHubWorkItem {
+            kind: "pr".into(),
+            number: 120,
+            title: "Show author".into(),
+            url: "https://github.com/acme/app/pull/120".into(),
+            state: "open".into(),
+            state_reason: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            labels: vec![],
+            author: Person {
+                login: "octocat".into(),
+                avatar_url: "https://avatars.githubusercontent.com/octocat?s=64".into(),
+            },
+            assignees: vec![],
+            draft: false,
+            repo: "acme/app".into(),
+        };
+        let item: Item = convert(gh).unwrap();
+        assert_eq!(
+            item.author,
+            Person {
+                login: "octocat".into(),
+                avatar_url: "https://avatars.githubusercontent.com/octocat?s=64".into(),
+            }
+        );
     }
 }
