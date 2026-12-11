@@ -118,6 +118,10 @@ pub(super) enum DialogOutcome {
         expression: SharedString,
         message: SharedString,
     },
+    Discarded {
+        expression: SharedString,
+        reason: SharedString,
+    },
 }
 
 pub(crate) struct EvaluateDialog {
@@ -287,6 +291,21 @@ impl EvaluateDialog {
                         && current.stop_epoch() == stop_epoch
                 });
                 if !still_matches {
+                    this.tree = VarTree::default();
+                    this.json_state = None;
+                    this.raw_viewer.update(cx, |viewer, cx| {
+                        viewer.set_text(String::new(), cx);
+                        viewer.set_editor_analysis(Analysis::default(), cx);
+                    });
+                    this.json_viewer.update(cx, |viewer, cx| {
+                        viewer.set_text(String::new(), cx);
+                        viewer.set_editor_analysis(Analysis::default(), cx);
+                    });
+                    this.outcome = Some(DialogOutcome::Discarded {
+                        expression: asked_expr.into(),
+                        reason: "Result discarded because the selected frame or stop changed."
+                            .into(),
+                    });
                     this.rebuild_rows(cx);
                     cx.notify();
                     return;
@@ -599,7 +618,8 @@ impl EvaluateDialog {
     pub(super) fn copy_expression(&self, cx: &mut App) {
         let expr = match &self.outcome {
             Some(DialogOutcome::Value { expression, .. })
-            | Some(DialogOutcome::Error { expression, .. }) => expression.to_string(),
+            | Some(DialogOutcome::Error { expression, .. })
+            | Some(DialogOutcome::Discarded { expression, .. }) => expression.to_string(),
             None => self.expression(cx),
         };
         if !expr.trim().is_empty() {
@@ -610,7 +630,8 @@ impl EvaluateDialog {
     pub(super) fn add_to_watch(&self, cx: &mut App) -> bool {
         let expr = match &self.outcome {
             Some(DialogOutcome::Value { expression, .. })
-            | Some(DialogOutcome::Error { expression, .. }) => expression.to_string(),
+            | Some(DialogOutcome::Error { expression, .. })
+            | Some(DialogOutcome::Discarded { expression, .. }) => expression.to_string(),
             None => self.expression(cx),
         };
         if expr.trim().is_empty() {
@@ -922,6 +943,14 @@ impl Render for EvaluateDialog {
                     .text_size(px(12.))
                     .text_color(rgb(0xf87171))
                     .child(message.clone())
+                    .into_any_element(),
+                Some(DialogOutcome::Discarded { reason, .. }) => div()
+                    .id("debug-eval-dialog-discarded")
+                    .debug_selector(|| "debug-eval-dialog-discarded".into())
+                    .p_3()
+                    .text_size(px(12.))
+                    .text_color(rgb(0xfbbf24))
+                    .child(reason.clone())
                     .into_any_element(),
                 Some(DialogOutcome::Value { .. }) => match self.view {
                     ResultView::Tree => self.render_tree(expired, cx),

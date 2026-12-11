@@ -1099,12 +1099,11 @@ impl DebugTab {
     // The console.
 
     pub(super) fn console_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (rows, can_type, user_drives, live) = {
+        let (rows, can_type, live) = {
             let model = self.model.read(cx);
             (
                 model.console_rows.clone(),
-                model.can_evaluate(),
-                model.user_drives(),
+                model.can_console_evaluate(),
                 model.live(),
             )
         };
@@ -1162,10 +1161,8 @@ impl DebugTab {
                             .text_color(content(0.35))
                             .child(if !live {
                                 "The session has ended."
-                            } else if !user_drives {
-                                "Take over the session to evaluate here."
                             } else {
-                                "Pause the program to evaluate expressions."
+                                "Take over the session to evaluate here."
                             })
                             .into_any_element(),
                     }),

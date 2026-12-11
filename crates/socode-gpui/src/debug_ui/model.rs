@@ -468,6 +468,11 @@ impl Model {
     pub(super) fn can_evaluate(&self) -> bool {
         self.user_drives() && self.selected().state().stop().is_some()
     }
+    /// Master's gate for the single-line Debug Console input: available whenever
+    /// the user drives a live session (paused or running).
+    pub(super) fn can_console_evaluate(&self) -> bool {
+        self.user_drives() && self.live()
+    }
 
     // Acting.
 
@@ -664,12 +669,13 @@ impl Model {
     /// Evaluates in the selected frame and prints the answer in the console.
     pub(super) fn evaluate(&mut self, expression: String, cx: &mut Context<Self>) {
         let expression = expression.trim().to_owned();
-        if expression.is_empty() || !self.can_evaluate() {
+        if expression.is_empty() || !self.can_console_evaluate() {
             return;
         }
         self.record_history(&expression);
         self.line(Tone::Input, &expression);
         let session = self.selected();
+        let was_paused = session.state().stop().is_some();
         let (session_id, stop_epoch, frame) = (session.id(), session.stop_epoch(), self.frame);
         let asked_expr = expression.clone();
         let asked = cx
@@ -678,16 +684,18 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
+                // Drop answers that belong to a session already replaced by adopt.
+                if this.find(session_id).is_none() {
+                    return;
+                }
                 let current = this.selected();
-                let still_matches = current.id() == session_id
+                let live_expandable = was_paused
+                    && current.id() == session_id
                     && this.frame == frame
                     && current.state().stop().is_some()
                     && current.stop_epoch() == stop_epoch;
-                if !still_matches {
-                    return;
-                }
                 match answer {
-                    Ok(value) if value.is_expandable() => {
+                    Ok(value) if live_expandable && value.is_expandable() => {
                         this.open_line = None;
                         this.next_eval_id += 1;
                         let id = this.next_eval_id;
@@ -704,6 +712,7 @@ impl Model {
                         });
                         this.trim_console();
                     }
+                    // Running or late answers stay visible as flat text with no live reference.
                     Ok(value) => this.line(Tone::Result, &value.result),
                     Err(error) => this.line(Tone::Error, &error.to_string()),
                 }

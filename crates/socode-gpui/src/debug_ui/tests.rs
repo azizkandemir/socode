@@ -1123,7 +1123,11 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
                                         .store(true, std::sync::atomic::Ordering::SeqCst);
                                     peer.respond(
                                         &message,
-                                        json!({ "result": "late-answer", "type": "str", "variablesReference": 0 }),
+                                        json!({
+                                            "result": "late-answer",
+                                            "type": "dict",
+                                            "variablesReference": 399,
+                                        }),
                                     );
                                 }
                                 _ => peer.respond(
@@ -1297,7 +1301,8 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
         })
     });
 
-    // A late evaluation answer arriving after frame selection changes is ignored.
+    // A late evaluation answer arriving after frame selection changes prints as flat
+    // text with no live variable reference instead of disappearing silently.
     model.update(visual, |model, cx| model.evaluate("slow_expr".into(), cx));
     model.update(visual, |model, cx| {
         model.select_frame(session.id(), 1, 1, cx)
@@ -1305,14 +1310,23 @@ fn console_evaluation_results_expand_lazily_handle_cycles_repl_reset_and_expiry(
     wait(visual, "slow_expr answered by adapter", |_| {
         slow_eval.load(std::sync::atomic::Ordering::SeqCst)
     });
-    visual.run_until_parked();
-    model.read_with(visual, |model, _| {
-        assert!(
-            !model
+    wait(visual, "late answer printed flat", |cx| {
+        model.read_with(cx, |model, _| {
+            model
                 .console
                 .iter()
-                .any(|line| line.text.as_ref() == "late-answer"),
-            "late answer must not update another frame"
+                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "late-answer")
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let late = model
+            .console
+            .iter()
+            .find(|line| line.text.as_ref() == "late-answer")
+            .unwrap();
+        assert!(
+            late.evaluation.is_none(),
+            "late console answer must be flat text without a variable reference"
         );
     });
 
@@ -2363,5 +2377,239 @@ fn watches_evaluate_refresh_expand_persist_and_isolate_projects(cx: &mut TestApp
         watches::persist_now(cx);
     });
 
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn running_console_prints_flat_and_late_dialog_and_watch_answers_are_discarded(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| watches::clear(PROJECT, cx));
+
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let old_watch_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let old_watch_answered_script = old_watch_answered.clone();
+    let request = DebugRequest {
+        adapter: DEBUGPY,
+        kind: RequestKind::Launch,
+        label: "app.py".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (session, script) = services()
+        .dap()
+        .start_scripted(request, Actor::User, move |peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap_or_default() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                    }
+                    "pause" => {
+                        peer.respond(&message, json!({}));
+                        peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [
+                            { "id": 1010, "name": "work", "line": 10, "column": 1,
+                              "source": { "path": app_path } },
+                            { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                              "source": { "path": app_path } },
+                        ] }),
+                    ),
+                    "scopes" => peer.respond(
+                        &message,
+                        json!({ "scopes": [
+                            { "name": "Locals", "variablesReference": 10, "expensive": false },
+                        ] }),
+                    ),
+                    "evaluate" => {
+                        let expr = arguments["expression"].as_str().unwrap();
+                        let frame_id = arguments["frameId"].as_i64();
+                        match expr {
+                            "running_obj" => peer.respond(
+                                &message,
+                                json!({
+                                    "result": "{'running': True}",
+                                    "type": "dict",
+                                    "variablesReference": 900,
+                                }),
+                            ),
+                            "first_val" => peer.respond(
+                                &message,
+                                json!({ "result": "123", "type": "int", "variablesReference": 0 }),
+                            ),
+                            "slow_dialog" => peer.respond(
+                                &message,
+                                json!({ "result": "stale_dialog", "type": "str", "variablesReference": 0 }),
+                            ),
+                            "watch_expr" if frame_id == Some(1010) => {
+                                old_watch_answered_script
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                                peer.respond(
+                                    &message,
+                                    json!({ "result": "from_frame_1010", "type": "str", "variablesReference": 0 }),
+                                );
+                            }
+                            "watch_expr" => peer.respond(
+                                &message,
+                                json!({ "result": "from_frame_2", "type": "str", "variablesReference": 0 }),
+                            ),
+                            _ => peer.respond(
+                                &message,
+                                json!({ "result": "ok", "type": "str", "variablesReference": 0 }),
+                            ),
+                        }
+                    }
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        })
+        .unwrap();
+
+    wait(visual, "running session", |_| {
+        session.state() == SessionState::Running
+    });
+    wait(visual, "model ready", |cx| model_of(&session, cx).is_some());
+    let model = model_of(&session, visual).unwrap();
+
+    // Console input remains available while running, and results are flat (not expandable).
+    model.read_with(visual, |model, _| {
+        assert!(model.can_console_evaluate());
+        assert!(!model.can_evaluate());
+    });
+    model.update(visual, |model, cx| model.evaluate("running_obj".into(), cx));
+    wait(visual, "running console result", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Result && line.text.as_ref() == "{'running': True}")
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let line = model
+            .console
+            .iter()
+            .find(|line| line.text.as_ref() == "{'running': True}")
+            .unwrap();
+        assert!(
+            line.evaluation.is_none(),
+            "console results arriving while running must stay flat and non-expandable"
+        );
+    });
+
+    // Pause, evaluate a valid dialog result, then trigger a slow evaluation and switch frames:
+    // the old result must be cleared and replaced by Discarded.
+    session.threads().unwrap();
+    assert!(visual.update(|_, cx| sessions::act(Control::Pause, cx)));
+    wait(visual, "paused", |_| stopped_on(&session, 10));
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("first_val".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "first dialog value", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.outcome(),
+                Some(DialogOutcome::Value { evaluation, .. }) if evaluation.result == "123"
+            )
+        })
+    });
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("slow_dialog".into(), cx);
+        dialog.evaluate(cx);
+    });
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx)
+    });
+    wait(visual, "dialog discarded notice", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.outcome(),
+                Some(DialogOutcome::Discarded { reason, .. })
+                    if reason.contains("discarded")
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, _| {
+        assert!(dialog.rows().is_empty(), "old tree rows must be cleared");
+    });
+    dialog.update(visual, |dialog, cx| dialog.close(cx));
+
+    // Late watch answer from frame 1010 arriving after switching to frame 2 must not overwrite frame 2.
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 1010, cx);
+        assert!(model.add_watch("watch_expr".into(), cx));
+    });
+    // Now WatchesChanged has fired and spawned the frame-1010 evaluation; switch to frame 2.
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx);
+    });
+    wait(visual, "old watch answered by adapter", |_| {
+        old_watch_answered.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    wait(visual, "new frame watch value", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "watch_expr" && row.value.as_ref() == "from_frame_2"
+                )
+            })
+        })
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        assert!(
+            !model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { row, .. } if row.value.as_ref() == "from_frame_1010")
+            }),
+            "late watch answer from old frame must not overwrite new frame"
+        );
+    });
+
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::persist_now(cx);
+    });
     finish(&session, script);
 }
