@@ -106,6 +106,9 @@ pub fn json_preview_availability(evaluation: &Evaluation) -> JsonAvailability {
                         .is_some_and(|total| total > items.len() as u64),
                     Value::Object(map) => evaluation
                         .named_children
+                        .into_iter()
+                        .chain(evaluation.indexed_children)
+                        .max()
                         .is_some_and(|total| total > map.len() as u64),
                     _ => false,
                 };
@@ -737,12 +740,13 @@ fn object_key(name: &str, kind: ContainerKind) -> Result<String, String> {
 }
 
 fn is_sequence_index(name: &str, index: usize) -> bool {
-    let expected = index.to_string();
-    name == expected
-        || name
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            == Some(expected.as_str())
+    let digits = name
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(name);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<usize>().ok() == Some(index)
 }
 
 fn build_container(
@@ -866,7 +870,8 @@ fn build_container_inner(
                 object.insert(key, value);
             }
             let got = object.len() as u64;
-            if let Some(total) = named {
+            let announced = named.into_iter().chain(indexed).max();
+            if let Some(total) = announced {
                 if got < total.min(MAX_CHILDREN) {
                     state.add_note(format!("Debugger returned {got} of {total} entries."));
                 } else if total > MAX_CHILDREN {
@@ -2202,6 +2207,236 @@ mod tests {
                 ),
                 "{expr} must refuse unknown or invalid escape"
             );
+        }
+
+        drop(session);
+        adapter.join().unwrap();
+    }
+
+    #[test]
+    fn zero_padded_python_indices_and_go_map_indexed_completeness() {
+        let (session, adapter) = open_session(|peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({
+                            "supportsConfigurationDoneRequest": true,
+                            "supportsVariablePaging": true,
+                        }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "setExceptionBreakpoints" => peer.respond(&message, json!({})),
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [{
+                            "id": 100, "name": "f", "line": 1, "column": 1,
+                            "source": { "path": "/p/app.py" }
+                        }] }),
+                    ),
+                    "evaluate" => match arguments["expression"].as_str().unwrap() {
+                        "padded_list" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "list(12)",
+                                "type": "list",
+                                "variablesReference": 950,
+                                "indexedVariables": 12,
+                            }),
+                        ),
+                        "dict_with_padded_list" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'items': [0, 1, ...]}",
+                                "type": "dict",
+                                "variablesReference": 951,
+                                "namedVariables": 1,
+                            }),
+                        ),
+                        "go_map_capped" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "map[string]int len: 100",
+                                "type": "map[string]int",
+                                "variablesReference": 952,
+                                "indexedVariables": 100,
+                            }),
+                        ),
+                        "go_map_paged" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "map[string]int len: 300",
+                                "type": "map[string]int",
+                                "variablesReference": 953,
+                                "indexedVariables": 300,
+                            }),
+                        ),
+                        _ => peer
+                            .respond(&message, json!({ "result": "0", "variablesReference": 0 })),
+                    },
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        950 => {
+                            let items: Vec<Value> = (0..12)
+                                .map(|i| {
+                                    json!({
+                                        "name": format!("{i:02}"),
+                                        "value": i.to_string(),
+                                        "type": "int",
+                                        "variablesReference": 0,
+                                    })
+                                })
+                                .collect();
+                            peer.respond(&message, json!({ "variables": items }));
+                        }
+                        951 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                {
+                                    "name": "'items'",
+                                    "value": "[0, 1, ...]",
+                                    "type": "list",
+                                    "variablesReference": 950,
+                                    "indexedVariables": 12,
+                                },
+                            ] }),
+                        ),
+                        952 => {
+                            let entries: Vec<Value> = (0..64)
+                                .map(|i| {
+                                    json!({
+                                        "name": format!("\"k{i}\""),
+                                        "value": i.to_string(),
+                                        "type": "int",
+                                        "variablesReference": 0,
+                                    })
+                                })
+                                .collect();
+                            peer.respond(&message, json!({ "variables": entries }));
+                        }
+                        953 => {
+                            let start = arguments["start"].as_u64().unwrap_or(0);
+                            let count = arguments["count"].as_u64().unwrap_or(300);
+                            let entries: Vec<Value> = (start..(start + count).min(300))
+                                .map(|i| {
+                                    json!({
+                                        "name": format!("\"k{i}\""),
+                                        "value": i.to_string(),
+                                        "type": "int",
+                                        "variablesReference": 0,
+                                    })
+                                })
+                                .collect();
+                            peer.respond(&message, json!({ "variables": entries }));
+                        }
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        });
+
+        let expected_list: Vec<Value> = (0..12).map(|i| json!(i)).collect();
+
+        // debugpy zero-pads list indices (`00` .. `11`) when length >= 10.
+        let padded = session
+            .evaluate("padded_list", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &padded) {
+            JsonRepresentation::Available {
+                text, incomplete, ..
+            } => {
+                assert!(!incomplete);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap(),
+                    Value::Array(expected_list.clone())
+                );
+            }
+            other => panic!("expected JSON for zero-padded list, got {other:?}"),
+        }
+
+        // Dict containing a zero-padded list converts cleanly.
+        let wrapped = session
+            .evaluate("dict_with_padded_list", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &wrapped) {
+            JsonRepresentation::Available {
+                text, incomplete, ..
+            } => {
+                assert!(!incomplete);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap(),
+                    json!({ "items": expected_list })
+                );
+            }
+            other => panic!("expected JSON for dict containing zero-padded list, got {other:?}"),
+        }
+
+        // Go map[string]... with indexedVariables: 100 returning 64 entries is marked incomplete.
+        let go_capped = session
+            .evaluate("go_map_capped", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &go_capped) {
+            JsonRepresentation::Available {
+                text,
+                incomplete,
+                note,
+            } => {
+                assert!(
+                    incomplete,
+                    "adapter-capped Go map must be marked incomplete"
+                );
+                let note = note.unwrap_or_default();
+                assert!(
+                    note.contains("64") && note.contains("100"),
+                    "expected note to mention 64 and 100, got {note}"
+                );
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(parsed.as_object().unwrap().len(), 64);
+            }
+            other => panic!("expected incomplete JSON for capped Go map, got {other:?}"),
+        }
+
+        // Go map[string]... with indexedVariables: 300 paged to 200 entries is marked incomplete.
+        let go_paged = session
+            .evaluate("go_map_paged", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &go_paged) {
+            JsonRepresentation::Available {
+                text,
+                incomplete,
+                note,
+            } => {
+                assert!(incomplete, "paged Go map must be marked incomplete");
+                let note = note.unwrap_or_default();
+                assert!(
+                    note.contains("200") && note.contains("300"),
+                    "expected note to mention 200 and 300, got {note}"
+                );
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(parsed.as_object().unwrap().len(), 200);
+            }
+            other => panic!("expected incomplete JSON for paged Go map, got {other:?}"),
         }
 
         drop(session);
