@@ -92,6 +92,9 @@ struct WatchEntry {
     /// `(session_id, stop_epoch, frame_id)` this watch was last requested for,
     /// so we never repeat side-effecting evaluations on the same stop and frame.
     evaluated_at: Option<(SessionId, u64, Option<i64>)>,
+    /// Monotonic counter bumped on every evaluation request so an older
+    /// in-flight answer can never overwrite a newer refresh for the same key.
+    generation: u64,
 }
 
 /// One visual row in the Watch section.
@@ -171,6 +174,7 @@ pub(super) struct Model {
     /// event, if it is still on its way, is the same stop.
     initial: HashMap<SessionId, Stop>,
     pub(super) console: Vec<ConsoleLine>,
+    console_epoch: u64,
     next_eval_id: u64,
     /// The last console line has no line end yet; more of it may follow.
     open_line: Option<Tone>,
@@ -239,6 +243,7 @@ impl Model {
             requested_scopes: HashSet::new(),
             initial: HashMap::new(),
             console: Vec::new(),
+            console_epoch: 0,
             next_eval_id: 0,
             open_line: None,
             history: Vec::new(),
@@ -304,11 +309,13 @@ impl Model {
         for entry in &mut self.watches {
             entry.value = WatchValue::Pending;
             entry.evaluated_at = None;
+            entry.generation = entry.generation.wrapping_add(1);
         }
         if restart {
             self.line(Tone::Divider, "Restarted");
         } else {
             self.console.clear();
+            self.console_epoch = self.console_epoch.wrapping_add(1);
             self.open_line = None;
         }
         self.follow(root, cx);
@@ -634,6 +641,7 @@ impl Model {
         }
         for entry in &mut self.watches {
             entry.evaluated_at = None;
+            entry.generation = entry.generation.wrapping_add(1);
         }
         self.refresh(cx);
     }
@@ -655,6 +663,7 @@ impl Model {
                     expression,
                     value: WatchValue::Pending,
                     evaluated_at: None,
+                    generation: 0,
                 });
             }
         }
@@ -678,6 +687,8 @@ impl Model {
                 continue;
             }
             entry.evaluated_at = Some(key);
+            entry.generation = entry.generation.wrapping_add(1);
+            let generation = entry.generation;
             entry.value = WatchValue::Evaluating;
             let expr = entry.expression.clone();
             let eval_expr = expr.clone();
@@ -687,30 +698,31 @@ impl Model {
             });
             cx.spawn(async move |this, cx| {
                 let answer = asked.await;
-                let _ =
-                    this.update(cx, |this, cx| {
-                        let current = this.selected();
-                        let still_matches = current.id() == session_id
-                            && this.frame == frame
-                            && current.state().stop().is_some()
-                            && current.stop_epoch() == stop_epoch;
-                        if !still_matches {
-                            return;
-                        }
-                        if let Some(slot) = this.watches.iter_mut().find(|entry| {
-                            entry.expression == expr && entry.evaluated_at == Some(key)
-                        }) {
-                            slot.value = match answer {
-                                Ok(evaluation) => WatchValue::Value {
-                                    session: session_id,
-                                    stop_epoch,
-                                    evaluation,
-                                },
-                                Err(error) => WatchValue::Error(error.to_string().into()),
-                            };
-                            this.refresh(cx);
-                        }
-                    });
+                let _ = this.update(cx, |this, cx| {
+                    let current = this.selected();
+                    let still_matches = current.id() == session_id
+                        && this.frame == frame
+                        && current.state().stop().is_some()
+                        && current.stop_epoch() == stop_epoch;
+                    if !still_matches {
+                        return;
+                    }
+                    if let Some(slot) = this.watches.iter_mut().find(|entry| {
+                        entry.expression == expr
+                            && entry.evaluated_at == Some(key)
+                            && entry.generation == generation
+                    }) {
+                        slot.value = match answer {
+                            Ok(evaluation) => WatchValue::Value {
+                                session: session_id,
+                                stop_epoch,
+                                evaluation,
+                            },
+                            Err(error) => WatchValue::Error(error.to_string().into()),
+                        };
+                        this.refresh(cx);
+                    }
+                });
             })
             .detach();
         }
@@ -741,6 +753,7 @@ impl Model {
         let session = self.selected();
         let was_paused = session.state().stop().is_some();
         let (session_id, stop_epoch, frame) = (session.id(), session.stop_epoch(), self.frame);
+        let console_epoch = self.console_epoch;
         let asked_expr = expression.clone();
         let asked = cx
             .background_executor()
@@ -748,8 +761,8 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
-                // Drop answers that belong to a session already replaced by adopt.
-                if this.find(session_id).is_none() {
+                // Only drop answers if a non-restart start cleared the console.
+                if this.console_epoch != console_epoch {
                     return;
                 }
                 let current = this.selected();
@@ -776,7 +789,7 @@ impl Model {
                         });
                         this.trim_console();
                     }
-                    // Running or late answers stay visible as flat text with no live reference.
+                    // Running or late answers (including after a restart) stay visible as flat text.
                     Ok(value) => this.line(Tone::Result, &value.result),
                     Err(error) => this.line(Tone::Error, &error.to_string()),
                 }

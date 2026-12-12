@@ -2455,7 +2455,6 @@ fn evaluate_dialog_cancels_json_walk_on_frame_change_and_labels_incomplete_copy(
     model.update(visual, |model, cx| {
         model.select_frame(session.id(), 1, 2, cx);
     });
-    visual.run_until_parked();
     let _ = release_tx.send(());
     wait(visual, "frame change marked JSON expired", |cx| {
         dialog.read_with(cx, |dialog, _| {
@@ -3943,14 +3942,22 @@ fn separate_sessions_and_child_session_stay_isolated(cx: &mut TestAppContext) {
         "child_obj expanded without clobbering parent_obj",
         |cx| {
             model1.read_with(cx, |model, _| {
-            let has_parent_role = model.console_rows.iter().any(|row| {
-                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "role" && row.value.as_ref() == "parent")
-            });
-            let has_child_role = model.console_rows.iter().any(|row| {
-                matches!(row, ConsoleRow::EvalVar { row, .. } if row.name.as_ref() == "role" && row.value.as_ref() == "child")
-            });
-            has_parent_role && has_child_role
-        })
+                let has_parent_role = model.console_rows.iter().any(|row| {
+                    matches!(
+                        row,
+                        ConsoleRow::EvalVar { row, .. }
+                            if row.name.as_ref() == "role" && row.value.as_ref() == "parent"
+                    )
+                });
+                let has_child_role = model.console_rows.iter().any(|row| {
+                    matches!(
+                        row,
+                        ConsoleRow::EvalVar { row, .. }
+                            if row.name.as_ref() == "role" && row.value.as_ref() == "child"
+                    )
+                });
+                has_parent_role && has_child_role
+            })
         },
     );
 
@@ -4062,5 +4069,311 @@ fn hover_evaluation_unchanged_for_structured_results(cx: &mut TestAppContext) {
         "hover must not eagerly expand returned variable references"
     );
 
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn console_late_answer_after_restart_prints_as_flat_text(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path_first = path.to_string_lossy().into_owned();
+    let app_path_second = app_path_first.clone();
+    let eval_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let eval_answered_script = eval_answered.clone();
+
+    let (first, first_script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportsTerminateRequest": true,
+                    }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path_first } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => {
+                    if arguments["expression"].as_str() == Some("late_after_restart") {
+                        eval_answered_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({
+                                "result": "after-restart-value",
+                                "type": "dict",
+                                "variablesReference": 999,
+                            }),
+                        );
+                    } else {
+                        peer.respond(
+                            &message,
+                            json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                        );
+                    }
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "first run stopped", |_| stopped_on(&first, 10));
+    let model = model_of(&first, visual).unwrap();
+
+    // Prepare the replacement session before triggering the in-flight evaluation
+    // so adopt runs immediately on the UI thread before the first answer lands.
+    let (second, second_script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path_second } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+    wait(visual, "second run stopped", |_| stopped_on(&second, 10));
+
+    // Start evaluation on `first`, then immediately restart-adopt `second` before the answer lands.
+    model.update(visual, |model, cx| {
+        model.evaluate("late_after_restart".into(), cx);
+        model.adopt(second.clone(), true, cx);
+    });
+    model.read_with(visual, |model, _| {
+        assert_eq!(model.root().id(), second.id());
+        assert!(model.find_session(first.id()).is_none());
+        assert!(
+            model
+                .console
+                .iter()
+                .any(|line| line.tone == Tone::Divider && line.text.as_ref() == "Restarted")
+        );
+    });
+
+    wait(visual, "pre-restart evaluate answered", |_| {
+        eval_answered.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    wait(visual, "late post-restart answer printed flat", |cx| {
+        model.read_with(cx, |model, _| {
+            model.console.iter().any(|line| {
+                line.tone == Tone::Result && line.text.as_ref() == "after-restart-value"
+            })
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let late = model
+            .console
+            .iter()
+            .find(|line| line.text.as_ref() == "after-restart-value")
+            .unwrap();
+        assert!(
+            late.evaluation.is_none(),
+            "console answer arriving after restart must print as flat text with no live reference"
+        );
+    });
+
+    finish(&first, first_script);
+    finish(&second, second_script);
+}
+
+#[gpui::test]
+fn manual_watch_refresh_ignores_older_in_flight_answer(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        assert!(watches::add(PROJECT, "racy".into(), cx));
+    });
+
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let (first_req_tx, first_req_rx) = std::sync::mpsc::channel::<()>();
+    let first_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_answered_script = first_answered.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut first_eval = None;
+        let mut racy_calls = 0usize;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" if arguments["expression"].as_str() == Some("racy") => {
+                    racy_calls += 1;
+                    if racy_calls == 1 {
+                        first_eval = Some(message.clone());
+                        let _ = first_req_tx.send(());
+                    } else {
+                        // Answer the newer manual refresh first, then deliver the older
+                        // in-flight answer afterwards.
+                        peer.respond(
+                            &message,
+                            json!({ "result": "fresh-value", "type": "str", "variablesReference": 0 }),
+                        );
+                        std::thread::sleep(Duration::from_millis(50));
+                        if let Some(older) = first_eval.take() {
+                            peer.respond(
+                                &older,
+                                json!({ "result": "stale-value", "type": "str", "variablesReference": 0 }),
+                            );
+                            first_answered_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+    first_req_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("adapter received initial watch request");
+
+    // Trigger manual "Refresh watches" while the first watch evaluation is still in flight.
+    model.update(visual, |model, cx| model.force_refresh_watches(cx));
+    wait(visual, "older watch answer delivered by adapter", |_| {
+        first_answered.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    wait(visual, "newer refresh answer landed", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "racy" && row.value.as_ref() == "fresh-value"
+                )
+            })
+        })
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        assert!(
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "racy" && row.value.as_ref() == "fresh-value"
+                )
+            }),
+            "newer watch answer must remain displayed"
+        );
+        assert!(
+            !model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { row, .. } if row.value.as_ref() == "stale-value")
+            }),
+            "older in-flight watch answer must not overwrite a newer manual refresh"
+        );
+    });
+
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::persist_now(cx);
+    });
     finish(&session, script);
 }
