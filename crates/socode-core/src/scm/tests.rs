@@ -1492,8 +1492,8 @@ fn update_branch_fast_forwards_a_behind_branch_without_touching_head_or_dirty_fi
     assert!(git(&a, &["commit", "-am", "remote update"]) && git(&a, &["push"]));
     let remote_tip = git_stdout(&a, &["rev-parse", "HEAD"]).unwrap();
 
-    update_branch(&b, "main").unwrap();
-    update_branch(&b, "local/main").unwrap();
+    assert_eq!(update_branch(&b, "main"), Ok(1));
+    assert_eq!(update_branch(&b, "local/main"), Ok(1));
 
     assert_eq!(
         git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
@@ -1533,7 +1533,7 @@ fn update_branch_succeeds_without_moving_when_up_to_date_or_ahead_only() {
     assert!(git(&b, &["switch", "-c", "preprod"]));
     let initial = git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap();
 
-    update_branch(&b, "main").unwrap();
+    assert_eq!(update_branch(&b, "main"), Ok(0));
     assert_eq!(
         git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
         initial
@@ -1545,7 +1545,7 @@ fn update_branch_succeeds_without_moving_when_up_to_date_or_ahead_only() {
     let ahead_tip = git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap();
     assert!(git(&b, &["switch", "preprod"]));
 
-    update_branch(&b, "main").unwrap();
+    assert_eq!(update_branch(&b, "main"), Ok(0));
     assert_eq!(
         git_stdout(&b, &["rev-parse", "refs/heads/main"]).unwrap(),
         ahead_tip

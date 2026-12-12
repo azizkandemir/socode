@@ -498,13 +498,21 @@ impl BranchPopup {
         work: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        let done = done.into();
+        self.run_saying(move |cwd| work(cwd).map(|()| done), cx);
+    }
+    /// `run` for work that says what it did itself.
+    fn run_saying(
+        &mut self,
+        work: impl FnOnce(PathBuf) -> Result<String, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.error = None;
         cx.notify();
-        let done = done.into();
         let cwd = self.cwd.clone();
         let task = cx.background_executor().spawn(async move { work(cwd) });
         cx.spawn(async move |this, cx| {
@@ -512,7 +520,7 @@ impl BranchPopup {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => cx.emit(PopupEvent::Changed(done)),
+                    Ok(done) => cx.emit(PopupEvent::Changed(done)),
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
@@ -579,9 +587,10 @@ impl BranchPopup {
             "update" => cx.emit(PopupEvent::Update),
             "update-branch" => {
                 let name = target.name;
-                self.run(
-                    format!("Updated ‘{name}’"),
-                    move |cwd| scm::update_branch(&cwd, &name),
+                self.run_saying(
+                    move |cwd| {
+                        scm::update_branch(&cwd, &name).map(|gained| updated_message(&name, gained))
+                    },
                     cx,
                 );
             }
@@ -893,6 +902,15 @@ impl BranchPopup {
     }
 }
 
+/// What Update did to a branch that is not checked out.
+fn updated_message(branch: &str, gained: usize) -> String {
+    match gained {
+        0 => format!("‘{branch}’ is already up to date"),
+        1 => format!("‘{branch}’ updated: 1 new commit"),
+        n => format!("‘{branch}’ updated: {n} new commits"),
+    }
+}
+
 /// (id, label, enabled) for one branch's actions, after IntelliJ's menu.
 fn branch_actions_for(target: &Target, current: Option<&str>) -> Vec<(&'static str, String, bool)> {
     let full = target.full();
@@ -1104,6 +1122,22 @@ mod tests {
         let target = Target::of(&row("AK/x", Some("origin")));
         assert_eq!(target.full(), "origin/AK/x");
         assert_eq!(Target::of(&row("main", None)).full(), "main");
+    }
+
+    #[test]
+    fn update_says_how_many_commits_the_branch_gained() {
+        assert_eq!(
+            updated_message("master", 0),
+            "‘master’ is already up to date"
+        );
+        assert_eq!(
+            updated_message("master", 1),
+            "‘master’ updated: 1 new commit"
+        );
+        assert_eq!(
+            updated_message("master", 3),
+            "‘master’ updated: 3 new commits"
+        );
     }
 
     #[test]

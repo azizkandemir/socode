@@ -875,7 +875,12 @@ impl Changes {
                     PopupEvent::Close => {}
                     PopupEvent::Changed(what) => {
                         this.mutated(cx);
-                        this.set_status(what, cx);
+                        // The popup also opens from the footer and as a
+                        // modal, where this panel's status line is not on
+                        // screen: a notice card shows wherever it was.
+                        if !crate::code_shell::context::git_notice(what.clone(), window, cx) {
+                            this.set_status(what, cx);
+                        }
                     }
                     PopupEvent::Merge(branch) => {
                         this.open_merge_dialog(Some(branch.clone()), window, cx)

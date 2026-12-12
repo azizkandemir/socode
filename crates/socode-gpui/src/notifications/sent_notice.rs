@@ -47,6 +47,15 @@ impl NoticeKind {
         color: 0x34d399,
         title: "Imported from claude.ai",
     };
+    /// What the branch popup did; it closes on success, and it opens from
+    /// places where the Changes panel's own status line is not on screen.
+    pub(crate) const GIT: Self = Self {
+        id: "git-notice",
+        close: "git-notice-close",
+        icon: "git-branch",
+        color: 0x34d399,
+        title: "Git",
+    };
     pub(crate) const PROJECT_SLEEP: Self = Self {
         id: "project-slept",
         close: "project-slept-close",

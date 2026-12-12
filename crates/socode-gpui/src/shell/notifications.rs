@@ -26,6 +26,7 @@ pub(super) struct State {
     pub project_slept: Entity<SentNotice>,
     /// What a plugin told the user.
     pub plugin_notice: Entity<SentNotice>,
+    pub git_notice: Entity<SentNotice>,
     pub chats_imported: Entity<SentNotice>,
     pub reminder_error: Option<String>,
     pub github: Entity<GithubActivity>,
@@ -67,6 +68,7 @@ impl State {
             browser_grab: cx.new(|_| SentNotice::new(NoticeKind::BROWSER_GRAB)),
             project_slept: cx.new(|_| SentNotice::new(NoticeKind::PROJECT_SLEEP)),
             plugin_notice: cx.new(|_| SentNotice::new(NoticeKind::PLUGIN)),
+            git_notice: cx.new(|_| SentNotice::new(NoticeKind::GIT)),
             chats_imported: cx.new(|_| SentNotice::new(NoticeKind::CHATS_IMPORT)),
             reminder_error: None,
             github: cx.new(|_| GithubActivity::new(HashMap::new())),
@@ -968,6 +970,9 @@ impl Shell {
             })
             .when(state.plugin_notice.read(cx).is_visible(), |stack| {
                 stack.child(state.plugin_notice.clone())
+            })
+            .when(state.git_notice.read(cx).is_visible(), |stack| {
+                stack.child(state.git_notice.clone())
             })
             .when_some(
                 crate::notifications::tools_notice::visible(cx),

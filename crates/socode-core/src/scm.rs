@@ -354,10 +354,11 @@ pub fn fetch(cwd: &Path) -> Result<(), String> {
 }
 
 /// Fast-forward a local branch to its upstream without checking it out or
-/// touching the working tree. Up-to-date and ahead-only branches succeed
-/// without moving; diverged branches and branches checked out in another
-/// worktree are left untouched and return an error.
-pub fn update_branch(cwd: &Path, branch: &str) -> Result<(), String> {
+/// touching the working tree, and say how many commits it gained. Up-to-date
+/// and ahead-only branches succeed without moving (0); diverged branches and
+/// branches checked out in another worktree are left untouched and return an
+/// error.
+pub fn update_branch(cwd: &Path, branch: &str) -> Result<usize, String> {
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());
@@ -371,7 +372,7 @@ pub fn update_branch(cwd: &Path, branch: &str) -> Result<(), String> {
         &root,
         &[
             "for-each-ref",
-            "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(upstream)",
+            "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(upstream)%09%(objectname)",
             "--end-of-options",
             &local_ref,
         ],
@@ -386,6 +387,7 @@ pub fn update_branch(cwd: &Path, branch: &str) -> Result<(), String> {
     let remote = fields.next().unwrap_or("").trim();
     let remote_ref = fields.next().unwrap_or("").trim();
     let tracking_ref = fields.next().unwrap_or("").trim();
+    let before = fields.next().unwrap_or("").trim();
     if remote.is_empty() || remote_ref.is_empty() {
         return Err(format!("‘{branch}’ has no upstream branch to update from"));
     }
@@ -397,7 +399,10 @@ pub fn update_branch(cwd: &Path, branch: &str) -> Result<(), String> {
         &[("LC_ALL", "C")],
     )
     .map_err(with_signing_hint) else {
-        return Ok(());
+        let gained = format!("{before}..{local_ref}");
+        return Ok(git_run(&root, &["rev-list", "--count", &gained])
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0));
     };
     if error.contains("(non-fast-forward)") {
         let compare_ref = if !tracking_ref.is_empty() && git_ref_exists(&root, tracking_ref) {
@@ -417,7 +422,7 @@ pub fn update_branch(cwd: &Path, branch: &str) -> Result<(), String> {
         )
         .is_some()
         {
-            return Ok(());
+            return Ok(0);
         }
         return Err(format!(
             "‘{branch}’ has local commits its upstream does not have; check it out to update it"
