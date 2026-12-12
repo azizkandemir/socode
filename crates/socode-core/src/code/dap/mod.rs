@@ -32,8 +32,8 @@ pub use breakpoints::{
 };
 pub use js_debug::find as find_js_debug;
 pub use json::{
-    evaluation_to_json, evaluation_to_json_at_epoch, json_preview_availability, looks_truncated,
-    JsonAvailability, JsonRepresentation,
+    evaluation_to_json_at_epoch, json_preview_availability, looks_truncated, JsonAvailability,
+    JsonRepresentation,
 };
 pub use manager::{Manager, ManagerEvent};
 pub use session::{Refresh, Session, SessionEvent, SessionId, TerminalRequest};

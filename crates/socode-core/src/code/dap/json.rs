@@ -9,6 +9,7 @@
 //! Extra debugger expressions and serialization methods are never run.
 use super::session::Session;
 use super::types::{Evaluation, Page, PresentationHint, Variable};
+use serde::de::DeserializeSeed;
 use serde_json::{Map, Number, Value};
 use std::collections::HashSet;
 
@@ -55,6 +56,7 @@ pub enum JsonAvailability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContainerKind {
     Sequence,
+    JsArray,
     PythonDict,
     GoStringMap,
     JsPlainObject,
@@ -93,19 +95,31 @@ pub fn looks_truncated(result: &str) -> bool {
 pub fn json_preview_availability(evaluation: &Evaluation) -> JsonAvailability {
     match try_direct_json(&evaluation.result, !evaluation.is_expandable()) {
         DirectJson::Parsed(value) => {
-            let incomplete = looks_truncated(&evaluation.result);
-            let note = incomplete.then(|| "Adapter returned a truncated result.".to_owned());
-            let repr = match serde_json::to_string_pretty(&value) {
-                Ok(text) => JsonRepresentation::Available {
-                    text,
-                    incomplete,
-                    note,
-                },
-                Err(_) => JsonRepresentation::Unavailable {
-                    reason: "Result could not be formatted as JSON.".into(),
-                },
-            };
-            return JsonAvailability::Ready(repr);
+            let preview_shorter_than_announced = evaluation.is_expandable()
+                && match &value {
+                    Value::Array(items) => evaluation
+                        .indexed_children
+                        .is_some_and(|total| total > items.len() as u64),
+                    Value::Object(map) => evaluation
+                        .named_children
+                        .is_some_and(|total| total > map.len() as u64),
+                    _ => false,
+                };
+            if !preview_shorter_than_announced {
+                let incomplete = looks_truncated(&evaluation.result);
+                let note = incomplete.then(|| "Adapter returned a truncated result.".to_owned());
+                let repr = match serde_json::to_string_pretty(&value) {
+                    Ok(text) => JsonRepresentation::Available {
+                        text,
+                        incomplete,
+                        note,
+                    },
+                    Err(_) => JsonRepresentation::Unavailable {
+                        reason: "Result could not be formatted as JSON.".into(),
+                    },
+                };
+                return JsonAvailability::Ready(repr);
+            }
         }
         DirectJson::Rejected(reason) => {
             return JsonAvailability::Ready(JsonRepresentation::Unavailable { reason });
@@ -143,7 +157,8 @@ pub fn json_preview_availability(evaluation: &Evaluation) -> JsonAvailability {
 
 /// Produces a JSON representation of `evaluation`, reading DAP child variables
 /// from `session` only when needed and strictly bounded.
-pub fn evaluation_to_json(
+#[cfg(test)]
+pub(crate) fn evaluation_to_json(
     session: Option<&Session>,
     evaluation: &Evaluation,
 ) -> JsonRepresentation {
@@ -186,6 +201,7 @@ pub fn evaluation_to_json_at_epoch(
         session,
         evaluation.variables_reference,
         kind,
+        evaluation.named_children,
         evaluation.indexed_children,
         0,
         &mut state,
@@ -246,10 +262,35 @@ fn try_direct_json(result: &str, allow_scalars: bool) -> DirectJson {
     if trimmed.is_empty() {
         return DirectJson::NotJson;
     }
-    if is_integer_text(trimmed) {
-        if !allow_scalars {
-            return DirectJson::NotJson;
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return parse_strict_json(trimmed);
+    }
+    if trimmed.starts_with('"') {
+        if let Ok(inner) = serde_json::from_str::<String>(trimmed) {
+            match parse_json_container(&inner) {
+                DirectJson::NotJson => {}
+                other => return other,
+            }
+            if allow_scalars {
+                return DirectJson::Parsed(Value::String(inner));
+            }
         }
+        return DirectJson::NotJson;
+    }
+    // Single-quoted Python/JS string whose contents are a strict JSON object/array.
+    if trimmed.starts_with('\'') {
+        if let Some(unquoted) = unquote_single(trimmed) {
+            match parse_json_container(&unquoted) {
+                DirectJson::NotJson => {}
+                other => return other,
+            }
+        }
+        return DirectJson::NotJson;
+    }
+    if !allow_scalars {
+        return DirectJson::NotJson;
+    }
+    if is_integer_text(trimmed) {
         return match parse_exact_integer(trimmed) {
             Some(value) => DirectJson::Parsed(value),
             None => DirectJson::Rejected(
@@ -258,46 +299,7 @@ fn try_direct_json(result: &str, allow_scalars: bool) -> DirectJson {
             ),
         };
     }
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        match &value {
-            Value::Object(_) | Value::Array(_) => {
-                if has_lossy_integer_token(trimmed) {
-                    return DirectJson::Rejected(
-                        "Contains an integer exceeding 64-bit precision that would lose accuracy in JSON."
-                            .into(),
-                    );
-                }
-                return DirectJson::Parsed(value);
-            }
-            Value::String(inner) => {
-                match parse_json_container(inner) {
-                    DirectJson::NotJson => {}
-                    other => return other,
-                }
-                if allow_scalars {
-                    return DirectJson::Parsed(value);
-                }
-            }
-            _ if allow_scalars => {
-                if has_lossy_integer_token(trimmed) {
-                    return DirectJson::Rejected(
-                        "Integer value exceeds 64-bit JSON precision and cannot be represented losslessly."
-                            .into(),
-                    );
-                }
-                return DirectJson::Parsed(value);
-            }
-            _ => {}
-        }
-    }
-    // Single-quoted Python/JS string whose contents are a strict JSON object/array.
-    if let Some(unquoted) = unquote_single(trimmed) {
-        match parse_json_container(&unquoted) {
-            DirectJson::NotJson => {}
-            other => return other,
-        }
-    }
-    DirectJson::NotJson
+    parse_strict_json(trimmed)
 }
 
 fn parse_json_container(text: &str) -> DirectJson {
@@ -305,24 +307,187 @@ fn parse_json_container(text: &str) -> DirectJson {
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
         return DirectJson::NotJson;
     }
-    match serde_json::from_str::<Value>(trimmed) {
-        Ok(value @ (Value::Object(_) | Value::Array(_))) => {
-            if has_lossy_integer_token(trimmed) {
-                DirectJson::Rejected(
-                    "Contains an integer exceeding 64-bit precision that would lose accuracy in JSON."
-                        .into(),
-                )
-            } else {
-                DirectJson::Parsed(value)
+    parse_strict_json(trimmed)
+}
+
+struct StrictJsonSeed<'a> {
+    duplicate_key: &'a mut Option<String>,
+}
+
+impl<'de> DeserializeSeed<'de> for StrictJsonSeed<'_> {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictVisitor<'a> {
+            duplicate_key: &'a mut Option<String>,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for StrictVisitor<'_> {
+            type Value = Value;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any valid JSON value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+                Ok(Value::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+                Ok(Value::Number(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+                Ok(Value::Number(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+                Ok(Number::from_f64(value)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+                Ok(Value::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Value, E> {
+                Ok(Value::String(value))
+            }
+
+            fn visit_none<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element_seed(StrictJsonSeed {
+                    duplicate_key: self.duplicate_key,
+                })? {
+                    items.push(item);
+                }
+                Ok(Value::Array(items))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut object = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value_seed(StrictJsonSeed {
+                        duplicate_key: self.duplicate_key,
+                    })?;
+                    if object.contains_key(&key) && self.duplicate_key.is_none() {
+                        *self.duplicate_key = Some(key.clone());
+                    }
+                    object.insert(key, value);
+                }
+                Ok(Value::Object(object))
             }
         }
-        _ => DirectJson::NotJson,
+
+        deserializer.deserialize_any(StrictVisitor {
+            duplicate_key: self.duplicate_key,
+        })
     }
 }
 
-/// Scans valid JSON text for integer tokens outside strings that would overflow
-/// `i64`/`u64` and silently degrade into lossy `f64` values in `serde_json`.
-fn has_lossy_integer_token(text: &str) -> bool {
+/// Parses strict JSON text, rejecting duplicate object keys at any depth as
+/// well as integer or floating-point tokens that would lose precision.
+fn parse_strict_json(text: &str) -> DirectJson {
+    let mut duplicate_key = None;
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let value = match (StrictJsonSeed {
+        duplicate_key: &mut duplicate_key,
+    })
+    .deserialize(&mut deserializer)
+    {
+        Ok(value) => value,
+        Err(_) => return DirectJson::NotJson,
+    };
+    if deserializer.end().is_err() {
+        return DirectJson::NotJson;
+    }
+    if let Some(key) = duplicate_key {
+        return DirectJson::Rejected(format!(
+            "Duplicate key \"{key}\" cannot be represented losslessly as JSON."
+        ));
+    }
+    if let Err(reason) = validate_number_tokens(text) {
+        return DirectJson::Rejected(reason);
+    }
+    DirectJson::Parsed(value)
+}
+
+/// Normalizes a JSON number token to `(negative, significant_digits, power_of_first_digit)`.
+fn canonical_decimal(token: &str) -> Option<(bool, String, i128)> {
+    let (negative, rest) = match token.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, token),
+    };
+    let (mantissa, exp) = match rest.find(['e', 'E']) {
+        Some(pos) => {
+            let exp = rest[pos + 1..].parse::<i128>().ok()?;
+            (&rest[..pos], exp)
+        }
+        None => (rest, 0),
+    };
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((int_part, frac_part)) => (int_part, frac_part),
+        None => (mantissa, ""),
+    };
+    if int_part.is_empty()
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let int_len = int_part.len() as i128;
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+    let Some(first) = digits.bytes().position(|b| b != b'0') else {
+        return Some((negative, String::new(), 0));
+    };
+    let last = digits.bytes().rposition(|b| b != b'0').unwrap();
+    let power = int_len
+        .checked_sub(1)?
+        .checked_sub(first as i128)?
+        .checked_add(exp)?;
+    Some((negative, digits[first..=last].to_owned(), power))
+}
+
+fn float_token_round_trips(token: &str) -> bool {
+    let Ok(value) = token.parse::<f64>() else {
+        return false;
+    };
+    if !value.is_finite() {
+        return false;
+    }
+    let Some(number) = Number::from_f64(value) else {
+        return false;
+    };
+    let formatted = number.to_string();
+    match (canonical_decimal(token), canonical_decimal(&formatted)) {
+        (Some(orig), Some(round_tripped)) => orig == round_tripped,
+        _ => false,
+    }
+}
+
+/// Scans valid JSON text for number tokens outside strings that would overflow
+/// `i64`/`u64` or round when parsed into `f64` and formatted back by `serde_json`.
+fn validate_number_tokens(text: &str) -> Result<(), String> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -357,14 +522,23 @@ fn has_lossy_integer_token(text: &str) -> bool {
                     }
                 }
                 let token = &text[start..i];
-                if !is_float && is_integer_text(token) && parse_exact_integer(token).is_none() {
-                    return true;
+                if is_float {
+                    if !float_token_round_trips(token) {
+                        return Err(
+                            "Contains a floating-point number that loses precision in JSON.".into(),
+                        );
+                    }
+                } else if is_integer_text(token) && parse_exact_integer(token).is_none() {
+                    return Err(
+                        "Contains an integer exceeding 64-bit precision that would lose accuracy in JSON."
+                            .into(),
+                    );
                 }
             }
             _ => i += 1,
         }
     }
-    false
+    Ok(())
 }
 
 fn is_go_array_type(trimmed: &str) -> bool {
@@ -375,6 +549,40 @@ fn is_go_array_type(trimmed: &str) -> bool {
         return false;
     };
     !len_part.is_empty() && len_part.bytes().all(|b| b.is_ascii_digit()) && !elem_part.is_empty()
+}
+
+fn is_js_array_type(trimmed: &str) -> bool {
+    if trimmed == "Array" {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix("Array(") else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(')') else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_js_array_preview(preview: &str) -> bool {
+    if preview == "Array" || preview.starts_with('[') {
+        return true;
+    }
+    if let Some(rest) = preview.strip_prefix("Array(") {
+        if let Some((digits, tail)) = rest.split_once(')') {
+            return !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (tail.is_empty() || tail.starts_with(' ') || tail.starts_with('['));
+        }
+    }
+    if let Some(rest) = preview.strip_prefix('(') {
+        if let Some((digits, tail)) = rest.split_once(')') {
+            return !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && tail.trim_start().starts_with('[');
+        }
+    }
+    false
 }
 
 /// Strictly allowlists only known plain JSON-compatible container types:
@@ -400,14 +608,14 @@ fn classify_container(
     let Some(raw_type) = type_name.map(str::trim).filter(|kind| !kind.is_empty()) else {
         return Err("Object type is unknown and cannot be safely represented as JSON.".into());
     };
-    let lower = raw_type.to_ascii_lowercase();
     let preview = result.trim();
 
-    // Python plain containers.
-    if lower == "dict" {
+    // Python plain containers (matched case-sensitively so user classes like
+    // `Dict`, `List`, `Tuple` are refused).
+    if raw_type == "dict" {
         return Ok(ContainerKind::PythonDict);
     }
-    if lower == "list" || lower == "tuple" {
+    if raw_type == "list" || raw_type == "tuple" {
         return Ok(ContainerKind::Sequence);
     }
 
@@ -425,12 +633,18 @@ fn classify_container(
     }
 
     // JavaScript Array and plain Object (rejecting class instances like `Point {x: 1}`).
-    if lower == "array" || lower.starts_with("array(") {
-        return Ok(ContainerKind::Sequence);
+    if is_js_array_type(raw_type) {
+        if is_js_array_preview(preview) {
+            return Ok(ContainerKind::JsArray);
+        }
+        return Err(format!(
+            "Instance \"{}\" is not a plain JSON array.",
+            preview_head(preview)
+        ));
     }
-    if lower == "object" {
-        if preview == "Array" || preview.starts_with("Array(") || preview.starts_with('[') {
-            return Ok(ContainerKind::Sequence);
+    if raw_type == "object" || raw_type == "Object" {
+        if is_js_array_preview(preview) {
+            return Ok(ContainerKind::JsArray);
         }
         if preview == "Object" || preview.starts_with('{') || preview.starts_with("Object {") {
             return Ok(ContainerKind::JsPlainObject);
@@ -501,14 +715,24 @@ fn object_key(name: &str, kind: ContainerKind) -> Result<String, String> {
             }
             Ok(name.to_owned())
         }
-        ContainerKind::Sequence => unreachable!(),
+        ContainerKind::Sequence | ContainerKind::JsArray => unreachable!(),
     }
+}
+
+fn is_sequence_index(name: &str, index: usize) -> bool {
+    let expected = index.to_string();
+    name == expected
+        || name
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            == Some(expected.as_str())
 }
 
 fn build_container(
     session: &Session,
     reference: i64,
     kind: ContainerKind,
+    named: Option<u64>,
     indexed: Option<u64>,
     depth: usize,
     state: &mut BuildState,
@@ -522,54 +746,63 @@ fn build_container(
     if !state.ancestors.insert(reference) {
         return Err("Contains a circular reference and cannot be represented as JSON.".into());
     }
+    let result = build_container_inner(session, reference, kind, named, indexed, depth, state);
+    state.ancestors.remove(&reference);
+    result
+}
 
-    let page = indexed.filter(|count| *count > MAX_CHILDREN).map(|count| {
-        state.add_note(format!(
-            "Truncated to the first {MAX_CHILDREN} of {count} items."
-        ));
-        Page {
-            start: 0,
-            count: MAX_CHILDREN,
-        }
+fn build_container_inner(
+    session: &Session,
+    reference: i64,
+    kind: ContainerKind,
+    named: Option<u64>,
+    indexed: Option<u64>,
+    depth: usize,
+    state: &mut BuildState,
+) -> Result<Value, String> {
+    let page = indexed.filter(|count| *count > MAX_CHILDREN).map(|_| Page {
+        start: 0,
+        count: MAX_CHILDREN,
     });
     let fetched = session
         .variables(reference, page)
-        .map_err(|error| error.to_string());
-    let fetched = match fetched {
-        Ok(list) => list,
-        Err(error) => {
-            state.ancestors.remove(&reference);
-            return Err(error);
-        }
-    };
-    if let Err(error) = state.check_live(session) {
-        state.ancestors.remove(&reference);
-        return Err(error);
-    }
+        .map_err(|error| error.to_string())?;
+    state.check_live(session)?;
 
     let mut real: Vec<&Variable> = fetched
         .iter()
         .filter(|child| !is_synthetic_child(child))
         .collect();
 
-    if real.len() as u64 > MAX_CHILDREN {
-        state.add_note(format!(
-            "Truncated to the first {MAX_CHILDREN} of {} entries.",
-            real.len()
-        ));
+    let fetched_real_len = real.len() as u64;
+    let truncated_local = fetched_real_len > MAX_CHILDREN;
+    if truncated_local {
         real.truncate(MAX_CHILDREN as usize);
     }
 
-    let result = match kind {
-        ContainerKind::Sequence => {
+    match kind {
+        ContainerKind::Sequence | ContainerKind::JsArray => {
             let mut array = Vec::new();
+            let mut js_length = None;
             for child in real {
                 // js-debug lists `length` alongside indexed array elements.
-                if child.name == "length" && child.variables_reference == 0 {
-                    continue;
+                if kind == ContainerKind::JsArray
+                    && child.name == "length"
+                    && child.variables_reference == 0
+                {
+                    if let Ok(len) = child.value.trim().parse::<u64>() {
+                        js_length = Some(len);
+                        continue;
+                    }
+                }
+                if !is_sequence_index(&child.name, array.len()) {
+                    return Err(format!(
+                        "Sequence entry \"{}\" is not sequential index {} and cannot be represented as JSON.",
+                        child.name,
+                        array.len()
+                    ));
                 }
                 if state.nodes >= MAX_NODES {
-                    state.ancestors.remove(&reference);
                     return Err(format!(
                         "Result exceeds maximum JSON size ({MAX_NODES} values)."
                     ));
@@ -577,13 +810,30 @@ fn build_container(
                 state.nodes += 1;
                 array.push(convert_variable(session, child, depth + 1, state)?);
             }
+            let got = array.len() as u64;
+            if let Some(total) = indexed {
+                if got < total.min(MAX_CHILDREN) {
+                    state.add_note(format!("Debugger returned {got} of {total} items."));
+                } else if total > MAX_CHILDREN {
+                    state.add_note(format!(
+                        "Truncated to the first {MAX_CHILDREN} of {total} items."
+                    ));
+                }
+            } else if truncated_local {
+                state.add_note(format!(
+                    "Truncated to the first {MAX_CHILDREN} of {fetched_real_len} items."
+                ));
+            } else if let Some(len) = js_length {
+                if len != got {
+                    return Err("Sparse array cannot be represented as JSON.".into());
+                }
+            }
             Ok(Value::Array(array))
         }
         ContainerKind::PythonDict | ContainerKind::GoStringMap | ContainerKind::JsPlainObject => {
             let mut object = Map::new();
             for child in real {
                 if state.nodes >= MAX_NODES {
-                    state.ancestors.remove(&reference);
                     return Err(format!(
                         "Result exceeds maximum JSON size ({MAX_NODES} values)."
                     ));
@@ -591,7 +841,6 @@ fn build_container(
                 state.nodes += 1;
                 let key = object_key(&child.name, kind)?;
                 if object.contains_key(&key) {
-                    state.ancestors.remove(&reference);
                     return Err(format!(
                         "Duplicate or colliding key \"{key}\" cannot be represented losslessly as JSON."
                     ));
@@ -599,12 +848,23 @@ fn build_container(
                 let value = convert_variable(session, child, depth + 1, state)?;
                 object.insert(key, value);
             }
+            let got = object.len() as u64;
+            if let Some(total) = named {
+                if got < total.min(MAX_CHILDREN) {
+                    state.add_note(format!("Debugger returned {got} of {total} entries."));
+                } else if total > MAX_CHILDREN {
+                    state.add_note(format!(
+                        "Truncated to the first {MAX_CHILDREN} of {total} entries."
+                    ));
+                }
+            } else if truncated_local {
+                state.add_note(format!(
+                    "Truncated to the first {MAX_CHILDREN} of {fetched_real_len} entries."
+                ));
+            }
             Ok(Value::Object(object))
         }
-    };
-
-    state.ancestors.remove(&reference);
-    result
+    }
 }
 
 fn convert_variable(
@@ -631,6 +891,7 @@ fn convert_variable(
             session,
             variable.variables_reference,
             kind,
+            variable.named_children,
             variable.indexed_children,
             depth,
             state,
@@ -686,10 +947,16 @@ fn parse_plain_scalar(value: &str, type_name: Option<&str>) -> Result<Value, Str
         });
     }
 
-    // Valid JSON literal (double-quoted string or finite float).
+    // Valid JSON literal (double-quoted string or lossless finite float).
     if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
         return match parsed {
-            Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => Ok(parsed),
+            Value::Number(_) => {
+                if !is_integer_text(trimmed) && !float_token_round_trips(trimmed) {
+                    return Err("floating-point number loses precision in JSON.".into());
+                }
+                Ok(parsed)
+            }
+            Value::String(_) | Value::Bool(_) | Value::Null => Ok(parsed),
             Value::Array(items) if items.is_empty() => Ok(Value::Array(items)),
             Value::Object(map) if map.is_empty() => Ok(Value::Object(map)),
             _ => Err("cannot be safely represented as JSON.".into()),
@@ -705,7 +972,7 @@ fn parse_plain_scalar(value: &str, type_name: Option<&str>) -> Result<Value, Str
     if trimmed == "{}" {
         return Ok(Value::Object(Map::new()));
     }
-    if trimmed == "[]" || (trimmed == "()" && kind.as_deref() == Some("tuple")) {
+    if trimmed == "[]" || (trimmed == "()" && type_name.map(str::trim) == Some("tuple")) {
         return Ok(Value::Array(Vec::new()));
     }
 
@@ -713,17 +980,25 @@ fn parse_plain_scalar(value: &str, type_name: Option<&str>) -> Result<Value, Str
     if kind
         .as_deref()
         .is_some_and(|k| matches!(k, "float" | "float32" | "float64" | "number"))
+        && float_token_round_trips(trimmed)
     {
         if let Ok(f) = trimmed.parse::<f64>() {
-            if f.is_finite() {
-                if let Some(num) = Number::from_f64(f) {
-                    return Ok(Value::Number(num));
-                }
+            if let Some(num) = Number::from_f64(f) {
+                return Ok(Value::Number(num));
             }
         }
     }
 
     Err("cannot be safely represented as JSON.".into())
+}
+
+fn read_hex(chars: &mut std::str::Chars<'_>, count: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for _ in 0..count {
+        let digit = chars.next()?.to_digit(16)?;
+        value = (value << 4) | digit;
+    }
+    Some(value)
 }
 
 fn unquote_single(text: &str) -> Option<String> {
@@ -741,10 +1016,31 @@ fn unquote_single(text: &str) -> Option<String> {
                 't' => out.push('\t'),
                 'b' => out.push('\u{0008}'),
                 'f' => out.push('\u{000C}'),
-                other => {
-                    out.push('\\');
-                    out.push(other);
+                'x' => {
+                    let code = read_hex(&mut chars, 2)?;
+                    out.push(char::from(code as u8));
                 }
+                'u' => {
+                    let code = read_hex(&mut chars, 4)?;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if chars.next() != Some('\\') || chars.next() != Some('u') {
+                            return None;
+                        }
+                        let low = read_hex(&mut chars, 4)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                        out.push(char::from_u32(combined)?);
+                    } else {
+                        out.push(char::from_u32(code)?);
+                    }
+                }
+                'U' => {
+                    let code = read_hex(&mut chars, 8)?;
+                    out.push(char::from_u32(code)?);
+                }
+                _ => return None,
             }
         } else if ch == '\'' {
             return None;
@@ -1326,6 +1622,474 @@ mod tests {
             !child_asked.load(Ordering::SeqCst),
             "walk must stop before sending old references to a new stop"
         );
+
+        drop(session);
+        adapter.join().unwrap();
+    }
+
+    #[test]
+    fn direct_json_rejects_lossy_floats_and_duplicate_keys_at_any_depth() {
+        // Non-round-tripping float in object, in single-quoted JSON string, and as scalar.
+        let lossy_obj = leaf_eval(r#"{"amount": 12345678901234567.89}"#, Some("str"));
+        assert!(
+            matches!(
+                evaluation_to_json(None, &lossy_obj),
+                JsonRepresentation::Unavailable { ref reason } if reason.contains("precision")
+            ),
+            "lossy float must be refused"
+        );
+        let lossy_quoted = leaf_eval(r#"'{"amount": 12345678901234567.89}'"#, Some("str"));
+        assert!(matches!(
+            evaluation_to_json(None, &lossy_quoted),
+            JsonRepresentation::Unavailable { ref reason } if reason.contains("precision")
+        ));
+        let lossy_scalar = leaf_eval("12345678901234567.89", Some("float"));
+        assert!(matches!(
+            evaluation_to_json(None, &lossy_scalar),
+            JsonRepresentation::Unavailable { ref reason } if reason.contains("precision")
+        ));
+        let underflow = leaf_eval(r#"{"tiny": 1e-400}"#, Some("str"));
+        assert!(matches!(
+            evaluation_to_json(None, &underflow),
+            JsonRepresentation::Unavailable { ref reason } if reason.contains("precision")
+        ));
+
+        // Lossless floats (including exponent / trailing zero forms) remain available.
+        let lossless = leaf_eval(
+            r#"{"pi": 3.14, "e": 1e2, "half": 1.50, "text": "12345678901234567.89"}"#,
+            Some("str"),
+        );
+        match evaluation_to_json(None, &lossless) {
+            JsonRepresentation::Available {
+                text, incomplete, ..
+            } => {
+                assert!(!incomplete);
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(parsed["pi"], json!(3.14));
+                assert_eq!(parsed["e"], json!(100.0));
+                assert_eq!(parsed["half"], json!(1.5));
+                assert_eq!(parsed["text"], json!("12345678901234567.89"));
+            }
+            other => panic!("expected lossless JSON, got {other:?}"),
+        }
+
+        // Duplicate keys at top level, nested inside arrays/objects, Unicode-escaped, and quoted.
+        for (input, expected_key) in [
+            (r#"{"a": 1, "a": 2}"#, "a"),
+            (r#"{"outer": [{"b": 1, "b": 2}]}"#, "b"),
+            (r#"{"a": 1, "\u0061": 2}"#, "a"),
+            (r#"'{"nested": {"dup": 1, "dup": 2}}'"#, "dup"),
+            (r#""{\"a\": 1, \"a\": 2}""#, "a"),
+        ] {
+            let eval = leaf_eval(input, Some("str"));
+            assert!(
+                matches!(
+                    evaluation_to_json(None, &eval),
+                    JsonRepresentation::Unavailable { ref reason }
+                        if reason.contains("Duplicate key") && reason.contains(expected_key)
+                ),
+                "expected duplicate key refusal for {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn sequence_validation_case_sensitivity_adapter_limits_and_single_quote_escapes() {
+        let (session, adapter) = open_session(|peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({
+                            "supportsConfigurationDoneRequest": true,
+                            "supportsVariablePaging": true,
+                        }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "setExceptionBreakpoints" => peer.respond(&message, json!({})),
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [{
+                            "id": 100, "name": "f", "line": 1, "column": 1,
+                            "source": { "path": "/p/app.py" }
+                        }] }),
+                    ),
+                    "evaluate" => match arguments["expression"].as_str().unwrap() {
+                        "py_class_list" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "List(x=1, y=2)",
+                                "type": "List",
+                                "variablesReference": 900,
+                            }),
+                        ),
+                        "py_class_tuple" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Tuple(x=1, y=2)",
+                                "type": "Tuple",
+                                "variablesReference": 900,
+                            }),
+                        ),
+                        "py_class_dict" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Dict(x=1, y=2)",
+                                "type": "Dict",
+                                "variablesReference": 900,
+                            }),
+                        ),
+                        "py_class_array_preview" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array(x=1, y=2)",
+                                "type": "Array",
+                                "variablesReference": 900,
+                            }),
+                        ),
+                        "py_class_array_bare" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array",
+                                "type": "Array",
+                                "variablesReference": 900,
+                            }),
+                        ),
+                        "js_sparse" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array(3) [1, <1 empty item>, 3]",
+                                "type": "object",
+                                "variablesReference": 901,
+                            }),
+                        ),
+                        "js_trailing_hole" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array(3) [1, 2, <1 empty item>]",
+                                "type": "object",
+                                "variablesReference": 902,
+                            }),
+                        ),
+                        "js_extra_prop" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array(2) [1, 2]",
+                                "type": "object",
+                                "variablesReference": 903,
+                            }),
+                        ),
+                        "go_slice" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "[]int len: 2, cap: 2",
+                                "type": "[]int",
+                                "variablesReference": 904,
+                                "indexedVariables": 2,
+                            }),
+                        ),
+                        "js_valid_array" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "Array(2) [1, 2]",
+                                "type": "object",
+                                "variablesReference": 905,
+                                "indexedVariables": 2,
+                            }),
+                        ),
+                        "capped_list" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "[0, 1, 2]",
+                                "type": "list",
+                                "variablesReference": 906,
+                                "indexedVariables": 50,
+                            }),
+                        ),
+                        "capped_paged_list" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "[0, 1, 2, ...]",
+                                "type": "list",
+                                "variablesReference": 907,
+                                "indexedVariables": 250,
+                            }),
+                        ),
+                        "capped_dict" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'a': 1, 'b': 2}",
+                                "type": "dict",
+                                "variablesReference": 908,
+                                "namedVariables": 20,
+                            }),
+                        ),
+                        "escapes_ok" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'nul': 'a\\x00b', 'u': 'a\\u00e9b', 'U': 'a\\U0001f600b', 'sur': 'a\\uD83D\\uDE00b'}",
+                                "type": "dict",
+                                "variablesReference": 909,
+                            }),
+                        ),
+                        "escape_unknown" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'bad': 'a\\zb'}",
+                                "type": "dict",
+                                "variablesReference": 910,
+                            }),
+                        ),
+                        "escape_bad_hex" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'bad': 'a\\x0g'}",
+                                "type": "dict",
+                                "variablesReference": 911,
+                            }),
+                        ),
+                        "escape_lone_surrogate" => peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'bad': 'a\\uD800b'}",
+                                "type": "dict",
+                                "variablesReference": 912,
+                            }),
+                        ),
+                        _ => peer
+                            .respond(&message, json!({ "result": "0", "variablesReference": 0 })),
+                    },
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        900 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "x", "value": "1", "type": "int", "variablesReference": 0 },
+                                { "name": "y", "value": "2", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        901 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "0", "value": "1", "type": "number", "variablesReference": 0 },
+                                { "name": "2", "value": "3", "type": "number", "variablesReference": 0 },
+                                { "name": "length", "value": "3", "type": "number", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        902 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "0", "value": "1", "type": "number", "variablesReference": 0 },
+                                { "name": "1", "value": "2", "type": "number", "variablesReference": 0 },
+                                { "name": "length", "value": "3", "type": "number", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        903 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "0", "value": "1", "type": "number", "variablesReference": 0 },
+                                { "name": "1", "value": "2", "type": "number", "variablesReference": 0 },
+                                { "name": "foo", "value": "1", "type": "number", "variablesReference": 0 },
+                                { "name": "length", "value": "2", "type": "number", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        904 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "[0]", "value": "10", "type": "int", "variablesReference": 0 },
+                                { "name": "[1]", "value": "20", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        905 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "0", "value": "1", "type": "number", "variablesReference": 0 },
+                                { "name": "1", "value": "2", "type": "number", "variablesReference": 0 },
+                                { "name": "length", "value": "2", "type": "number", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        906 => {
+                            let items: Vec<Value> = (0..10)
+                                .map(|i| json!({ "name": i.to_string(), "value": i.to_string(), "type": "int", "variablesReference": 0 }))
+                                .collect();
+                            peer.respond(&message, json!({ "variables": items }));
+                        }
+                        907 => {
+                            let items: Vec<Value> = (0..50)
+                                .map(|i| json!({ "name": i.to_string(), "value": i.to_string(), "type": "int", "variablesReference": 0 }))
+                                .collect();
+                            peer.respond(&message, json!({ "variables": items }));
+                        }
+                        908 => {
+                            let entries: Vec<Value> = (0..5)
+                                .map(|i| json!({ "name": format!("'k{i}'"), "value": i.to_string(), "type": "int", "variablesReference": 0 }))
+                                .collect();
+                            peer.respond(&message, json!({ "variables": entries }));
+                        }
+                        909 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'nul'", "value": "'a\\x00b'", "type": "str", "variablesReference": 0 },
+                                { "name": "'u'", "value": "'a\\u00e9b'", "type": "str", "variablesReference": 0 },
+                                { "name": "'U'", "value": "'a\\U0001f600b'", "type": "str", "variablesReference": 0 },
+                                { "name": "'sur'", "value": "'a\\uD83D\\uDE00b'", "type": "str", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        910 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'bad'", "value": "'a\\zb'", "type": "str", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        911 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'bad'", "value": "'a\\x0g'", "type": "str", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        912 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'bad'", "value": "'a\\uD800b'", "type": "str", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        });
+
+        // Python user classes named List, Tuple, Dict, Array and non-plain JS arrays are refused.
+        for expr in [
+            "py_class_list",
+            "py_class_tuple",
+            "py_class_dict",
+            "py_class_array_preview",
+            "py_class_array_bare",
+            "js_sparse",
+            "js_trailing_hole",
+            "js_extra_prop",
+        ] {
+            let eval = session
+                .evaluate(expr, Some(100), EvaluateContext::Watch)
+                .unwrap();
+            assert!(
+                matches!(
+                    evaluation_to_json(Some(&session), &eval),
+                    JsonRepresentation::Unavailable { .. }
+                ),
+                "{expr} must not produce JSON"
+            );
+        }
+
+        // Valid Go slice ([i]) and valid JS Array (i + length) succeed.
+        let go_slice = session
+            .evaluate("go_slice", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &go_slice) {
+            JsonRepresentation::Available {
+                text, incomplete, ..
+            } => {
+                assert!(!incomplete);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap(),
+                    json!([10, 20])
+                );
+            }
+            other => panic!("expected JSON for Go slice, got {other:?}"),
+        }
+        let js_array = session
+            .evaluate("js_valid_array", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &js_array) {
+            JsonRepresentation::Available {
+                text, incomplete, ..
+            } => {
+                assert!(!incomplete);
+                assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!([1, 2]));
+            }
+            other => panic!("expected JSON for JS array, got {other:?}"),
+        }
+
+        // Adapter-limited child lists (indexedVariables and namedVariables) are marked incomplete.
+        for (expr, got, total) in [
+            ("capped_list", "10", "50"),
+            ("capped_paged_list", "50", "250"),
+            ("capped_dict", "5", "20"),
+        ] {
+            let eval = session
+                .evaluate(expr, Some(100), EvaluateContext::Watch)
+                .unwrap();
+            match evaluation_to_json(Some(&session), &eval) {
+                JsonRepresentation::Available {
+                    incomplete, note, ..
+                } => {
+                    assert!(incomplete, "{expr} must be marked incomplete");
+                    let note = note.unwrap_or_default();
+                    assert!(
+                        note.contains(got) && note.contains(total),
+                        "expected note for {expr} to mention {got} and {total}, got {note}"
+                    );
+                }
+                other => panic!("expected incomplete JSON for {expr}, got {other:?}"),
+            }
+        }
+
+        // Single-quoted \x, \u, \U escapes decode properly; unknown/invalid escapes make JSON unavailable.
+        let escapes_ok = session
+            .evaluate("escapes_ok", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        match evaluation_to_json(Some(&session), &escapes_ok) {
+            JsonRepresentation::Available {
+                text, incomplete, ..
+            } => {
+                assert!(!incomplete);
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(
+                    parsed,
+                    json!({
+                        "nul": "a\u{0000}b",
+                        "u": "a\u{00e9}b",
+                        "U": "a\u{1f600}b",
+                        "sur": "a\u{1f600}b",
+                    })
+                );
+            }
+            other => panic!("expected decoded escapes JSON, got {other:?}"),
+        }
+        for expr in ["escape_unknown", "escape_bad_hex", "escape_lone_surrogate"] {
+            let eval = session
+                .evaluate(expr, Some(100), EvaluateContext::Watch)
+                .unwrap();
+            assert!(
+                matches!(
+                    evaluation_to_json(Some(&session), &eval),
+                    JsonRepresentation::Unavailable { .. }
+                ),
+                "{expr} must refuse unknown or invalid escape"
+            );
+        }
 
         drop(session);
         adapter.join().unwrap();
