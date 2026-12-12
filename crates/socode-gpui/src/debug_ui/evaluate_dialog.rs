@@ -142,6 +142,9 @@ pub(crate) struct EvaluateDialog {
     view: ResultView,
     json_state: Option<JsonState>,
     json_cancel: Option<Arc<AtomicBool>>,
+    /// True when `json_state` was temporarily marked expired due to leaving the
+    /// result's frame or session; returning within the same stop restores `Idle`.
+    json_expired_by_context: bool,
     tree: VarTree,
     rows: Rc<Vec<VarRow>>,
     scroll: UniformListScrollHandle,
@@ -210,10 +213,22 @@ impl EvaluateDialog {
                 if !this.outcome_matches_current(cx) {
                     this.cancel_json_walk();
                     if matches!(this.json_state, Some(JsonState::Idle | JsonState::Loading)) {
+                        this.json_expired_by_context = true;
                         this.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
                             reason: "Result expired because the selected frame or stop changed."
                                 .into(),
                         }));
+                    }
+                } else if this.json_expired_by_context {
+                    this.json_expired_by_context = false;
+                    this.json_state = Some(JsonState::Idle);
+                    if this.view == ResultView::Json
+                        && matches!(
+                            &this.outcome,
+                            Some(DialogOutcome::Value { evaluation, .. }) if evaluation.is_expandable()
+                        )
+                    {
+                        this.view = ResultView::Tree;
                     }
                 }
                 this.rebuild_rows(cx);
@@ -248,6 +263,7 @@ impl EvaluateDialog {
             view: ResultView::Tree,
             json_state: None,
             json_cancel: None,
+            json_expired_by_context: false,
             tree: VarTree::default(),
             rows: Rc::default(),
             scroll: UniformListScrollHandle::new(),
@@ -306,6 +322,8 @@ impl EvaluateDialog {
                 if this.request_id != request_id {
                     return;
                 }
+                this.cancel_json_walk();
+                this.json_expired_by_context = false;
                 this.evaluating = false;
                 let still_matches = this.model.read_with(cx, |model, _| {
                     let current = model.selected();
@@ -426,6 +444,9 @@ impl EvaluateDialog {
     }
 
     fn prepare_json(&mut self, cx: &mut Context<Self>) {
+        if self.evaluating {
+            return;
+        }
         let Some(DialogOutcome::Value {
             session: session_id,
             stop_epoch,
@@ -438,6 +459,7 @@ impl EvaluateDialog {
         };
         if !self.outcome_matches_current(cx) {
             self.cancel_json_walk();
+            self.json_expired_by_context = true;
             self.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
                 reason: "Result expired because the selected frame or stop changed.".into(),
             }));
@@ -445,12 +467,14 @@ impl EvaluateDialog {
         }
         let Some(session) = self.model.read(cx).find_session(session_id) else {
             self.cancel_json_walk();
+            self.json_expired_by_context = false;
             self.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
                 reason: "Variable reference has expired.".into(),
             }));
             return;
         };
         self.cancel_json_walk();
+        self.json_expired_by_context = false;
         let cancel = Arc::new(AtomicBool::new(false));
         self.json_cancel = Some(cancel.clone());
         let request_id = self.request_id;
@@ -479,7 +503,7 @@ impl EvaluateDialog {
                 {
                     this.json_cancel = None;
                 }
-                if this.request_id != request_id {
+                if cancel.load(Ordering::Acquire) || this.request_id != request_id {
                     return;
                 }
                 let still_matches = this.model.read_with(cx, |model, _| {
@@ -494,6 +518,7 @@ impl EvaluateDialog {
                         viewer.set_text(String::new(), cx);
                         viewer.set_editor_analysis(Analysis::default(), cx);
                     });
+                    this.json_expired_by_context = true;
                     this.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
                         reason: "Result expired because the selected frame or stop changed.".into(),
                     }));
@@ -508,6 +533,7 @@ impl EvaluateDialog {
                         viewer.set_editor_analysis(analysis, cx);
                     });
                 }
+                this.json_expired_by_context = false;
                 this.json_state = Some(JsonState::Ready(repr));
                 cx.notify();
             });
@@ -516,7 +542,7 @@ impl EvaluateDialog {
     }
 
     pub(super) fn set_view(&mut self, view: ResultView, cx: &mut Context<Self>) {
-        if !self.view_available(view) {
+        if self.evaluating || !self.view_available(view) {
             return;
         }
         self.view = view;

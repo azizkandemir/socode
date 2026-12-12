@@ -203,6 +203,9 @@ pub(super) struct Model {
     pub(super) console_rows: Rc<Vec<ConsoleRow>>,
     watches: Vec<WatchEntry>,
     watches_project: String,
+    /// Monotonic counter shared by all watch entries so removing and re-adding
+    /// an expression within one stop never reuses an older generation.
+    next_watch_generation: u64,
     tasks: Vec<Task<()>>,
     _hub: Subscription,
     _watches: Subscription,
@@ -264,6 +267,7 @@ impl Model {
             console_rows: Rc::default(),
             watches: Vec::new(),
             watches_project: String::new(),
+            next_watch_generation: 0,
             tasks: Vec::new(),
             // A file opened at a stop gets its inline values once it is there.
             _hub: cx.subscribe(&hub, |this, _, event: &DocumentEvent, cx| {
@@ -307,9 +311,10 @@ impl Model {
         self.initial.clear();
         self.terminal_asked = false;
         for entry in &mut self.watches {
+            self.next_watch_generation = self.next_watch_generation.wrapping_add(1);
             entry.value = WatchValue::Pending;
             entry.evaluated_at = None;
-            entry.generation = entry.generation.wrapping_add(1);
+            entry.generation = self.next_watch_generation;
         }
         if restart {
             self.line(Tone::Divider, "Restarted");
@@ -640,8 +645,9 @@ impl Model {
             return;
         }
         for entry in &mut self.watches {
+            self.next_watch_generation = self.next_watch_generation.wrapping_add(1);
             entry.evaluated_at = None;
-            entry.generation = entry.generation.wrapping_add(1);
+            entry.generation = self.next_watch_generation;
         }
         self.refresh(cx);
     }
@@ -659,11 +665,12 @@ impl Model {
             if let Some(existing) = previous.remove(&expression) {
                 updated.push(existing);
             } else {
+                self.next_watch_generation = self.next_watch_generation.wrapping_add(1);
                 updated.push(WatchEntry {
                     expression,
                     value: WatchValue::Pending,
                     evaluated_at: None,
-                    generation: 0,
+                    generation: self.next_watch_generation,
                 });
             }
         }
@@ -687,8 +694,9 @@ impl Model {
                 continue;
             }
             entry.evaluated_at = Some(key);
-            entry.generation = entry.generation.wrapping_add(1);
-            let generation = entry.generation;
+            self.next_watch_generation = self.next_watch_generation.wrapping_add(1);
+            let generation = self.next_watch_generation;
+            entry.generation = generation;
             entry.value = WatchValue::Evaluating;
             let expr = entry.expression.clone();
             let eval_expr = expr.clone();

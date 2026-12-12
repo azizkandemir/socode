@@ -2476,6 +2476,30 @@ fn evaluate_dialog_cancels_json_walk_on_frame_change_and_labels_incomplete_copy(
         "frame change mid-walk must cancel the JSON walk before requesting nested variables"
     );
 
+    // Returning to the original frame within the same stop restores Idle so JSON can be built again.
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 1010, cx);
+    });
+    visual.run_until_parked();
+    dialog.read_with(visual, |dialog, _| {
+        assert_eq!(dialog.json_state(), Some(&JsonState::Idle));
+        assert!(dialog.view_available(ResultView::Json));
+    });
+    dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+    wait(
+        visual,
+        "JSON rebuilt after returning to original frame",
+        |cx| {
+            dialog.read_with(cx, |dialog, _| {
+                matches!(
+                    dialog.json_state(),
+                    Some(JsonState::Ready(JsonRepresentation::Available { text, .. }))
+                        if text.contains("\"k\": 1")
+                )
+            })
+        },
+    );
+
     finish(&session, script);
 }
 
@@ -4368,6 +4392,633 @@ fn manual_watch_refresh_ignores_older_in_flight_answer(cx: &mut TestAppContext) 
                 matches!(row, WatchRow::Tree { row, .. } if row.value.as_ref() == "stale-value")
             }),
             "older in-flight watch answer must not overwrite a newer manual refresh"
+        );
+    });
+
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        watches::persist_now(cx);
+    });
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_blocks_json_walk_during_eval_and_cancels_on_reeval_and_drop(
+    cx: &mut TestAppContext,
+) {
+    use socode_core::code::dap::{EvaluateContext, JsonRepresentation};
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+
+    let a_child_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let a_child_asked_script = a_child_asked.clone();
+    let reeval_child_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reeval_child_asked_script = reeval_child_asked.clone();
+    let drop_child_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drop_child_asked_script = drop_child_asked.clone();
+
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "expr_a" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'from': {'tag': 'a'}}",
+                            "type": "dict",
+                            "variablesReference": 650,
+                        }),
+                    ),
+                    "expr_b_slow" => {
+                        std::thread::sleep(Duration::from_millis(30));
+                        peer.respond(
+                            &message,
+                            json!({
+                                "result": "{'from': 'b'}",
+                                "type": "dict",
+                                "variablesReference": 652,
+                            }),
+                        );
+                    }
+                    "expr_b_fast" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'from': 'b'}",
+                            "type": "dict",
+                            "variablesReference": 652,
+                        }),
+                    ),
+                    "reeval_walk" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'nested': {'v': 1}}",
+                            "type": "dict",
+                            "variablesReference": 654,
+                        }),
+                    ),
+                    "drop_walk" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'nested': {'v': 2}}",
+                            "type": "dict",
+                            "variablesReference": 656,
+                        }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    650 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'from'", "value": "{'tag': 'a'}", "type": "dict", "variablesReference": 651 },
+                        ] }),
+                    ),
+                    651 => {
+                        std::thread::sleep(Duration::from_millis(60));
+                        a_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'tag'", "value": "'a'", "type": "str", "variablesReference": 0 },
+                            ] }),
+                        );
+                    }
+                    652 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'from'", "value": "'b'", "type": "str", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    654 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'nested'", "value": "{'v': 1}", "type": "dict", "variablesReference": 655 },
+                        ] }),
+                    ),
+                    655 => {
+                        reeval_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(&message, json!({ "variables": [] }));
+                    }
+                    656 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'nested'", "value": "{'v': 2}", "type": "dict", "variablesReference": 657 },
+                        ] }),
+                    ),
+                    657 => {
+                        drop_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(&message, json!({ "variables": [] }));
+                    }
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+
+    // 1. Opening the JSON tab while a new evaluation (`expr_b_slow`) is in flight
+    // must not start a walk of the previous result (`expr_a`) or show `a`'s JSON under `b`.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("expr_a".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "expr_a ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "expr_a")
+                && dialog.json_state() == Some(&JsonState::Idle)
+        })
+    });
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("expr_b_slow".into(), cx);
+        dialog.evaluate(cx);
+        assert!(dialog.is_evaluating());
+        dialog.set_view(ResultView::Json, cx);
+    });
+    wait(visual, "expr_b_slow outcome", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "expr_b_slow")
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        !a_child_asked.load(std::sync::atomic::Ordering::SeqCst),
+        "opening JSON during an in-flight evaluation must not walk the previous expression"
+    );
+    dialog.read_with(visual, |dialog, _| {
+        assert_eq!(dialog.json_state(), Some(&JsonState::Idle));
+    });
+    dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+    wait(visual, "expr_b JSON ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Available { text, .. }))
+                    if text.contains("\"from\": \"b\"")
+            )
+        })
+    });
+
+    // 2. Re-evaluating cancels a pending/running walk and sends no further variables request.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("reeval_walk".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "reeval_walk outcome and root loaded", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "reeval_walk")
+                && dialog.rows().iter().any(|row| row.name.as_ref() == "'nested'")
+        })
+    });
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_view(ResultView::Json, cx);
+        dialog.set_expression("expr_b_fast".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "expr_b_fast outcome after re-eval", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "expr_b_fast")
+        })
+    });
+    session
+        .evaluate("ping", Some(1010), EvaluateContext::Watch)
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        !reeval_child_asked.load(std::sync::atomic::Ordering::SeqCst),
+        "re-evaluating mid-walk must cancel the JSON walk before requesting nested variables"
+    );
+
+    // 3. Dropping the dialog cancels a pending/running walk and sends no further variables request.
+    let drop_dialog = window
+        .update(visual, |_, window, cx| {
+            cx.new(|cx| EvaluateDialog::new(model.clone(), None, window, cx))
+        })
+        .unwrap();
+    let weak_dialog = drop_dialog.downgrade();
+    drop_dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("drop_walk".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "drop_walk outcome and root loaded", |cx| {
+        drop_dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "drop_walk")
+                && dialog.rows().iter().any(|row| row.name.as_ref() == "'nested'")
+        })
+    });
+    drop_dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+    drop(drop_dialog);
+    visual.update(|_, _| {});
+    assert!(
+        weak_dialog.upgrade().is_none(),
+        "dialog entity must be dropped"
+    );
+    visual.run_until_parked();
+    session
+        .evaluate("ping", Some(1010), EvaluateContext::Watch)
+        .unwrap();
+    assert!(
+        !drop_child_asked.load(std::sync::atomic::Ordering::SeqCst),
+        "dropping the dialog mid-walk must cancel the JSON walk before requesting nested variables"
+    );
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_cancels_json_walk_on_session_change(cx: &mut TestAppContext) {
+    use socode_core::code::dap::{EvaluateContext, JsonRepresentation};
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let child_app = app_path.clone();
+
+    let session_child_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let session_child_asked_script = session_child_asked.clone();
+
+    let (child_port, child_adapter) = fake_listening(move |peer| {
+        let mut attach = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "attach" => {
+                    attach = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(attach.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "ChildThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 2010, "name": "child_fn", "line": 10, "column": 1,
+                          "source": { "path": child_app } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 20, "expensive": false },
+                    ] }),
+                ),
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    let (parent, parent_script) = scripted_session(&path, "parent.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    peer.request(
+                        "startDebugging",
+                        json!({
+                            "request": "attach",
+                            "configuration": {
+                                "name": "child.py",
+                                "connect": { "host": "127.0.0.1", "port": child_port },
+                            },
+                        }),
+                    );
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "ParentThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "parent_fn", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" if arguments["expression"].as_str() == Some("session_walk") => peer
+                    .respond(
+                        &message,
+                        json!({
+                            "result": "{'nested': {'k': 1}}",
+                            "type": "dict",
+                            "variablesReference": 670,
+                        }),
+                    ),
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    670 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'nested'", "value": "{'k': 1}", "type": "dict", "variablesReference": 671 },
+                        ] }),
+                    ),
+                    671 => {
+                        session_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'k'", "value": "1", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        );
+                    }
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "parent stopped", |_| stopped_on(&parent, 10));
+    wait(visual, "child session attached and stopped", |_| {
+        parent
+            .children()
+            .first()
+            .is_some_and(|child| stopped_on(child, 10))
+    });
+    let child = parent.children()[0].clone();
+    let model = model_of(&parent, visual).unwrap();
+    model.update(visual, |model, cx| model.select_session(parent.id(), cx));
+    visual.run_until_parked();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("session_walk".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "session_walk outcome and root loaded", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "session_walk")
+                && dialog.rows().iter().any(|row| row.name.as_ref() == "'nested'")
+        })
+    });
+    dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+
+    // Switch selected session while parent remains paused at the same stop epoch.
+    model.update(visual, |model, cx| model.select_session(child.id(), cx));
+    wait(visual, "session change marked JSON expired", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Unavailable { reason }))
+                    if reason.contains("expired")
+            )
+        })
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    parent
+        .evaluate("ping", Some(1010), EvaluateContext::Watch)
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        !session_child_asked.load(std::sync::atomic::Ordering::SeqCst),
+        "changing the selected session mid-walk must cancel the JSON walk before requesting nested variables"
+    );
+
+    // Switching back to the original session within the same stop restores Idle.
+    model.update(visual, |model, cx| model.select_session(parent.id(), cx));
+    visual.run_until_parked();
+    dialog.read_with(visual, |dialog, _| {
+        assert_eq!(dialog.json_state(), Some(&JsonState::Idle));
+        assert!(dialog.view_available(ResultView::Json));
+    });
+
+    parent.disconnect();
+    drop(child);
+    finish(&parent, parent_script);
+    drop(child_adapter);
+}
+
+#[gpui::test]
+fn watch_remove_and_readd_within_stop_ignores_older_in_flight_answer(cx: &mut TestAppContext) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    app(visual, |cx| {
+        watches::clear(PROJECT, cx);
+        assert!(watches::add(PROJECT, "readded".into(), cx));
+    });
+
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let (first_req_tx, first_req_rx) = std::sync::mpsc::channel::<()>();
+    let first_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_answered_script = first_answered.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut first_eval = None;
+        let mut calls = 0usize;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" if arguments["expression"].as_str() == Some("readded") => {
+                    calls += 1;
+                    if calls == 1 {
+                        first_eval = Some(message.clone());
+                        let _ = first_req_tx.send(());
+                    } else {
+                        peer.respond(
+                            &message,
+                            json!({ "result": "new-after-readd", "type": "str", "variablesReference": 0 }),
+                        );
+                        std::thread::sleep(Duration::from_millis(50));
+                        if let Some(older) = first_eval.take() {
+                            peer.respond(
+                                &older,
+                                json!({ "result": "old-before-remove", "type": "str", "variablesReference": 0 }),
+                            );
+                            first_answered_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+    first_req_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("adapter received initial watch request");
+
+    // Remove and re-add the same watch expression within the same stop while the first request is in flight.
+    model.update(visual, |model, cx| {
+        assert!(model.remove_watch(0, cx));
+    });
+    model.update(visual, |model, cx| {
+        assert!(model.add_watch("readded".into(), cx));
+    });
+    wait(visual, "older watch answer delivered by adapter", |_| {
+        first_answered.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    wait(visual, "re-added watch answer landed", |cx| {
+        model.read_with(cx, |model, _| {
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "readded" && row.value.as_ref() == "new-after-readd"
+                )
+            })
+        })
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        assert!(
+            model.watch_rows.iter().any(|row| {
+                matches!(
+                    row,
+                    WatchRow::Tree { expression, row, .. }
+                        if expression.as_ref() == "readded" && row.value.as_ref() == "new-after-readd"
+                )
+            }),
+            "re-added watch answer must remain displayed"
+        );
+        assert!(
+            !model.watch_rows.iter().any(|row| {
+                matches!(row, WatchRow::Tree { row, .. } if row.value.as_ref() == "old-before-remove")
+            }),
+            "older in-flight watch answer from before removal must not match after re-adding"
         );
     });
 
