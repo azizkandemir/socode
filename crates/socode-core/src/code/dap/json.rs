@@ -12,6 +12,10 @@ use super::types::{Evaluation, Page, PresentationHint, Variable};
 use serde::de::DeserializeSeed;
 use serde_json::{Map, Number, Value};
 use std::collections::HashSet;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 const MAX_DEPTH: usize = 16;
 const MAX_NODES: usize = 1000;
@@ -162,14 +166,16 @@ pub(crate) fn evaluation_to_json(
     session: Option<&Session>,
     evaluation: &Evaluation,
 ) -> JsonRepresentation {
-    evaluation_to_json_at_epoch(session, session.map(Session::stop_epoch), evaluation)
+    evaluation_to_json_at_epoch(session, session.map(Session::stop_epoch), None, evaluation)
 }
 
 /// Produces a JSON representation of `evaluation`, stopping immediately if
-/// `session` leaves `expected_epoch` or resumes while walking child variables.
+/// `session` leaves `expected_epoch`, resumes, or `cancel` is set while
+/// walking child variables.
 pub fn evaluation_to_json_at_epoch(
     session: Option<&Session>,
     expected_epoch: Option<u64>,
+    cancel: Option<Arc<AtomicBool>>,
     evaluation: &Evaluation,
 ) -> JsonRepresentation {
     if let JsonAvailability::Ready(repr) = json_preview_availability(evaluation) {
@@ -196,6 +202,7 @@ pub fn evaluation_to_json_at_epoch(
         ancestors: HashSet::new(),
         notes: Vec::new(),
         expected_epoch,
+        cancel,
     };
     match build_container(
         session,
@@ -229,6 +236,7 @@ struct BuildState {
     ancestors: HashSet<i64>,
     notes: Vec<String>,
     expected_epoch: Option<u64>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl BuildState {
@@ -240,6 +248,15 @@ impl BuildState {
     }
 
     fn check_live(&self, session: &Session) -> Result<(), String> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(
+                "Result expired because the selected frame, session, or request changed.".into(),
+            );
+        }
         if let Some(expected) = self.expected_epoch {
             if session.state().stop().is_none() || session.stop_epoch() != expected {
                 return Err("Result expired because the program resumed or stepped.".into());
@@ -1613,7 +1630,7 @@ mod tests {
             .evaluate("nested", Some(101), EvaluateContext::Watch)
             .unwrap();
         let epoch = session.stop_epoch();
-        let repr = evaluation_to_json_at_epoch(Some(&session), Some(epoch), &eval);
+        let repr = evaluation_to_json_at_epoch(Some(&session), Some(epoch), None, &eval);
         assert!(
             matches!(repr, JsonRepresentation::Unavailable { ref reason } if reason.contains("expired")),
             "expected expired walk refusal, got {repr:?}"
@@ -1621,6 +1638,102 @@ mod tests {
         assert!(
             !child_asked.load(Ordering::SeqCst),
             "walk must stop before sending old references to a new stop"
+        );
+
+        drop(session);
+        adapter.join().unwrap();
+    }
+
+    #[test]
+    fn json_walk_stops_when_cancelled_mid_walk() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_script = cancel.clone();
+        let child_asked = Arc::new(AtomicBool::new(false));
+        let child_asked_script = child_asked.clone();
+        let (session, adapter) = open_session(move |peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "setExceptionBreakpoints" => peer.respond(&message, json!({})),
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [{
+                            "id": 100, "name": "f", "line": 1, "column": 1,
+                            "source": { "path": "/p/app.py" }
+                        }] }),
+                    ),
+                    "evaluate" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'nested': {'x': 1}}",
+                            "type": "dict",
+                            "variablesReference": 810,
+                        }),
+                    ),
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        810 => {
+                            // Simulate a frame/session change cancelling the walk while stopped at the same epoch.
+                            cancel_script.store(true, Ordering::Release);
+                            peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "'nested'", "value": "{'x': 1}", "type": "dict", "variablesReference": 811 },
+                                ] }),
+                            );
+                        }
+                        811 => {
+                            child_asked_script.store(true, Ordering::SeqCst);
+                            peer.respond(
+                                &message,
+                                json!({ "variables": [
+                                    { "name": "'x'", "value": "1", "type": "int", "variablesReference": 0 },
+                                ] }),
+                            );
+                        }
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        });
+
+        let eval = session
+            .evaluate("nested", Some(100), EvaluateContext::Watch)
+            .unwrap();
+        let epoch = session.stop_epoch();
+        let repr = evaluation_to_json_at_epoch(Some(&session), Some(epoch), Some(cancel), &eval);
+        assert!(
+            matches!(repr, JsonRepresentation::Unavailable { ref reason } if reason.contains("expired")),
+            "expected cancelled walk refusal, got {repr:?}"
+        );
+        assert!(
+            !child_asked.load(Ordering::SeqCst),
+            "walk must stop before sending further variables requests after cancellation"
         );
 
         drop(session);

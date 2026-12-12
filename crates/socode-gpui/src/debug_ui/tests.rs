@@ -2031,12 +2031,14 @@ fn evaluate_dialog_builds_json_on_demand_highlights_and_copies_representations(
 fn evaluate_dialog_refuses_non_plain_json_flags_truncation_and_discards_mid_walk_step(
     cx: &mut TestAppContext,
 ) {
-    use socode_core::code::dap::{JsonRepresentation, looks_truncated};
+    use socode_core::code::dap::{EvaluateContext, JsonRepresentation, looks_truncated};
 
     let (window, mut visual, _) = shell(cx);
     let visual = &mut visual;
     let (_dir, path) = app_file();
     let app_path = path.to_string_lossy().into_owned();
+    let step_child_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let step_child_asked_script = step_child_asked.clone();
     let (session, script) = scripted_session(&path, "app.py", move |peer| {
         let mut launch = None;
         let mut line = 10;
@@ -2118,6 +2120,15 @@ fn evaluate_dialog_refuses_non_plain_json_flags_truncation_and_discards_mid_walk
                             ] }),
                         );
                     }
+                    621 => {
+                        step_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'k'", "value": "1", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        );
+                    }
                     _ => peer.respond(&message, json!({ "variables": [] })),
                 },
                 "disconnect" => {
@@ -2183,7 +2194,7 @@ fn evaluate_dialog_refuses_non_plain_json_flags_truncation_and_discards_mid_walk
         assert_eq!(dialog.raw_text(cx), "'prefix of a very long value...");
     });
 
-    // Stepping mid-walk discards the JSON result and marks it expired.
+    // Stepping mid-walk discards the JSON result, marks it expired, and sends no further variables request.
     dialog.update(visual, |dialog, cx| {
         dialog.set_expression("step_mid_walk".into(), cx);
         dialog.evaluate(cx);
@@ -2205,6 +2216,266 @@ fn evaluate_dialog_refuses_non_plain_json_flags_truncation_and_discards_mid_walk
             )
         })
     });
+    // Flush the adapter loop to be sure no further variables request was queued.
+    session
+        .evaluate("ping", Some(1011), EvaluateContext::Watch)
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        !step_child_asked.load(std::sync::atomic::Ordering::SeqCst),
+        "mid-walk step must stop the JSON walk without requesting nested variables"
+    );
+
+    finish(&session, script);
+}
+
+#[gpui::test]
+fn evaluate_dialog_cancels_json_walk_on_frame_change_and_labels_incomplete_copy(
+    cx: &mut TestAppContext,
+) {
+    use socode_core::code::dap::{EvaluateContext, JsonRepresentation};
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let (first_var_tx, first_var_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let frame_child_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let frame_child_asked_script = frame_child_asked.clone();
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1010, "name": "work", "line": 10, "column": 1,
+                          "source": { "path": app_path } },
+                        { "id": 2, "name": "<module>", "line": 12, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "evaluate" => match arguments["expression"].as_str().unwrap() {
+                    "complete_dict" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'a': 1}",
+                            "type": "dict",
+                            "variablesReference": 640,
+                            "namedVariables": 1,
+                        }),
+                    ),
+                    "incomplete_list" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "[0, 1, ...]",
+                            "type": "list",
+                            "variablesReference": 641,
+                            "indexedVariables": 50,
+                        }),
+                    ),
+                    "frame_mid_walk" => peer.respond(
+                        &message,
+                        json!({
+                            "result": "{'nested': {'k': 1}}",
+                            "type": "dict",
+                            "variablesReference": 642,
+                        }),
+                    ),
+                    _ => peer.respond(
+                        &message,
+                        json!({ "result": "0", "type": "int", "variablesReference": 0 }),
+                    ),
+                },
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    640 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'a'", "value": "1", "type": "int", "variablesReference": 0 },
+                        ] }),
+                    ),
+                    641 => {
+                        let items: Vec<Value> = (0..10)
+                            .map(|i| json!({ "name": i.to_string(), "value": i.to_string(), "type": "int", "variablesReference": 0 }))
+                            .collect();
+                        peer.respond(&message, json!({ "variables": items }));
+                    }
+                    642 => {
+                        let _ = first_var_tx.send(());
+                        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'nested'", "value": "{'k': 1}", "type": "dict", "variablesReference": 643 },
+                            ] }),
+                        );
+                    }
+                    643 => {
+                        frame_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "'k'", "value": "1", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        );
+                    }
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+
+    visual.simulate_keystrokes("alt-f8");
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("dialog open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+
+    // Complete JSON uses the plain "Copy JSON" label.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("complete_dict".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "complete_dict ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "complete_dict")
+        })
+    });
+    dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+    wait(visual, "complete JSON ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Available {
+                    incomplete: false,
+                    ..
+                }))
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.copy_json_label(), "Copy JSON");
+        let root = dialog.rows()[0].clone();
+        let labels = dialog.row_menu_labels(&root, cx);
+        assert!(
+            labels.iter().any(|label| label == "Copy JSON"),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label.contains("incomplete")),
+            "{labels:?}"
+        );
+    });
+
+    // Incomplete JSON labels copy actions as "Copy JSON (incomplete)".
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("incomplete_list".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "incomplete_list ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "incomplete_list")
+        })
+    });
+    dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+    wait(visual, "incomplete JSON ready", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Available {
+                    incomplete: true,
+                    ..
+                }))
+            )
+        })
+    });
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.copy_json_label(), "Copy JSON (incomplete)");
+        let root = dialog.rows()[0].clone();
+        let labels = dialog.row_menu_labels(&root, cx);
+        assert!(
+            labels.iter().any(|label| label == "Copy JSON (incomplete)"),
+            "expected 'Copy JSON (incomplete)' in menu, got {labels:?}"
+        );
+    });
+
+    // Changing the selected frame mid-walk cancels the walk and sends no further variables request.
+    dialog.update(visual, |dialog, cx| {
+        dialog.set_expression("frame_mid_walk".into(), cx);
+        dialog.evaluate(cx);
+    });
+    wait(visual, "frame_mid_walk outcome", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "frame_mid_walk")
+        })
+    });
+    dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
+    first_var_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("adapter received initial variables request for walk");
+    model.update(visual, |model, cx| {
+        model.select_frame(session.id(), 1, 2, cx);
+    });
+    visual.run_until_parked();
+    let _ = release_tx.send(());
+    wait(visual, "frame change marked JSON expired", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            matches!(
+                dialog.json_state(),
+                Some(JsonState::Ready(JsonRepresentation::Unavailable { reason }))
+                    if reason.contains("expired")
+            )
+        })
+    });
+    // Give the background walk time to finish after release, then flush the adapter.
+    std::thread::sleep(Duration::from_millis(50));
+    session
+        .evaluate("ping", Some(2), EvaluateContext::Watch)
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        !frame_child_asked.load(std::sync::atomic::Ordering::SeqCst),
+        "frame change mid-walk must cancel the JSON walk before requesting nested variables"
+    );
 
     finish(&session, script);
 }

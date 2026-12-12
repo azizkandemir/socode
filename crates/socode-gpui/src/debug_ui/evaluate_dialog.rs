@@ -27,7 +27,13 @@ use socode_core::code::dap::{
     EvaluateContext, Evaluation, JsonAvailability, JsonRepresentation, SessionId,
     evaluation_to_json_at_epoch, json_preview_availability, looks_truncated,
 };
-use std::{rc::Rc, sync::Mutex};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 const DIALOG_WIDTH: f32 = 640.;
 const RESULT_HEIGHT: f32 = 260.;
@@ -135,6 +141,7 @@ pub(crate) struct EvaluateDialog {
     outcome: Option<DialogOutcome>,
     view: ResultView,
     json_state: Option<JsonState>,
+    json_cancel: Option<Arc<AtomicBool>>,
     tree: VarTree,
     rows: Rc<Vec<VarRow>>,
     scroll: UniformListScrollHandle,
@@ -148,6 +155,11 @@ impl EventEmitter<DialogClosed> for EvaluateDialog {}
 impl Focusable for EvaluateDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.read(cx).focus_handle(cx)
+    }
+}
+impl Drop for EvaluateDialog {
+    fn drop(&mut self) {
+        self.cancel_json_walk();
     }
 }
 
@@ -195,12 +207,14 @@ impl EvaluateDialog {
                     this.last_invalidated = invalidated;
                     this.tree.clear_requests();
                 }
-                if matches!(this.json_state, Some(JsonState::Idle | JsonState::Loading))
-                    && !this.outcome_matches_current(cx)
-                {
-                    this.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
-                        reason: "Result expired because the selected frame or stop changed.".into(),
-                    }));
+                if !this.outcome_matches_current(cx) {
+                    this.cancel_json_walk();
+                    if matches!(this.json_state, Some(JsonState::Idle | JsonState::Loading)) {
+                        this.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
+                            reason: "Result expired because the selected frame or stop changed."
+                                .into(),
+                        }));
+                    }
                 }
                 this.rebuild_rows(cx);
                 cx.notify();
@@ -233,6 +247,7 @@ impl EvaluateDialog {
             outcome: None,
             view: ResultView::Tree,
             json_state: None,
+            json_cancel: None,
             tree: VarTree::default(),
             rows: Rc::default(),
             scroll: UniformListScrollHandle::new(),
@@ -269,13 +284,22 @@ impl EvaluateDialog {
         self.recalled = None;
         self.evaluating = true;
         self.context_menu = None;
+        self.cancel_json_walk();
         self.request_id += 1;
         let request_id = self.request_id;
         let asked_expr = raw.clone();
         let eval_session = session.clone();
-        let asked = cx
-            .background_executor()
-            .spawn(async move { eval_session.evaluate(&raw, frame, EvaluateContext::Repl) });
+        let asked = cx.background_executor().spawn(async move {
+            let evaluation = eval_session.evaluate(&raw, frame, EvaluateContext::Repl)?;
+            let preview = json_preview_availability(&evaluation);
+            let analysis = match &preview {
+                JsonAvailability::Ready(JsonRepresentation::Available { text, .. }) => {
+                    Some(highlight_json(text))
+                }
+                _ => None,
+            };
+            Ok::<_, socode_core::code::dap::DapError>((evaluation, preview, analysis))
+        });
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |this, cx| {
@@ -313,7 +337,7 @@ impl EvaluateDialog {
                 this.tree = VarTree::default();
                 this.last_invalidated = this.model.read(cx).variables_invalidated;
                 match answer {
-                    Ok(evaluation) => {
+                    Ok((evaluation, preview, analysis)) => {
                         let raw_text = evaluation.result.clone();
                         this.raw_viewer.update(cx, |viewer, cx| {
                             viewer.set_text(raw_text, cx);
@@ -324,7 +348,6 @@ impl EvaluateDialog {
                             viewer.set_editor_analysis(Analysis::default(), cx);
                         });
                         let expandable = evaluation.is_expandable();
-                        let preview = json_preview_availability(&evaluation);
                         this.view = if expandable {
                             ResultView::Tree
                         } else {
@@ -333,8 +356,8 @@ impl EvaluateDialog {
                         match preview {
                             JsonAvailability::Ready(repr) => {
                                 if let JsonRepresentation::Available { text, .. } = &repr {
-                                    let analysis = highlight_json(text);
                                     let formatted = text.clone();
+                                    let analysis = analysis.unwrap_or_default();
                                     this.json_viewer.update(cx, |viewer, cx| {
                                         viewer.set_text(formatted, cx);
                                         viewer.set_editor_analysis(analysis, cx);
@@ -378,6 +401,12 @@ impl EvaluateDialog {
         cx.notify();
     }
 
+    fn cancel_json_walk(&mut self) {
+        if let Some(flag) = self.json_cancel.take() {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
     fn outcome_matches_current(&self, cx: &App) -> bool {
         let Some(DialogOutcome::Value {
             session,
@@ -408,25 +437,48 @@ impl EvaluateDialog {
             return;
         };
         if !self.outcome_matches_current(cx) {
+            self.cancel_json_walk();
             self.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
                 reason: "Result expired because the selected frame or stop changed.".into(),
             }));
             return;
         }
         let Some(session) = self.model.read(cx).find_session(session_id) else {
+            self.cancel_json_walk();
             self.json_state = Some(JsonState::Ready(JsonRepresentation::Unavailable {
                 reason: "Variable reference has expired.".into(),
             }));
             return;
         };
+        self.cancel_json_walk();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.json_cancel = Some(cancel.clone());
         let request_id = self.request_id;
         self.json_state = Some(JsonState::Loading);
+        let walk_cancel = cancel.clone();
         let task = cx.background_executor().spawn(async move {
-            evaluation_to_json_at_epoch(Some(&session), Some(stop_epoch), &evaluation)
+            let repr = evaluation_to_json_at_epoch(
+                Some(&session),
+                Some(stop_epoch),
+                Some(walk_cancel),
+                &evaluation,
+            );
+            let analysis = match &repr {
+                JsonRepresentation::Available { text, .. } => Some(highlight_json(text)),
+                JsonRepresentation::Unavailable { .. } => None,
+            };
+            (repr, analysis)
         });
         cx.spawn(async move |this, cx| {
-            let repr = task.await;
+            let (repr, analysis) = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this
+                    .json_cancel
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &cancel))
+                {
+                    this.json_cancel = None;
+                }
                 if this.request_id != request_id {
                     return;
                 }
@@ -449,8 +501,8 @@ impl EvaluateDialog {
                     return;
                 }
                 if let JsonRepresentation::Available { text, .. } = &repr {
-                    let analysis = highlight_json(text);
                     let formatted = text.clone();
+                    let analysis = analysis.unwrap_or_default();
                     this.json_viewer.update(cx, |viewer, cx| {
                         viewer.set_text(formatted, cx);
                         viewer.set_editor_analysis(analysis, cx);
@@ -497,6 +549,15 @@ impl EvaluateDialog {
             &self.json_state,
             Some(JsonState::Ready(JsonRepresentation::Available { .. }))
         )
+    }
+
+    pub(super) fn copy_json_label(&self) -> &'static str {
+        match &self.json_state {
+            Some(JsonState::Ready(JsonRepresentation::Available {
+                incomplete: true, ..
+            })) => "Copy JSON (incomplete)",
+            _ => "Copy JSON",
+        }
     }
 
     fn json_unavailable_reason(&self) -> Option<SharedString> {
@@ -651,13 +712,7 @@ impl EvaluateDialog {
         self.model.update(cx, |model, cx| model.add_watch(expr, cx))
     }
 
-    fn open_row_menu(
-        &mut self,
-        row: VarRow,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn row_menu_items(&self, row: &VarRow, cx: &App) -> (Vec<MenuItem>, Option<String>, bool) {
         let mut items = vec![
             MenuAction::new("copy-value", "Copy Value")
                 .icon("copy")
@@ -673,7 +728,7 @@ impl EvaluateDialog {
             );
             if json_available {
                 items.push(
-                    MenuAction::new("copy-json", "Copy JSON")
+                    MenuAction::new("copy-json", self.copy_json_label())
                         .icon("copy")
                         .into(),
                 );
@@ -706,6 +761,29 @@ impl EvaluateDialog {
                     .into(),
             );
         }
+        (items, expr, can_watch)
+    }
+
+    #[cfg(test)]
+    pub(super) fn row_menu_labels(&self, row: &VarRow, cx: &App) -> Vec<String> {
+        let (items, _, _) = self.row_menu_items(row, cx);
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(action) => Some(action.label.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn open_row_menu(
+        &mut self,
+        row: VarRow,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (items, expr, can_watch) = self.row_menu_items(&row, cx);
         let value = row.value.to_string();
         let menu = cx.new(|cx| Menu::new("Value actions", items, window, cx).width(200.));
         let events = cx.subscribe_in(&menu, window, move |this, _, event: &MenuEvent, _, cx| {
@@ -743,6 +821,7 @@ impl EvaluateDialog {
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.cancel_json_walk();
         self.context_menu = None;
         cx.emit(DialogClosed);
     }
@@ -911,8 +990,9 @@ impl Render for EvaluateDialog {
             _ => None,
         };
         let json_available = self.json_ready();
+        let copy_json_label = self.copy_json_label();
         let copy_label = match self.view {
-            ResultView::Json => "Copy JSON",
+            ResultView::Json => copy_json_label,
             ResultView::Raw => "Copy Raw",
             ResultView::Tree => "Copy",
         };
@@ -1273,7 +1353,7 @@ impl Render for EvaluateDialog {
                                                     row.child(
                                                         modal::ghost_button(
                                                             "debug-eval-dialog-copy-json",
-                                                            "Copy JSON",
+                                                            copy_json_label,
                                                         )
                                                         .h(px(24.))
                                                         .px(px(8.))
