@@ -9,10 +9,10 @@ use crate::{
     dialog_resize::{self, DialogResize},
     diff_view::{DiffFile, DiffView, diff_counts},
     file_icons::file_type_icon,
-    git_status::ProjectGit,
+    git_status::{ProjectGit, status_color},
     input::{self, Input},
     modal,
-    right_panel::{DIFF_ADD, DIFF_DEL, stroke},
+    right_panel::stroke,
     theme::*,
     update_dialog::{age, model},
 };
@@ -734,11 +734,7 @@ impl StashDialog {
                     return base.into_any_element();
                 };
                 let name = basename(&file.relative).to_owned();
-                let tint = match file.status.as_str() {
-                    "deleted" => Some(rgb(DIFF_DEL)),
-                    "added" | "untracked" => Some(rgb(DIFF_ADD)),
-                    _ => None,
-                };
+                let tint = status_color(&file.status);
                 let relative = file.relative.clone();
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .text_color(content(0.8))
@@ -873,11 +869,7 @@ impl StashDialog {
                 };
                 let selected = self.file.as_deref() == Some(file.relative.as_str());
                 let name = basename(&file.relative).to_owned();
-                let tint = match file.status.as_str() {
-                    "deleted" => Some(rgb(DIFF_DEL)),
-                    "added" => Some(rgb(DIFF_ADD)),
-                    _ => None,
-                };
+                let tint = status_color(&file.status);
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .text_color(content(if selected { 1. } else { 0.8 }))
                     .when(selected, |d| d.bg(content(0.1)))

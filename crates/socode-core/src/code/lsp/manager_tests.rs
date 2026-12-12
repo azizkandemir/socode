@@ -790,7 +790,16 @@ fn the_cap_stops_idle_servers_least_recently_used_first() {
     rig.advance(Duration::from_secs(1));
     let c = rig.open("c/x.py", "");
     assert_eq!(roots(), ["b", "c"]);
-    rig.launcher.server(0).wait_for("shutdown");
+    // Found by its root: each server launches on its own thread, so `a`
+    // is not always the first one launched.
+    let server_a = || {
+        lock(&rig.launcher.launched)
+            .iter()
+            .find(|(launch, _)| launch.cwd == rig.file("a"))
+            .map(|(_, server)| server.clone())
+    };
+    wait_until(|| server_a().is_some());
+    server_a().unwrap().wait_for("shutdown");
 
     // Servers with documents are never stopped for the cap.
     rig.manager.open(&b, "", &rig.context);

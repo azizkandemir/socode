@@ -20,7 +20,7 @@ type Row = (
     Option<fn() -> &'static str>,
     fn() -> Box<dyn Action>,
 );
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 8] = [
     // ⇧⇧ is two taps the shell watches for, not a binding; ⌘K is its alias.
     (
         "search-everywhere",
@@ -40,6 +40,9 @@ const ROWS: [Row; 7] = [
     }),
     ("open-project", "Open project", None, || {
         Box::new(OpenProject)
+    }),
+    ("clone-repository", "Clone repository", None, || {
+        Box::new(CloneRepository)
     }),
     ("settings", "Settings", None, || Box::new(OpenSettings)),
 ];

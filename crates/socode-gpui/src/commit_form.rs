@@ -9,11 +9,11 @@ use crate::{
     change_tree::{Node, TreeRow, basename},
     diff_view::diff_counts,
     file_icons::file_type_icon,
-    git_status::{GitChanged, ProjectGit},
+    git_status::{GitChanged, ProjectGit, status_color},
     input::{self, Input},
     modal,
     popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
-    right_panel::{DIFF_ADD, DIFF_DEL, spinner},
+    right_panel::spinner,
     theme::*,
 };
 use gpui::{
@@ -1054,11 +1054,7 @@ impl CommitForm {
                 };
                 let selected = self.selected.as_ref() == Some(&file.relative);
                 let name = basename(&file.relative).to_owned();
-                let tint = match file.status.as_str() {
-                    "deleted" => Some(rgb(DIFF_DEL)),
-                    "added" | "untracked" => Some(rgb(DIFF_ADD)),
-                    _ => None,
-                };
+                let tint = status_color(&file.status);
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .aria_label(gpui::SharedString::from(file.relative.clone()))
                     .text_color(content(if selected { 1. } else { 0.8 }))

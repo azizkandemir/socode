@@ -1625,11 +1625,17 @@ fn imported_sources_are_saved_with_their_passwords_and_agent_access_changes(
 
 #[gpui::test]
 fn a_closed_tunnel_is_asked_about_before_it_opens(cx: &mut TestAppContext) {
+    // Accepting connects for real (and fails) on the database runtime's
+    // threads, which wake this test's tasks from outside the scheduler.
+    cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let window = open(cx, dir.path());
     window
         .update(cx, |view, _, cx| {
-            view.save_source(local_source("a"), None, cx);
+            // Nothing listens on port 1, so the connect fails without a server.
+            let mut source = local_source("a");
+            source.port = 1;
+            view.save_source(source, None, cx);
             let source = view.selected.clone().unwrap();
             // Declining folds the source back up and connects nothing.
             view.expanded.insert(format!("s:{source}"));

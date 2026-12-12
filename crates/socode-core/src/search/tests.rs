@@ -235,7 +235,7 @@ fn a_find_reads_its_text_as_its_options_say() {
     let empty = Matcher::new("x*", pattern).unwrap().unwrap();
     assert!(empty.ranges("abc").is_empty());
     assert!(!empty.is_match("abc"));
-    assert_eq!(literal_ranges("An é needle", "NEEDLE"), [6..12]);
+    assert_eq!(literal_ranges("An é needle", "NEEDLE"), vec![6..12]);
     let literal = Matcher::literal("needle").unwrap();
     assert!(literal.is_literal("needle"));
     assert!(literal == Matcher::literal("needle").unwrap());

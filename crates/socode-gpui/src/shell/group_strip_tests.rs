@@ -633,7 +633,11 @@ fn a_new_tab_grows_in_and_a_closed_one_shrinks_out(cx: &mut TestAppContext) {
             id
         })
         .unwrap();
-    cx.run_until_parked();
+    // Draw the opening frame without parking: the Git reload that the open
+    // queues runs real `git` processes, and it can take longer than the
+    // 200 ms slide, which follows the wall clock.
+    cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
     window
         .update(cx, |shell, _, _| {
             let state = shell
