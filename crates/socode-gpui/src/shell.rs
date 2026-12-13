@@ -4938,6 +4938,9 @@ impl Shell {
     fn create_in_folder(&mut self, folder: String, cx: &mut Context<Self>) {
         self.create_session_target(self.default_choice(), false, Some(folder), false, cx);
     }
+    pub(super) fn pending_blank_key(project: &str, focus_path: Option<&str>) -> String {
+        format!("{project}\0{}", focus_path.unwrap_or(""))
+    }
     fn create_session_target(
         &mut self,
         choice: new_chat_choice::NewChatChoice,
@@ -4961,7 +4964,7 @@ impl Shell {
         let copy = focus.clone().filter(|f| {
             socode_core::files::path_key(&f.path) != socode_core::files::path_key(&cwd)
         });
-        let blank_key = format!("{cwd}\0{}", focus.as_ref().map_or("", |f| f.path.as_str()));
+        let blank_key = Self::pending_blank_key(&cwd, focus.as_ref().map(|f| f.path.as_str()));
         if only_if_empty && !self.pending_project_blanks.insert(blank_key.clone()) {
             return;
         }
