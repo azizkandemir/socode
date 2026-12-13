@@ -35,6 +35,7 @@ pub struct GitHubWorkItem {
     pub created_at: String,
     pub updated_at: String,
     pub labels: Vec<GitHubLabel>,
+    pub author: super::Person,
     pub assignees: Vec<GitHubAssignee>,
     pub draft: bool,
     pub repo: String,
@@ -189,11 +190,7 @@ pub(super) fn git_github_work_items_for(
         "open"
     };
     let limit = limit.clamp(1, 100).to_string();
-    let fields = if kind == "pr" {
-        "number,title,url,state,createdAt,updatedAt,labels,assignees,isDraft"
-    } else {
-        "number,title,url,state,stateReason,createdAt,updatedAt,labels,assignees"
-    };
+    let fields = github_work_item_fields(kind);
     let mut args = vec![
         kind.to_string(),
         "list".into(),
@@ -257,11 +254,7 @@ pub(super) fn git_github_work_item_for(
     let (owner, name) = split_github_repo(repo)?;
     let repo = format!("{owner}/{name}");
     let number = number.to_string();
-    let fields = if kind == "pr" {
-        "number,title,url,state,createdAt,updatedAt,labels,assignees,isDraft"
-    } else {
-        "number,title,url,state,stateReason,createdAt,updatedAt,labels,assignees"
-    };
+    let fields = github_work_item_fields(kind);
     let json = gh_checked(
         root,
         &[kind, "view", &number, "--repo", &repo, "--json", fields],
@@ -333,19 +326,38 @@ pub(super) fn git_github_work_item_details_for(
     parse_github_work_item_details(&json)
 }
 
-fn parse_github_work_item_details(json: &str) -> Result<GitHubWorkItemDetails, String> {
-    #[derive(Deserialize)]
-    struct Author {
-        #[serde(default)]
-        login: String,
+fn github_work_item_fields(kind: &str) -> &'static str {
+    if kind == "pr" {
+        "number,title,url,state,createdAt,updatedAt,labels,author,assignees,isDraft"
+    } else {
+        "number,title,url,state,stateReason,createdAt,updatedAt,labels,author,assignees"
     }
+}
+
+#[derive(Deserialize)]
+struct GitHubAuthor {
+    #[serde(default)]
+    login: Option<String>,
+}
+
+fn github_person(author: Option<GitHubAuthor>) -> super::Person {
+    let login = author
+        .and_then(|author| author.login)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let avatar_url = github_avatar_url(&login);
+    super::Person { login, avatar_url }
+}
+
+fn parse_github_work_item_details(json: &str) -> Result<GitHubWorkItemDetails, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Row {
         #[serde(default)]
         body: String,
         #[serde(default)]
-        author: Option<Author>,
+        author: Option<GitHubAuthor>,
         #[serde(default)]
         base_ref_name: String,
         #[serde(default)]
@@ -358,12 +370,11 @@ fn parse_github_work_item_details(json: &str) -> Result<GitHubWorkItemDetails, S
         merge_state_status: Option<String>,
     }
     let row: Row = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    let author = row.author.map(|author| author.login).unwrap_or_default();
-    let author_avatar_url = github_avatar_url(&author);
+    let author = github_person(row.author);
     Ok(GitHubWorkItemDetails {
         body: row.body,
-        author,
-        author_avatar_url,
+        author: author.login,
+        author_avatar_url: author.avatar_url,
         base_ref_name: row.base_ref_name,
         head_ref_name: row.head_ref_name,
         review_decision: row.review_decision.unwrap_or_default(),
@@ -1435,6 +1446,8 @@ fn parse_github_work_items(
         #[serde(default)]
         labels: Vec<RowLabel>,
         #[serde(default)]
+        author: Option<GitHubAuthor>,
+        #[serde(default)]
         assignees: Vec<RowAssignee>,
         #[serde(default)]
         is_draft: bool,
@@ -1459,6 +1472,7 @@ fn parse_github_work_items(
                     color: label.color,
                 })
                 .collect(),
+            author: github_person(row.author),
             assignees: row
                 .assignees
                 .into_iter()
@@ -1507,7 +1521,11 @@ fn git_diff_full_context(root: &Path, base: &str, head: &str) -> Result<(String,
 
 #[cfg(test)]
 mod tests {
-    use super::{issues_disabled, parse_github_pr_files, parse_github_work_item_details};
+    use super::{
+        github_work_item_fields, issues_disabled, parse_github_pr_files,
+        parse_github_work_item_details, parse_github_work_items,
+    };
+    use crate::inbox::Person;
 
     #[test]
     fn paged_pull_request_files_become_one_patch_cut_file_by_file() {
@@ -1561,5 +1579,54 @@ mod tests {
         ));
         assert!(!issues_disabled("HTTP 401: Bad credentials"));
         assert!(!issues_disabled("Could not resolve to a Repository"));
+    }
+
+    #[test]
+    fn work_item_field_lists_request_author() {
+        for kind in ["pr", "issue"] {
+            assert!(
+                github_work_item_fields(kind)
+                    .split(',')
+                    .any(|field| field == "author"),
+                "kind {kind} should request author"
+            );
+        }
+    }
+
+    #[test]
+    fn work_items_carry_author_and_tolerate_missing_or_null_author() {
+        let json = r#"[
+            {
+                "number": 120,
+                "title": "Add author",
+                "url": "https://github.com/acme/app/pull/120",
+                "state": "OPEN",
+                "author": {"login": "octocat"}
+            },
+            {
+                "number": 121,
+                "title": "Deleted user",
+                "url": "https://github.com/acme/app/pull/121",
+                "state": "OPEN",
+                "author": null
+            },
+            {
+                "number": 122,
+                "title": "No author field",
+                "url": "https://github.com/acme/app/pull/122",
+                "state": "OPEN"
+            }
+        ]"#;
+        let items = parse_github_work_items(json, "pr", "acme/app").unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0].author,
+            Person {
+                login: "octocat".into(),
+                avatar_url: "https://avatars.githubusercontent.com/octocat?s=64".into(),
+            }
+        );
+        assert_eq!(items[1].author, Person::default());
+        assert_eq!(items[2].author, Person::default());
     }
 }

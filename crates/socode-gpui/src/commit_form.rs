@@ -9,11 +9,11 @@ use crate::{
     change_tree::{Node, TreeRow, basename},
     diff_view::diff_counts,
     file_icons::file_type_icon,
-    git_status::{GitChanged, ProjectGit},
+    git_status::{GitChanged, ProjectGit, status_color},
     input::{self, Input},
     modal,
     popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
-    right_panel::{DIFF_ADD, DIFF_DEL, spinner},
+    right_panel::spinner,
     theme::*,
 };
 use gpui::{
@@ -86,6 +86,41 @@ pub(crate) enum Row {
 
 pub(crate) fn is_untracked(file: &ChangedFile) -> bool {
     file.status == "untracked"
+}
+
+/// The rows of a changed-files tree: tracked changes apart from unversioned
+/// files, each group a tree of its own.
+pub(crate) fn group_rows(files: &[ChangedFile], collapsed: &HashSet<String>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (key, title, untracked) in [
+        ("tracked", "Changes", false),
+        ("untracked", "Unversioned Files", true),
+    ] {
+        let members: Vec<usize> = (0..files.len())
+            .filter(|&ix| is_untracked(&files[ix]) == untracked)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let open = !collapsed.contains(&format!("g:{key}"));
+        rows.push(Row::Group {
+            key,
+            title,
+            files: members.clone(),
+            open,
+        });
+        if open {
+            let mut root = Node::default();
+            for &ix in &members {
+                let parts: Vec<&str> = files[ix].relative.split('/').collect();
+                root.insert(&parts, ix);
+            }
+            let mut tree = Vec::new();
+            root.flatten(files, key, "", 0, collapsed, &mut tree);
+            rows.extend(tree.into_iter().map(Row::Tree));
+        }
+    }
+    rows
 }
 
 /// What a rollback or a delete would touch, before the user agrees.
@@ -284,36 +319,7 @@ impl CommitForm {
     }
 
     fn rebuild_rows(&mut self) {
-        let mut rows = Vec::new();
-        for (key, title, untracked) in [
-            ("tracked", "Changes", false),
-            ("untracked", "Unversioned Files", true),
-        ] {
-            let members: Vec<usize> = (0..self.files.len())
-                .filter(|&ix| is_untracked(&self.files[ix]) == untracked)
-                .collect();
-            if members.is_empty() {
-                continue;
-            }
-            let open = !self.collapsed.contains(&format!("g:{key}"));
-            rows.push(Row::Group {
-                key,
-                title,
-                files: members.clone(),
-                open,
-            });
-            if open {
-                let mut root = Node::default();
-                for &ix in &members {
-                    let parts: Vec<&str> = self.files[ix].relative.split('/').collect();
-                    root.insert(&parts, ix);
-                }
-                let mut tree = Vec::new();
-                root.flatten(&self.files, key, "", 0, &self.collapsed, &mut tree);
-                rows.extend(tree.into_iter().map(Row::Tree));
-            }
-        }
-        self.rows = rows;
+        self.rows = group_rows(&self.files, &self.collapsed);
     }
 
     pub(crate) fn state(&self, members: &[usize]) -> Check {
@@ -651,6 +657,7 @@ impl CommitForm {
         }
         if !untracked.is_empty() {
             items.push(MenuAction::new("add", "Add to Git").shortcut("⌘⌥A").into());
+            items.push(MenuAction::new("ignore", "Ignore Locally (.git/info/exclude)").into());
             items.push(MenuAction::new("delete", "Delete…").danger().into());
         }
         if one_file {
@@ -707,6 +714,7 @@ impl CommitForm {
             }
             "rollback" | "delete" => self.ask_rollback(surface, &members, id == "delete", cx),
             "add" => self.add_to_git(&members, cx),
+            "ignore" => self.ignore_locally(&members, cx),
             "diff" => {
                 if let Some(&ix) = members.first() {
                     self.select(ix, surface, cx);
@@ -756,6 +764,41 @@ impl CommitForm {
                     // What was just added is meant for the commit.
                     Ok(()) => this.checked.extend(paths),
                     Err(error) => this.error = Some(error),
+                }
+                this.git.update(cx, |git, cx| git.changed(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Hides unversioned files from Git in this clone only: they go to
+    /// `.git/info/exclude`, which is never committed, and leave the list.
+    pub(crate) fn ignore_locally(&mut self, members: &[usize], cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let (_, untracked) = plan(&self.files, members);
+        let paths: Vec<String> = untracked
+            .iter()
+            .map(|&ix| self.files[ix].relative.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.busy = Some("rollback");
+        self.error = None;
+        let cwd = PathBuf::from(&self.cwd);
+        let work = cx
+            .background_executor()
+            .spawn(async move { scm::ignore_locally(&cwd, &paths) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Err(error) = result {
+                    this.error = Some(error);
                 }
                 this.git.update(cx, |git, cx| git.changed(cx));
                 cx.notify();
@@ -1011,11 +1054,7 @@ impl CommitForm {
                 };
                 let selected = self.selected.as_ref() == Some(&file.relative);
                 let name = basename(&file.relative).to_owned();
-                let tint = match file.status.as_str() {
-                    "deleted" => Some(rgb(DIFF_DEL)),
-                    "added" | "untracked" => Some(rgb(DIFF_ADD)),
-                    _ => None,
-                };
+                let tint = status_color(&file.status);
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .aria_label(gpui::SharedString::from(file.relative.clone()))
                     .text_color(content(if selected { 1. } else { 0.8 }))
@@ -1493,6 +1532,38 @@ mod tests {
                 assert!(form.checked.contains("loose.txt"));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn ignoring_locally_takes_an_unversioned_file_off_the_list(cx: &mut gpui::TestAppContext) {
+        let dir = repo();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+        window
+            .update(cx, |form, window, cx| {
+                let row = row_of(form, "loose.txt");
+                form.run_menu_action("ignore", Surface::Panel, row, window, cx);
+                // A tracked file is not something to ignore.
+                let tracked = row_of(form, "a.txt");
+                form.busy = None;
+                form.run_menu_action("ignore", Surface::Panel, tracked, window, cx);
+                assert_eq!(form.busy, None);
+            })
+            .unwrap();
+        settle(cx);
+        window
+            .update(cx, |form, _, _| {
+                assert_eq!(form.error, None);
+                assert!(form.files.iter().all(|f| f.relative != "loose.txt"));
+                assert!(form.files.iter().any(|f| f.relative == "a.txt"));
+            })
+            .unwrap();
+        let exclude = std::fs::read_to_string(dir.path().join(".git/info/exclude")).unwrap();
+        assert!(exclude.ends_with("/loose.txt\n"), "{exclude}");
+        assert!(
+            dir.path().join("loose.txt").exists(),
+            "the file itself stays"
+        );
     }
 
     #[gpui::test]

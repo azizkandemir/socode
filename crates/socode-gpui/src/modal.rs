@@ -231,6 +231,39 @@ pub(crate) fn disabled(button: Stateful<Div>, disabled: bool) -> Stateful<Div> {
         button.cursor_pointer()
     }
 }
+/// A labelled one-line text field of a dialog.
+pub(crate) fn field(
+    label: &'static str,
+    selector: &'static str,
+    input: &gpui::Entity<crate::input::Input>,
+    disabled: bool,
+) -> gpui::AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(content(0.6))
+                .child(label),
+        )
+        .child(
+            div()
+                .debug_selector(move || selector.to_owned())
+                .h(px(32.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(content(0.12))
+                .bg(content(0.04))
+                .when(disabled, |d| d.opacity(0.5))
+                .child(div().flex_1().min_w_0().child(input.clone())),
+        )
+        .into_any_element()
+}
 pub(crate) fn danger(alpha: f32) -> Hsla {
     gpui::hsla(0., 0.66, if is_light() { 0.5 } else { 0.47 }, alpha)
 }

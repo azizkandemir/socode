@@ -199,7 +199,7 @@ fn reader(
     });
 }
 
-/// Stop a timed-out Git and everything it started (it leads its own process group).
+/// Stop a running Git and everything it started (it leads its own process group).
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
@@ -213,17 +213,39 @@ fn kill_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Run Git, killing it (and, on Unix, its process group) after `timeout`. Stderr chunks
-/// (split on `\r`/`\n`) go to `on_stderr` as they arrive, so progress meters can be
-/// parsed live. Once Git exits, output still arriving is collected for at most
-/// [`PIPE_GRACE`]; readers held open by grandchildren are then detached.
+/// [`live`] for Git in `cwd`, stopped after `timeout`.
 pub(crate) fn git_live(
     cwd: &Path,
     args: &[&str],
     timeout: Option<Duration>,
     on_stderr: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    let mut command = command(cwd, args);
+    let deadline = timeout.map(|t| Instant::now() + t);
+    live(
+        command(cwd, args),
+        &mut || {
+            let late = deadline.is_some_and(|d| Instant::now() >= d);
+            late.then(|| {
+                format!(
+                    "Git timed out after {} s",
+                    timeout.unwrap_or_default().as_secs()
+                )
+            })
+        },
+        on_stderr,
+    )
+}
+
+/// Run a Git `command`, killing it (and, on Unix, its process group) once `stop`
+/// gives a reason, which is then the error. Stderr chunks (split on `\r`/`\n`) go
+/// to `on_stderr` as they arrive, so progress meters can be parsed live. Once Git
+/// exits, output still arriving is collected for at most [`PIPE_GRACE`]; readers
+/// held open by grandchildren are then detached.
+pub(crate) fn live(
+    mut command: Command,
+    stop: &mut dyn FnMut() -> Option<String>,
+    on_stderr: &mut dyn FnMut(&str),
+) -> Result<String, String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -239,7 +261,6 @@ pub(crate) fn git_live(
         Chunk::Out,
     );
     reader(child.stderr.take().expect("piped stderr"), tx, Chunk::Err);
-    let deadline = timeout.map(|t| Instant::now() + t);
     let mut out_all = Vec::new();
     let mut err_all = Vec::new();
     let mut pending = Vec::new();
@@ -285,12 +306,9 @@ pub(crate) fn git_live(
                     if closed {
                         break status;
                     }
-                } else if deadline.is_some_and(|d| Instant::now() >= d) {
+                } else if let Some(reason) = stop() {
                     kill_tree(&mut child);
-                    return Err(format!(
-                        "Git timed out after {} s",
-                        timeout.unwrap_or_default().as_secs()
-                    ));
+                    return Err(reason);
                 }
             }
         }

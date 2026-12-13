@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
-      - run: node --test scripts/native-dependencies.test.mjs scripts/appcast.test.mjs
+      - run: node --test scripts/native-dependencies.test.mjs scripts/appcast.test.mjs scripts/bundle-macos.test.mjs
       - run: cargo clippy --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core --all-targets --profile native-dev -- -D warnings
       - uses: taiki-e/install-action@nextest
       # Each test in its own process: tests share process-wide services (the

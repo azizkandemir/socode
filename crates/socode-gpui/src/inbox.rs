@@ -170,15 +170,6 @@ pub(crate) struct Inbox {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The inbox opens scoped to the project it was opened from.
-fn other_projects(projects: &[PathBuf], cwd: &PathBuf) -> Vec<String> {
-    projects
-        .iter()
-        .filter(|project| *project != cwd)
-        .map(|project| project.to_string_lossy().into_owned())
-        .collect()
-}
-
 impl EventEmitter<Event> for Inbox {}
 impl Focusable for Inbox {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -499,7 +490,8 @@ impl Inbox {
                 )
             })
             .unwrap_or_else(|_| (ViewState::default(), cwd.clone()));
-        state.filters.hidden_projects = other_projects(&projects, &cwd);
+        // Each project has its own filters; a new one opens scoped to itself.
+        state.open_project(&cwd, &projects);
         let search = cx.new(|cx| Input::field("Filter inbox", "Filter inbox", content(0.4), cx));
         let comment = cx.new(Input::inbox_comment);
         let connect_url = cx.new(|cx| Input::field("Instance URL", "https://", content(0.4), cx));
@@ -685,13 +677,13 @@ impl Inbox {
         if self.projects != projects || self.service.cwd != cwd {
             let switched = self.service.cwd != cwd;
             if switched {
-                self.state.filters.hidden_projects = other_projects(&projects, &cwd);
-                self.save();
+                self.state.open_project(&cwd, &projects);
             }
             self.projects = projects;
             self.service.cwd = cwd.clone();
             self.start_project = cwd;
             if switched {
+                self.save();
                 let visible = self.visible_items(cx);
                 if self
                     .selected
@@ -932,6 +924,8 @@ impl Inbox {
         )
     }
     fn save(&mut self) {
+        self.state
+            .remember_project(&self.service.cwd, &self.projects);
         if let Err(error) = locked(&self.store).and_then(|db| self.state.save(&db)) {
             self.error = Some(error);
         }

@@ -134,9 +134,50 @@ pub fn stash_push(
     include_untracked: bool,
     keep_index: bool,
 ) -> Result<(), String> {
+    push(
+        &work_tree(cwd)?,
+        message,
+        include_untracked,
+        keep_index,
+        &[],
+    )
+}
+
+/// Shelve only `paths` (relative to `cwd`), tracked or not; every other
+/// change stays in the working tree.
+pub fn stash_push_paths(
+    cwd: &Path,
+    message: &str,
+    paths: &[String],
+    keep_index: bool,
+) -> Result<(), String> {
     let root = work_tree(cwd)?;
+    if paths.is_empty() {
+        return Err("Select at least one file".into());
+    }
+    let mut selected = Vec::with_capacity(paths.len());
+    for path in paths {
+        selected.push(resolve_repo_path(&root, path)?);
+    }
+    // With paths given, the flag takes just the untracked files among them.
+    push(&root, message, true, keep_index, &selected)
+}
+
+fn push(
+    root: &Path,
+    message: &str,
+    include_untracked: bool,
+    keep_index: bool,
+    paths: &[String],
+) -> Result<(), String> {
     let message = message.trim();
-    let mut args = vec!["stash", "push"];
+    // Names are taken literally, never as patterns. Only with names: without
+    // any, the option makes git leave the untracked files behind.
+    let mut args = vec![];
+    if !paths.is_empty() {
+        args.push("--literal-pathspecs");
+    }
+    args.extend(["stash", "push"]);
     if include_untracked {
         args.push("--include-untracked");
     }
@@ -146,7 +187,11 @@ pub fn stash_push(
     if !message.is_empty() {
         args.extend(["-m", message]);
     }
-    let output = run(&root, &args)?;
+    if !paths.is_empty() {
+        args.push("--");
+        args.extend(paths.iter().map(String::as_str));
+    }
+    let output = run(root, &args)?;
     if !output.status.success() {
         return Err(failure(&output));
     }

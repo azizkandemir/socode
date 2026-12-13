@@ -72,6 +72,7 @@ pub struct Item {
     pub created_at: String,
     pub updated_at: String,
     pub labels: Vec<Label>,
+    pub author: Person,
     pub assignees: Vec<Person>,
     pub draft: bool,
     pub repo: String,
@@ -459,12 +460,33 @@ impl Seen {
         }
     }
 }
+/// What the filter menu sets for one project.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectFilters {
+    pub filters: Filters,
+    pub hidden_linear_teams: Vec<String>,
+    pub hidden_jira_projects: Vec<String>,
+    /// The workspace's projects when this was saved. One added since is not
+    /// in `filters.hidden_projects` and still must start filtered out.
+    pub projects: Vec<String>,
+}
+/// The projects an Inbox opened in `cwd` filters out: every other one.
+pub fn other_projects(projects: &[PathBuf], cwd: &Path) -> Vec<String> {
+    projects
+        .iter()
+        .filter(|project| project.as_path() != cwd)
+        .map(|project| project.to_string_lossy().into_owned())
+        .collect()
+}
 /// The file tree's width until it is dragged.
 pub const DIFF_TREE_WIDTH: f32 = 300.;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewState {
     pub source: String,
+    /// The filters of the project the Inbox is open in; `project_filters`
+    /// keeps every project's own.
     pub filters: Filters,
     pub seen: Seen,
     pub hidden_linear_teams: Vec<String>,
@@ -474,6 +496,8 @@ pub struct ViewState {
     pub list_width: f32,
     /// Width of the pull request's file tree.
     pub diff_tree_width: f32,
+    /// Each project's filters, by the key of its path.
+    pub project_filters: BTreeMap<String, ProjectFilters>,
 }
 impl Default for ViewState {
     fn default() -> Self {
@@ -486,10 +510,57 @@ impl Default for ViewState {
             monday_boards: vec![],
             list_width: 280.,
             diff_tree_width: DIFF_TREE_WIDTH,
+            project_filters: BTreeMap::new(),
         }
     }
 }
 impl ViewState {
+    /// Makes the filters of the project at `cwd` the current ones. A project
+    /// opened for the first time starts from the defaults, scoped to itself.
+    pub fn open_project(&mut self, cwd: &Path, projects: &[PathBuf]) {
+        let key = crate::files::path_key(&cwd.to_string_lossy());
+        let others = other_projects(projects, cwd);
+        match self.project_filters.get(&key).cloned() {
+            Some(saved) => {
+                self.filters = saved.filters;
+                self.hidden_linear_teams = saved.hidden_linear_teams;
+                self.hidden_jira_projects = saved.hidden_jira_projects;
+                for project in others {
+                    if !saved.projects.contains(&project)
+                        && !self.filters.hidden_projects.contains(&project)
+                    {
+                        self.filters.hidden_projects.push(project);
+                    }
+                }
+            }
+            None => {
+                // Filters saved before each project had its own go to the
+                // first project opened.
+                if !self.project_filters.is_empty() {
+                    self.filters = Filters::default();
+                    self.hidden_linear_teams.clear();
+                    self.hidden_jira_projects.clear();
+                }
+                self.filters.hidden_projects = others;
+            }
+        }
+        self.remember_project(cwd, projects);
+    }
+    /// Records the current filters as those of the project at `cwd`.
+    pub fn remember_project(&mut self, cwd: &Path, projects: &[PathBuf]) {
+        self.project_filters.insert(
+            crate::files::path_key(&cwd.to_string_lossy()),
+            ProjectFilters {
+                filters: self.filters.clone(),
+                hidden_linear_teams: self.hidden_linear_teams.clone(),
+                hidden_jira_projects: self.hidden_jira_projects.clone(),
+                projects: projects
+                    .iter()
+                    .map(|project| project.to_string_lossy().into_owned())
+                    .collect(),
+            },
+        );
+    }
     pub fn fetch_scope(&self, projects: &[PathBuf]) -> String {
         let mut paths = projects
             .iter()
@@ -1263,6 +1334,48 @@ mod notification_tests {
     use super::*;
 
     #[test]
+    fn each_project_keeps_its_own_filters() {
+        let (a, b, c) = (
+            PathBuf::from("/work/a"),
+            PathBuf::from("/work/b"),
+            PathBuf::from("/work/c"),
+        );
+        let projects = vec![a.clone(), b.clone()];
+        // Filters saved before they were per project go to the first project.
+        let mut state = ViewState::default();
+        state.filters.time = "7d".into();
+        state.hidden_linear_teams = vec!["web".into()];
+        state.open_project(&a, &projects);
+        assert_eq!(state.filters.time, "7d");
+        assert_eq!(state.filters.hidden_projects, vec!["/work/b".to_string()]);
+
+        // Another project starts from the defaults, scoped to itself.
+        state.open_project(&b, &projects);
+        assert_eq!(state.filters.time, "all");
+        assert!(state.hidden_linear_teams.is_empty());
+        assert_eq!(state.filters.hidden_projects, vec!["/work/a".to_string()]);
+        state.filters.assigned_to_me = true;
+        state.filters.hidden_projects.clear();
+        state.remember_project(&b, &projects);
+
+        // Going back brings the first project's filters, and they survive a
+        // save and load.
+        state.open_project(&a, &projects);
+        assert_eq!(state.filters.time, "7d");
+        assert!(!state.filters.assigned_to_me);
+        assert_eq!(state.hidden_linear_teams, vec!["web".to_string()]);
+        let mut state: ViewState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+
+        // A project added since stays filtered out of the one that showed
+        // every project it knew.
+        let projects = vec![a.clone(), b.clone(), c];
+        state.open_project(&b, &projects);
+        assert!(state.filters.assigned_to_me);
+        assert_eq!(state.filters.hidden_projects, vec!["/work/c".to_string()]);
+    }
+
+    #[test]
     fn only_missing_remotes_are_quietly_left_out() {
         assert!(not_a_provider_checkout("no git remotes found"));
         assert!(not_a_provider_checkout(
@@ -1386,5 +1499,46 @@ mod notification_tests {
                 "from {cwd:?}: {checkouts:?}"
             );
         }
+    }
+
+    #[test]
+    fn item_without_author_deserializes_with_empty_author() {
+        let item: Item = serde_json::from_str(
+            r#"{"provider":"github","kind":"pr","number":42,"title":"Old cached item"}"#,
+        )
+        .unwrap();
+        assert_eq!(item.author, Person::default());
+        assert!(item.author.login.is_empty());
+        assert!(item.author.avatar_url.is_empty());
+    }
+
+    #[test]
+    fn provider_work_items_carry_author_through_convert() {
+        let gh = github::GitHubWorkItem {
+            kind: "pr".into(),
+            number: 120,
+            title: "Show author".into(),
+            url: "https://github.com/acme/app/pull/120".into(),
+            state: "open".into(),
+            state_reason: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            labels: vec![],
+            author: Person {
+                login: "octocat".into(),
+                avatar_url: "https://avatars.githubusercontent.com/octocat?s=64".into(),
+            },
+            assignees: vec![],
+            draft: false,
+            repo: "acme/app".into(),
+        };
+        let item: Item = convert(gh).unwrap();
+        assert_eq!(
+            item.author,
+            Person {
+                login: "octocat".into(),
+                avatar_url: "https://avatars.githubusercontent.com/octocat?s=64".into(),
+            }
+        );
     }
 }

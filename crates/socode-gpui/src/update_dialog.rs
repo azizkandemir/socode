@@ -6,9 +6,9 @@ use crate::{
     dialog_resize::{self, DialogResize},
     diff_view::{DiffFile, DiffView, diff_counts},
     file_icons::file_type_icon,
-    git_status::ProjectGit,
+    git_status::{ProjectGit, status_color},
     modal,
-    right_panel::{DIFF_ADD, DIFF_DEL, spinner, stroke},
+    right_panel::{spinner, stroke},
     theme::*,
 };
 use gpui::{
@@ -385,11 +385,7 @@ impl UpdateDialog {
                 };
                 let selected = self.selected.as_deref() == Some(file.relative.as_str());
                 let name = basename(&file.relative).to_owned();
-                let tint = match file.status.as_str() {
-                    "deleted" => Some(rgb(DIFF_DEL)),
-                    "added" => Some(rgb(DIFF_ADD)),
-                    _ => None,
-                };
+                let tint = status_color(&file.status);
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .text_color(content(if selected { 1. } else { 0.8 }))
                     .when(selected, |d| d.bg(content(0.1)))

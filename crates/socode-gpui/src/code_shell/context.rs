@@ -276,6 +276,11 @@ pub(crate) fn plugin_notice(
     .is_some()
 }
 
+/// A quiet notice of what a Git action did; clears by itself.
+pub(crate) fn git_notice(message: String, window: &mut Window, cx: &mut App) -> bool {
+    super::with_shell(window, cx, |shell, _, cx| shell.git_notice(message, cx)).is_some()
+}
+
 /// An agent session's title, for saying who started something. Reads the
 /// shell, so not from inside a closure the shell calls while it draws.
 pub(crate) fn session_title(session: i64, cx: &App) -> Option<String> {

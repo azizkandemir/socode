@@ -862,6 +862,13 @@ impl Shell {
             .update(cx, |notice, cx| notice.show_headed(heading, message, cx));
     }
 
+    /// A quiet notice of what a Git action did; clears by itself.
+    pub(crate) fn git_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.notification_state
+            .git_notice
+            .update(cx, |notice, cx| notice.show(message, cx));
+    }
+
     /// A sentence from a feature, shown where the shell shows its own.
     pub(crate) fn code_notice(&mut self, text: String, cx: &mut Context<Self>) {
         self.error = Some(text);
