@@ -126,6 +126,12 @@ impl Driver {
         });
         self.pause(cx, 800).await;
         self.shell(cx, |shell, _, cx| {
+            // A fresh data directory opens the first-launch onboarding over
+            // the whole window; every click would land on it.
+            if shell.onboarding.take().is_some() {
+                shell.workspace.preferences.onboarded = true;
+                cx.notify();
+            }
             if shell.terminal_owner().is_none() && shell.project_session_for_terminal().is_none() {
                 shell.new_chat(cx);
             }

@@ -462,7 +462,9 @@ layer checks `driver()` before acting.
 - **Gutter**, left to right: breakpoint, run marker, line number, fold arrow, git bar.
 - **Dock:** one tab per run (status dot, rerun, stop); one tab per debug session with stack,
   variables and console columns and the step controls in its header; the debuggee's output
-  is an ordinary terminal tab beside it.
+  is an ordinary terminal tab beside it, and is copied into the console.
+- **Debug toolbar:** the same step controls floating over the window while a session lives,
+  whichever dock tab is in front.
 - **Right panel:** an Outline tab; find-usages results in the project search's result form.
 - **Footer:** a chip for running work and one for language servers (state, memory, stop).
 - **Quick open:** `Run: …` commands and symbol search.
@@ -485,6 +487,7 @@ installs itself with one line in `code_shell::register`, called once from `main.
 | `commands` | `register_commands(id, source, cx)` for the `>` palette; `register_mode(Mode, cx)` for a prefix mode (`@`) with asynchronous rows. |
 | `settings` | `register(SettingsPage, cx)`: a row in the project menu opening the feature's form in the project dialog; `PageHost::save` stores a JSON value per project and page, `settings::value` reads it. `SettingsPage::languages` limits a page to projects written in those languages. |
 | `context` | `focused_checkout`, `focused_file`, `checkout_for_path`, `checkout_for_pane`, `terminal_setup`, `toolchain`, `open_file`, `open_url`; `events(cx)` emits `CodeEvent::{ProjectOpened, ProjectClosed, CheckoutAdded, CheckoutRemoved, FocusedFileChanged}`; `on_quit(cx, f)`. |
+| `overlays` | `add(AnyView, cx)`: a view floating over the window, above the layout and below menus and dialogs, from then on; it draws an empty element while it has nothing to show. Not drawn in Browser mode or over Settings. |
 | `rail` | `set_status(session, text, cx)`, `clear_status(session, cx)`: a status on the session's rail row in place of its age. `session_label(session, cx)`: the session's title as the rail shows it. |
 
 How it is built:
@@ -803,6 +806,7 @@ agents' tools use, so either side sees what the other does.
 | `model.rs` | `Model`: one session and its subprocesses as the tab shows them, watch refresh, and what a stop does outside the tab |
 | `tree.rs` | shared `VarTree` expansion, paging, depth bounds and row rendering |
 | `tab.rs`, `columns.rs` | the dock tab: header controls, the three columns (including the Watch section) |
+| `toolbar.rs` | the floating toolbar: the same controls over the window, drawn through `code_shell::overlays` |
 | `evaluate_dialog.rs` | dedicated Evaluate Expression modal with multiline input and Tree / JSON / Raw views |
 | `launch.rs` | the launcher behind `code_shell::launch::debug`, the notice when a start fails |
 | `hover.rs`, `values.rs` | the hover wrapper, inline values, the expression under the mouse |
@@ -840,9 +844,16 @@ grouped under a collapsed **Protected Attributes** row after the real entries an
 `len()` row folded into the parent's type column (`dict: 2`, `list: 12`), copy, context
 menus and (with `supportsSetVariable`) edit on hover, over the project's **Watch** section; and the
 console with the adapter's output, evaluation in the selected frame (`Repl`) with
-expandable structured results sharing `VarTree`, and its history on the arrow keys. The
-lists are `uniform_list`s over rows the model rebuilds from the session's caches on each
-event; nothing waits on the UI thread.
+expandable structured results sharing `VarTree`, and its history on the arrow keys. Each
+console line says what it is at its start: a bar beside the program's output (red for
+stderr), `›` before an expression, `‹` before a flat value, which is coloured as the
+editor's theme colours such a literal (number, string, `None`/`True`/`False`, an object
+shown by its type), a cross before an error; the debugger's own messages are dim. Every
+stop adds a rule with where the program stopped (a pause icon and `main.py:9`), so what
+it printed between two steps reads apart; a stop with nothing in the console since the
+last one moves that rule instead of adding another. The lists are `uniform_list`s over
+rows the model rebuilds from the session's caches on each event; nothing waits on the UI
+thread.
 
 **Evaluate Expression dialog & Watch Expressions.** While paused, `Option+F8` / `Alt+F8`,
 the toolbar button, or **Evaluate Expression…** in the code editor's right-click menu
@@ -864,6 +875,14 @@ while running, and never automatically after a `Repl` evaluation or `set_variabl
 render structured results via `VarTree`, show errors inline on their row, and persist
 expression strings only per project under `debug-watches`.
 
+**The toolbar.** The same controls float over the window (`debug_ui/toolbar.rs`, through
+`code_shell::overlays`) for the session the keys act on, while it lives and its project
+is in front: centered under the title bar, and wherever the user drags it by its grip
+for the rest of the run. The tab header's controls show only while that tab is the dock's
+selected one; the toolbar stays with the debuggee's output tab in front or the dock
+closed. Its elements' ids start with `debug-toolbar-` (`debug-toolbar-step-over`), the
+header's with `debug-`.
+
 **A stop.** The stopped line gets `LineStyle::Execution` with the arrow, a selected frame
 that is another line `LineStyle::Frame`; the file opens at the stop with a history jump
 and the tab is revealed. For a session an agent drives the keyboard is given back to where
@@ -875,7 +894,11 @@ continued automatically unless "raised" is on or an agent drives. The agent's ra
 says "debugging" or "paused at file:line" until the session ends or is taken over.
 
 **The debuggee's terminal.** `SessionEvent::RunInTerminal` starts `request.spawn` with
-`code_shell::dock::run` and answers `started(pid)` or `failed(reason)`.
+`code_shell::dock::run` and answers `started(pid)` or `failed(reason)`. The program writes
+to that terminal, not to the adapter (debugpy's `redirectOutput` is off with
+`integratedTerminal`), so the model copies the run's `RunEvent::Output` into the console as
+stdout lines: the output reads beside the stack and the variables, and the terminal tab is
+only needed to type into the program.
 
 **Hover.** Registered after code insight, the provider wraps the one in `Providers.hover`:
 in the file of the selected frame of a paused session the name under the mouse, with its
@@ -1053,8 +1076,9 @@ started (it lists them by the sample project's path, so it leaves other work alo
   search; 7 Run from the header and rerun, a failing test from its gutter marker; 8 a
   configuration made through the settings page's model, in the header menu and quick open;
   9 a breakpoint set by a gutter click, Debug from the header's menu, stop with the arrow,
-  stack, locals, console evaluation, step over, continue to exit 0, the debuggee's output
-  in its tab, decorations cleared; 10 a single test debugged from the marker's menu; 11
+  stack, locals, console evaluation, step over with the floating toolbar while the
+  debuggee's output tab is in front, continue to exit 0, the toolbar gone, the debuggee's
+  output in its tab and in the console, decorations cleared; 10 a single test debugged from the marker's menu; 11
   the agents' tools through `socode-gpui code-mcp` with a session's environment
   (diagnostics, definition, run with wait, debug to a breakpoint, variables, step,
   continue), the app showing the agent's stopped session and rail status, Take over by a

@@ -4,7 +4,7 @@
 //! rows the model keeps, so a deep stack or a large list costs what is seen.
 use super::{
     Tip, breakpoints,
-    model::{self, ConsoleRow, StackRow, Tone, VarKind, VarRow, WatchRow},
+    model::{self, ConsoleLine, ConsoleRow, StackRow, Tone, VarKind, VarRow, WatchRow},
     tab::{DebugTab, Editing, RowContextMenu},
     tree,
 };
@@ -93,13 +93,145 @@ fn rule() -> Div {
     div().flex_1().h(px(1.)).bg(content(0.15))
 }
 
-fn tone_color(tone: Tone) -> Hsla {
+fn error_color() -> Hsla {
+    rgb(0xf87171).into()
+}
+
+/// What an evaluated value looks like, read from its text alone, so it is
+/// coloured the way the editor colours such a literal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueKind {
+    Number,
+    Text,
+    /// `None`, `True`, `False` and their kin in other languages.
+    Constant,
+    /// An object shown by its type: `Order(...)`, `<function f at 0x...>`.
+    Object,
+    /// A collection or anything else, shown as it is.
+    Plain,
+}
+
+pub(super) fn value_kind(value: &str) -> ValueKind {
+    let value = value.trim();
+    let quoted = |text: &str| {
+        text.len() >= 2
+            && ((text.starts_with('\'') && text.ends_with('\''))
+                || (text.starts_with('"') && text.ends_with('"')))
+    };
+    // Python marks byte, raw and unicode strings with a letter before the
+    // quote: `b'...'`, `r'...'`.
+    let prefixed = value.strip_prefix(['b', 'r', 'u', 'f']).is_some_and(quoted);
+    if quoted(value) || prefixed {
+        return ValueKind::Text;
+    }
+    if matches!(
+        value,
+        "None" | "True" | "False" | "null" | "undefined" | "true" | "false" | "nil" | "NaN"
+    ) {
+        return ValueKind::Constant;
+    }
+    let digits = value.trim_start_matches('-');
+    let number = value.parse::<f64>().is_ok()
+        || (digits.starts_with("0x") && i64::from_str_radix(&digits[2..], 16).is_ok())
+        // An imaginary number, `3j`. A complex one, `(1+2j)`, reads as a
+        // tuple and stays `Plain`.
+        || (digits.ends_with('j') && digits[..digits.len() - 1].parse::<f64>().is_ok());
+    if number && !digits.is_empty() {
+        return ValueKind::Number;
+    }
+    let first = value.chars().next();
+    let named = value.find('(').is_some_and(|open| {
+        open > 0
+            && value.ends_with(')')
+            && value[..open]
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    });
+    if named || (first == Some('<') && value.ends_with('>')) {
+        return ValueKind::Object;
+    }
+    ValueKind::Plain
+}
+
+fn value_color(value: &str) -> Hsla {
+    match value_kind(value) {
+        ValueKind::Number => syntax_color("var(--syntax-number)"),
+        ValueKind::Text => syntax_color("var(--syntax-string)"),
+        ValueKind::Constant => syntax_color("var(--syntax-keyword)"),
+        ValueKind::Object => syntax_color("var(--syntax-type)"),
+        ValueKind::Plain => content(1.),
+    }
+}
+
+/// The narrow column at a console line's start that says what kind of line
+/// it is: a bar beside the program's output, `›` before an expression, `‹`
+/// before its value, a cross before an error.
+fn console_mark(tone: Tone) -> AnyElement {
+    let slot = || {
+        div()
+            .w(px(10.))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+    };
+    let bar = |color: Hsla| {
+        slot()
+            .child(div().w(px(2.)).h(px(14.)).rounded_full().bg(color))
+            .into_any_element()
+    };
     match tone {
-        Tone::Stdout => content(0.85),
-        Tone::Stderr | Tone::Error => rgb(0xf87171).into(),
-        Tone::Info | Tone::Divider => content(0.45),
-        Tone::Input => accent_color(),
-        Tone::Result => content(1.),
+        Tone::Stdout => bar(content(0.18)),
+        Tone::Stderr => bar(error_color().opacity(0.6)),
+        Tone::Input => slot()
+            .text_color(accent_color())
+            .child("›")
+            .into_any_element(),
+        Tone::Result => slot()
+            .text_color(content(0.35))
+            .child("‹")
+            .into_any_element(),
+        Tone::Error => slot()
+            .child(icon("close", 10.).text_color(error_color()))
+            .into_any_element(),
+        Tone::Info | Tone::Divider | Tone::Pause => slot().into_any_element(),
+    }
+}
+
+/// What a console line shows inside its row: a rule with the word or the
+/// place across the column for a divider or a stop, otherwise its mark and
+/// its text in the colour its kind reads best in.
+fn console_text(row: Stateful<Div>, line: &ConsoleLine) -> Stateful<Div> {
+    match line.tone {
+        Tone::Divider | Tone::Pause => row
+            .gap(px(6.))
+            .text_size(px(11.))
+            .text_color(content(0.45))
+            .child(rule())
+            .when(line.tone == Tone::Pause, |row| {
+                row.child(icon("queue-pause", 10.).text_color(content(0.45)))
+            })
+            .child(line.text.clone())
+            .child(rule()),
+        tone => {
+            let color = match tone {
+                Tone::Stdout => content(0.85),
+                Tone::Stderr | Tone::Error => error_color(),
+                Tone::Input => content(1.),
+                Tone::Result => value_color(&line.text),
+                Tone::Info | Tone::Divider | Tone::Pause => content(0.45),
+            };
+            row.child(console_mark(tone)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .when(tone == Tone::Info, |text| text.italic())
+                    .child(line.text.clone()),
+            )
+        }
     }
 }
 
@@ -1218,17 +1350,7 @@ impl DebugTab {
                     .gap(px(4.))
                     .whitespace_nowrap()
                     .font_family("monospace")
-                    .text_color(tone_color(line.tone))
-                    .when(line.tone == Tone::Input, |row| row.child("›"))
-                    .when(line.tone == Tone::Divider, |row| row.w_full().child(rule()))
-                    .child(
-                        div()
-                            .when(line.tone != Tone::Divider, |d| {
-                                d.flex_1().min_w_0().truncate()
-                            })
-                            .child(line.text.clone()),
-                    )
-                    .when(line.tone == Tone::Divider, |row| row.child(rule()))
+                    .map(|row| console_text(row, line))
                     .when(copyable, |row| {
                         let tip: SharedString = if line.tone == Tone::Input {
                             "Copy expression"

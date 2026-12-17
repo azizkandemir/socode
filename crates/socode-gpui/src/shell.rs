@@ -9025,6 +9025,7 @@ impl Render for Shell {
             .children(self.layout_body(sidebar_width, right_shown, right_width, full, window, cx))
             .children(self.peek_watch(window, cx))
             .child(self.notices_overlay(cx))
+            .children(self.code_overlays(cx))
             // In Browser mode the menu draws in the child window.
             .children(
                 (!self.browse_overlay_wanted())

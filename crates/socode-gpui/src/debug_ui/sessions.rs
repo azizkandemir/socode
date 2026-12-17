@@ -181,6 +181,7 @@ impl Debugger {
         for entry in leaving {
             entry.model.update(cx, |model, cx| model.closed(cx));
         }
+        cx.notify();
     }
 
     fn show(&mut self, session: Arc<Session>, cx: &mut Context<Self>) {
@@ -204,12 +205,16 @@ impl Debugger {
                 self.current = Some(model.entity_id());
                 self.reveal(&model, cx);
             }
+            cx.notify();
             return;
         }
         let checkout = checkout_of(&session, cx);
         let model = cx.new(|cx| Model::new(session, checkout, cx));
         let events = cx.subscribe(&model, |this, model, event: &ModelEvent, cx| match event {
-            ModelEvent::Stopped => this.current = Some(model.entity_id()),
+            ModelEvent::Stopped => {
+                this.current = Some(model.entity_id());
+                cx.notify();
+            }
             ModelEvent::Restart => this.restart(&model, cx),
         });
         if user || self.current.is_none() {
@@ -220,6 +225,7 @@ impl Debugger {
             _events: events,
         });
         self.place_tabs(cx);
+        cx.notify();
     }
 
     fn reveal(&self, model: &Entity<Model>, cx: &mut Context<Self>) {
@@ -289,6 +295,7 @@ impl Debugger {
         if self.current == Some(id) {
             self.current = None;
         }
+        cx.notify();
         // Ending an adapter waits a moment for it to hang up.
         cx.background_executor()
             .spawn(async move { services().dap().remove(session) })
@@ -349,6 +356,7 @@ impl Debugger {
         if let Some(model) = found {
             self.current = Some(model.entity_id());
             self.reveal(&model, cx);
+            cx.notify();
         }
     }
 }

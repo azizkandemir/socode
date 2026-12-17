@@ -22,6 +22,31 @@ pub(super) const CARD_GAP: f32 = 6.;
 const CARD_INSET: f32 = 8.;
 /// The padding of the rows a card holds, so their content clears its edges.
 pub(super) const CARD_ROW_PADDING: f32 = 12.;
+/// Horizontal insets of the selected worktree's framing plate, sitting inside
+/// the project card and to the right of the project's tree thread.
+const WORKTREE_PLATE_LEFT: f32 = 32.;
+const WORKTREE_PLATE_RIGHT: f32 = CARD_INSET + 2.;
+
+/// One row's slice of the selected worktree's framing plate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WorktreePlate {
+    pub key: String,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+fn is_worktree_child(row: &ProjectRailRow) -> bool {
+    matches!(
+        row,
+        ProjectRailRow::WorktreeSession { .. }
+            | ProjectRailRow::Subagent { nested: true, .. }
+            | ProjectRailRow::Terminal { nested: true, .. }
+            | ProjectRailRow::More {
+                worktree: Some(_),
+                ..
+            }
+    )
+}
 /// The apps a project's row offers: preference name, view, icon.
 const PROJECT_APPS: [(&str, AppView, &str); 5] = [
     ("inbox", AppView::Inbox, "inbox"),
@@ -72,8 +97,9 @@ impl Shell {
     }
 
     /// The tree's rows under an open project: its own sessions, its worktrees
-    /// (each with the sessions working there), creations in progress, then
-    /// its terminals. A session listed under a worktree is not listed again.
+    /// (each with the sessions and terminals working there), creations in
+    /// progress, then its own terminals. Rows listed under a worktree are not
+    /// listed again.
     pub(super) fn project_rail_tree_children(&self, path: &str, cx: &App) -> Vec<ProjectRailRow> {
         let rows = self.project_rail_children_with(path, true, cx);
         self.with_subagent_rows(rows, cx)
@@ -110,24 +136,20 @@ impl Shell {
         ids.sort_by_key(|id| {
             std::cmp::Reverse((self.session_metadata(*id, cx).summary.updated_at, *id))
         });
-        // Sessions working in a listed worktree go under its row.
-        let worktree_rows = if worktrees {
-            self.project_rail_worktree_rows(path, &mut ids, cx)
-        } else {
-            Vec::new()
-        };
-        // Sessions filed in a folder go under its row, ahead of the rest.
-        let folder_rows = self.project_rail_folder_rows(path, &mut ids);
-        let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
-        let more = hidden > 0 || extra > 0;
-        let docked = self
+        let mut terminals: Vec<(RailTerminal, &str)> = self
             .workspace
             .docks
             .get(path)
-            .map_or(0, |dock| dock.terminals.len());
-        let mut terminals: Vec<RailTerminal> = (0..docked).map(RailTerminal::Dock).collect();
+            .map(|dock| {
+                dock.terminals
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, cwd)| (RailTerminal::Dock(ix), cwd.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
         // Terminals pulled out of the dock live on their owner's project.
-        let mut panes: Vec<i64> = self
+        let mut panes: Vec<(i64, &str)> = self
             .workspace
             .terminal_panes
             .iter()
@@ -138,10 +160,24 @@ impl Shell {
                         .get(&t.owner)
                         .is_some_and(|owner| owner.cwd == path)
             })
-            .map(|(pane, _)| *pane)
+            .map(|(pane, t)| (*pane, t.cwd.as_str()))
             .collect();
-        panes.sort_unstable_by(|a, b| b.cmp(a));
-        terminals.extend(panes.into_iter().map(RailTerminal::Pane));
+        panes.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        terminals.extend(
+            panes
+                .into_iter()
+                .map(|(pane, cwd)| (RailTerminal::Pane(pane), cwd)),
+        );
+        // Sessions and terminals working in a listed worktree go under its row.
+        let worktree_rows = if worktrees {
+            self.project_rail_worktree_rows(path, &mut ids, &mut terminals, cx)
+        } else {
+            Vec::new()
+        };
+        // Sessions filed in a folder go under its row, ahead of the rest.
+        let folder_rows = self.project_rail_folder_rows(path, &mut ids);
+        let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
+        let more = hidden > 0 || extra > 0;
 
         let project = path.to_owned();
         let total = folder_rows.len()
@@ -179,10 +215,11 @@ impl Shell {
             }
             rows.push(row);
         }
-        for source in terminals {
+        for (source, _) in terminals {
             rows.push(ProjectRailRow::Terminal {
                 project: project.clone(),
                 source,
+                nested: false,
                 last: last(rows.len()),
             });
         }
@@ -223,9 +260,15 @@ impl Shell {
                 }
                 this.new_chat(cx);
             }));
-        self.project_rail_child_frame(("rail-new-session-row", ix).into(), &project, last, cx)
-            .child(button)
-            .into_any_element()
+        self.project_rail_child_frame(
+            ("rail-new-session-row", ix).into(),
+            &project,
+            last,
+            None,
+            cx,
+        )
+        .child(button)
+        .into_any_element()
     }
 
     /// In Classic with the tree rail, Inbox, Notes and Database open as tabs
@@ -395,6 +438,104 @@ impl Shell {
         )
     }
 
+    /// Whether `path` is the selected worktree of the current project.
+    pub(super) fn worktree_selected_in_rail(&self, project: &str, path: &str) -> bool {
+        self.workspace.project == project
+            && self.worktree_focus.get(project).is_some_and(|f| {
+                socode_core::files::path_key(&f.path) == socode_core::files::path_key(path)
+            })
+    }
+
+    /// Plate slice for `self.project_rail_list.rows[ix]` when it belongs to the
+    /// current project's selected worktree.
+    fn worktree_plate_at(&self, ix: usize) -> Option<WorktreePlate> {
+        let rows = &self.project_rail_list.rows;
+        let row = rows.get(ix)?;
+        let (header, key) = match row {
+            ProjectRailRow::Worktree { path, .. } => (ix, path.clone()),
+            ProjectRailRow::WorktreeSession { id, .. } => {
+                let mut h = ix;
+                while h > 0 && is_worktree_child(&rows[h]) {
+                    h -= 1;
+                }
+                (h, format!("session-{id}"))
+            }
+            ProjectRailRow::Subagent {
+                id, nested: true, ..
+            } => {
+                let mut h = ix;
+                while h > 0 && is_worktree_child(&rows[h]) {
+                    h -= 1;
+                }
+                (h, format!("subagent-{id}"))
+            }
+            ProjectRailRow::More {
+                worktree: Some(path),
+                ..
+            } => {
+                let mut h = ix;
+                while h > 0 && is_worktree_child(&rows[h]) {
+                    h -= 1;
+                }
+                (h, format!("more-{path}"))
+            }
+            ProjectRailRow::Terminal {
+                project,
+                source,
+                nested: true,
+                ..
+            } => {
+                let mut h = ix;
+                while h > 0 && is_worktree_child(&rows[h]) {
+                    h -= 1;
+                }
+                let key = match source {
+                    RailTerminal::Dock(n) => format!("terminal-{project}-{n}"),
+                    RailTerminal::Pane(pane) => format!("terminal-pane-{pane}"),
+                };
+                (h, key)
+            }
+            _ => return None,
+        };
+        let ProjectRailRow::Worktree { project, path, .. } = rows.get(header)? else {
+            return None;
+        };
+        if !self.worktree_selected_in_rail(project, path) {
+            return None;
+        }
+        let top = header == ix;
+        let bottom = !rows.get(ix + 1).is_some_and(is_worktree_child);
+        Some(WorktreePlate { key, top, bottom })
+    }
+
+    /// One row's slice of the selected worktree's plate: stronger than the
+    /// project's card, framing the worktree row and every row listed under it.
+    /// `top` and `bottom` close the plate; `last` leaves room for the project
+    /// card's bottom border.
+    fn project_rail_worktree_plate(&self, project: &str, plate: WorktreePlate, last: bool) -> Div {
+        let offset = self.project_rail_project_offset(project);
+        let part = match (plate.top, plate.bottom) {
+            (true, true) => "only",
+            (true, false) => "top",
+            (false, false) => "row",
+            (false, true) => "bottom",
+        };
+        let key = plate.key;
+        div()
+            .debug_selector(move || format!("rail-worktree-plate-{part}-{key}"))
+            .absolute()
+            .left(px(WORKTREE_PLATE_LEFT))
+            .right(px(WORKTREE_PLATE_RIGHT))
+            .top(px(offset))
+            .bottom(px(if last { 1. - offset } else { -offset }))
+            .bg(content(0.06))
+            .border_color(content(0.2))
+            .border_l_1()
+            .border_r_1()
+            .when(plate.top, |d| d.rounded_t_md().border_t_1())
+            .when(plate.bottom, |d| d.rounded_b_md().border_b_1())
+    }
+
     /// The frame every child row shares. A list item's root is placed by the
     /// list, so the drag offset goes on the button inside it.
     pub(super) fn project_rail_child_frame(
@@ -402,6 +543,7 @@ impl Shell {
         id: gpui::ElementId,
         project: &str,
         last: bool,
+        plate: Option<WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let frame = div()
@@ -416,6 +558,7 @@ impl Shell {
             .flex()
             .relative()
             .children(self.project_rail_card(project, false, last, 0.))
+            .children(plate.map(|p| self.project_rail_worktree_plate(project, p, last)))
             .when(last, |d| d.pb_px());
         if last {
             let slot = self
@@ -472,9 +615,11 @@ impl Shell {
 
     pub(super) fn project_rail_child_row(
         &mut self,
+        ix: usize,
         row: ProjectRailRow,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let plate = self.worktree_plate_at(ix);
         let project = match &row {
             ProjectRailRow::Session { project, .. }
             | ProjectRailRow::Terminal { project, .. }
@@ -489,17 +634,17 @@ impl Shell {
         };
         let element = match row {
             ProjectRailRow::Session { project, id, last } => {
-                self.project_rail_session_row(project, id, last, false, cx)
+                self.project_rail_session_row(project, id, last, false, None, cx)
             }
             ProjectRailRow::WorktreeSession { project, id, last } => {
-                self.project_rail_session_row(project, id, last, true, cx)
+                self.project_rail_session_row(project, id, last, true, plate, cx)
             }
             ProjectRailRow::Worktree {
                 project,
                 path,
                 sessions,
                 last,
-            } => self.project_rail_worktree_row(project, path, sessions, last, cx),
+            } => self.project_rail_worktree_row(project, path, sessions, last, plate, cx),
             ProjectRailRow::Folder {
                 project,
                 id,
@@ -512,7 +657,7 @@ impl Shell {
                 id,
                 nested,
                 last,
-            } => self.project_rail_subagent_row(project, session, id, nested, last, cx),
+            } => self.project_rail_subagent_row(project, session, id, nested, last, plate, cx),
             ProjectRailRow::PendingWorktree { project, id, last } => {
                 self.project_rail_pending_worktree_row(project, id, last, cx)
             }
@@ -522,15 +667,16 @@ impl Shell {
             ProjectRailRow::Terminal {
                 project,
                 source,
+                nested,
                 last,
-            } => self.project_rail_terminal_row(project, source, last, cx),
+            } => self.project_rail_terminal_row(project, source, nested, last, plate, cx),
             ProjectRailRow::More {
                 project,
                 hidden,
                 extra,
                 worktree,
                 last,
-            } => self.project_rail_more_row(project, worktree, hidden, extra, last, cx),
+            } => self.project_rail_more_row(project, worktree, hidden, extra, last, plate, cx),
             _ => div().into_any_element(),
         };
         // A dragged project is raised above its neighbours; so are its rows.
@@ -590,6 +736,7 @@ impl Shell {
     /// "N more…" under a project, or under an open worktree, one step further
     /// in: it lists the next sessions in place, and "Show less" (once it has)
     /// takes them back.
+    #[allow(clippy::too_many_arguments)]
     fn project_rail_more_row(
         &mut self,
         project: String,
@@ -597,6 +744,7 @@ impl Shell {
         hidden: usize,
         extra: usize,
         last: bool,
+        plate: Option<WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let nested = worktree.is_some();
@@ -675,7 +823,7 @@ impl Shell {
             },
             n,
         );
-        self.project_rail_child_frame(frame.into(), &project, last, cx)
+        self.project_rail_child_frame(frame.into(), &project, last, plate, cx)
             .children(more)
             .children(less)
             .into_any_element()
@@ -697,6 +845,7 @@ impl Shell {
         id: i64,
         last: bool,
         nested: bool,
+        plate: Option<WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (title, updated, provider, approval, working, archived) = {
@@ -804,6 +953,7 @@ impl Shell {
             ("rail-session-row", id as u64 as usize).into(),
             &project,
             last,
+            plate,
             cx,
         )
         .child(
@@ -886,7 +1036,9 @@ impl Shell {
         &mut self,
         project: String,
         source: RailTerminal,
+        nested: bool,
         last: bool,
+        plate: Option<WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (key, title, selected) = match &source {
@@ -940,6 +1092,7 @@ impl Shell {
             ("rail-terminal-row", ix * 10_000 + ordinal).into(),
             &project,
             last,
+            plate,
             cx,
         )
         .child(
@@ -950,6 +1103,7 @@ impl Shell {
                 selected,
             )
             .debug_selector(move || selector.clone())
+            .when(nested, |d| d.ml(px(NESTED_INDENT)))
             .child(
                 div()
                     .size(px(14.))

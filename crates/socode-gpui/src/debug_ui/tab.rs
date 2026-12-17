@@ -33,7 +33,7 @@ pub(super) fn open(
     cx: &mut App,
 ) -> Result<DockTabHandle, String> {
     let view = cx.new(|cx| DebugTab::new(model.clone(), cx));
-    let controls = cx.new(|cx| Controls::new(model.clone(), cx));
+    let controls = cx.new(|cx| Controls::new(model.clone(), "debug", cx));
     let placed = view.downgrade();
     let (title, checkout) = {
         let model = model.read(cx);
@@ -61,30 +61,38 @@ pub(super) fn open(
     )
 }
 
-/// The step buttons, and who drives when it is not the user.
+/// The step buttons, and who drives when it is not the user. Drawn in the
+/// dock tab's header and in the floating toolbar, whose elements' ids start
+/// with their own `prefix` (`debug-step-over`, `debug-toolbar-step-over`).
 pub(super) struct Controls {
     model: Entity<Model>,
+    prefix: &'static str,
     _model: Subscription,
 }
 impl Controls {
-    pub(super) fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(model: Entity<Model>, prefix: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
             model,
+            prefix,
         }
+    }
+    fn id(&self, name: &str) -> SharedString {
+        format!("{}-{name}", self.prefix).into()
     }
     fn button(
         &self,
         control: Control,
-        id: &'static str,
+        name: &'static str,
         label: &'static str,
         icon: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = self.model.read(cx).can(control);
         let tip: SharedString = label.into();
-        icon_action(id, label, icon, enabled)
-            .debug_selector(move || id.into())
+        let id = self.id(name);
+        icon_action(id.clone(), label, icon, enabled)
+            .debug_selector(move || id.to_string())
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .when(enabled, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -109,21 +117,24 @@ impl Render for Controls {
         } else {
             "Restart (Ctrl+Shift+F5)"
         };
+        let (controls, driver_id, take_over) =
+            (self.id("controls"), self.id("driver"), self.id("take-over"));
+        let evaluate_id = self.id("evaluate");
         let evaluate_tip: SharedString = format!(
             "Evaluate expression ({})",
             evaluate_dialog::shortcut_label()
         )
         .into();
         div()
-            .id("debug-controls")
-            .debug_selector(|| "debug-controls".into())
+            .id(controls.clone())
+            .debug_selector(move || controls.to_string())
             .flex()
             .items_center()
             .gap(px(2.))
             .children(driver.map(|agent| {
                 div()
-                    .id("debug-driver")
-                    .debug_selector(|| "debug-driver".into())
+                    .id(driver_id.clone())
+                    .debug_selector(move || driver_id.to_string())
                     .role(Role::Status)
                     .flex()
                     .items_center()
@@ -140,8 +151,8 @@ impl Render for Controls {
                     )
                     .child(
                         div()
-                            .id("debug-take-over")
-                            .debug_selector(|| "debug-take-over".into())
+                            .id(take_over.clone())
+                            .debug_selector(move || take_over.to_string())
                             .role(Role::Button)
                             .aria_label("Take over")
                             .h(px(20.))
@@ -160,54 +171,47 @@ impl Render for Controls {
                     )
             }))
             .child(if running {
-                self.button(
-                    Control::Pause,
-                    "debug-pause",
-                    "Pause (F5)",
-                    "queue-pause",
-                    cx,
-                )
+                self.button(Control::Pause, "pause", "Pause (F5)", "queue-pause", cx)
             } else {
-                self.button(
-                    Control::Continue,
-                    "debug-continue",
-                    "Continue (F5)",
-                    "play",
-                    cx,
-                )
+                self.button(Control::Continue, "continue", "Continue (F5)", "play", cx)
             })
             .child(self.button(
                 Control::StepOver,
-                "debug-step-over",
+                "step-over",
                 "Step over (F10)",
                 "arrow-right-2",
                 cx,
             ))
             .child(self.button(
                 Control::StepInto,
-                "debug-step-into",
+                "step-into",
                 "Step into (F11)",
                 "arrow-down",
                 cx,
             ))
             .child(self.button(
                 Control::StepOut,
-                "debug-step-out",
+                "step-out",
                 "Step out (Shift+F11)",
                 "arrow-up",
                 cx,
             ))
-            .child(self.button(Control::Restart, "debug-restart", restart, "rotate-ccw", cx))
-            .child(self.button(Control::Stop, "debug-stop", "Stop (Shift+F5)", "square", cx))
+            .child(self.button(Control::Restart, "restart", restart, "rotate-ccw", cx))
+            .child(self.button(Control::Stop, "stop", "Stop (Shift+F5)", "square", cx))
             .child(
-                icon_action("debug-evaluate", evaluate_tip.clone(), "code", can_evaluate)
-                    .debug_selector(|| "debug-evaluate".into())
-                    .tooltip(move |_, cx| cx.new(|_| Tip(evaluate_tip.clone())).into())
-                    .when(can_evaluate, |button| {
-                        button.on_click(cx.listener(|this, _, window, cx| {
-                            evaluate_dialog::open(this.model.clone(), window, cx);
-                        }))
-                    }),
+                icon_action(
+                    evaluate_id.clone(),
+                    evaluate_tip.clone(),
+                    "code",
+                    can_evaluate,
+                )
+                .debug_selector(move || evaluate_id.to_string())
+                .tooltip(move |_, cx| cx.new(|_| Tip(evaluate_tip.clone())).into())
+                .when(can_evaluate, |button| {
+                    button.on_click(cx.listener(|this, _, window, cx| {
+                        evaluate_dialog::open(this.model.clone(), window, cx);
+                    }))
+                }),
             )
     }
 }

@@ -2,9 +2,10 @@
 //! debug; `docs/native/code.md`). Each feature lives in its own module and
 //! reaches the window only through here: dock tabs that run a process or show
 //! a view, right panel tabs, footer chips, owned processes, quick open
-//! commands and modes, project settings pages, rail row statuses, and the
-//! context and events a feature needs to know where it is. `shell.rs` holds
-//! a few one-line hooks into `shell/code_shell.rs` and nothing of a feature.
+//! commands and modes, project settings pages, rail row statuses, views that
+//! float over the window, and the context and events a feature needs to know
+//! where it is. `shell.rs` holds a few one-line hooks into
+//! `shell/code_shell.rs` and nothing of a feature.
 //!
 //! Two rules keep this safe. Functions that take a `Window` borrow the shell,
 //! so they are called from a feature's own entities, tasks and click
@@ -22,6 +23,7 @@ pub(crate) mod context;
 pub(crate) mod dock;
 pub(crate) mod languages;
 pub(crate) mod launch;
+pub(crate) mod overlays;
 pub(crate) mod panel_tabs;
 pub(crate) mod processes;
 pub(crate) mod rail;

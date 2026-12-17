@@ -200,6 +200,12 @@ impl Driver {
         });
         let locals_ok = has(&stopped, "variables", json!(["total", "42.0", 1]))
             && has(&stopped, "variables", json!(["count", "3", 1]));
+        // The console marks where the program stopped.
+        let pause_marked = has(
+            &stopped,
+            "console",
+            json!(["Pause", format!("main.py:{line}")]),
+        );
         let drawn: Vec<(&str, bool)> = [
             "debug-tab",
             "debug-controls",
@@ -227,15 +233,26 @@ impl Driver {
         let evaluate_ok = evaluated.as_ref().is_some_and(answered);
         self.shot(cx, "debug-stopped-at-breakpoint").await;
 
-        // Step over, with the button.
-        let stepped_click = self.click_on(cx, "debug-step-over").await;
+        // The floating toolbar is up while the session lives, and stays when
+        // the program's output tab is in front of the dock, whose header
+        // then shows that tab's controls: step over with its button there.
+        let toolbar_at_stop = self.bounds(cx, "debug-toolbar").is_some();
+        let output_tab = self.click_on(cx, "terminal-tab-1").await;
+        self.pause(cx, 400).await;
+        let dock_controls_gone = output_tab && self.bounds(cx, "debug-controls").is_none();
+        let toolbar_over_output = self.bounds(cx, "debug-toolbar").is_some();
+        self.shot(cx, "debug-toolbar-over-output-tab").await;
+        let stepped_click = self.click_on(cx, "debug-toolbar-step-over").await;
         let next = |session: &Value| {
             session["state"] == "paused" && session["stop"]["line"] == json!(line + 1)
         };
         let stepped = self.session_when(cx, 15_000, &known, next).await;
         let step_ok = on_line(&stepped, line + 1)
             && self.decorations(cx, &path) == vec![json!([line, "Execution", true])];
+        self.click_on(cx, "terminal-tab-0").await;
+        self.pause(cx, 400).await;
         self.shot(cx, "debug-after-step-over").await;
+        let toolbar_ok = toolbar_at_stop && dock_controls_gone && toolbar_over_output;
 
         // Continue, from the keyboard, to the end.
         self.keys(cx, "f5").await;
@@ -254,8 +271,22 @@ impl Driver {
                 .is_some_and(|lines| lines.iter().all(|line| line[0] != "Error"))
         });
         let output_ok = output.contains("order total 42.0") && output.contains("done 42.0");
+        // The same output in the tab's console, without going to the terminal.
+        // Its last lines may come a moment after the end.
+        let printed = |session: &Value| {
+            (session["console"].as_array()).is_some_and(|lines| {
+                ["order total 42.0", "done 42.0"]
+                    .iter()
+                    .all(|text| lines.contains(&json!(["Stdout", text])))
+            })
+        };
+        let console_output_ok = self
+            .session_when(cx, 5000, &known, printed)
+            .await
+            .is_some_and(|session| printed(&session));
         self.pause(cx, 500).await;
         let cleared = self.decorations(cx, &path);
+        let toolbar_gone = self.bounds(cx, "debug-toolbar").is_none();
         self.shot(cx, "debug-ended").await;
 
         // Debug again from the button's menu: a new start, so an empty console.
@@ -327,9 +358,10 @@ impl Driver {
         };
         self.record(
             "9",
-            "a breakpoint set in the gutter stops the script debugged from the header: arrow, stack, locals, console, step over, continue to exit 0, output in its terminal tab, decorations cleared",
+            "a breakpoint set in the gutter stops the script debugged from the header: arrow, stack, locals, console, the floating toolbar steps over with the output tab in front, continue to exit 0, output in its terminal tab and the console, toolbar and decorations cleared",
             opened && set == [line] && clicked && at_breakpoint && arrow_ok && frame_ok
-                && locals_ok && tab_ok && evaluate_ok && step_ok && exit_ok && output_ok
+                && locals_ok && pause_marked && tab_ok && evaluate_ok && toolbar_ok && toolbar_gone
+                && step_ok && exit_ok && output_ok && console_output_ok
                 && console_clean && console_ok && tooltips_ok
                 && cleared.is_empty(),
             json!({
@@ -337,10 +369,14 @@ impl Driver {
                 "debug_button_clicked": clicked, "button_tooltips": tooltips,
                 "checks": {
                     "stopped_on_breakpoint": at_breakpoint, "arrow": arrow_ok,
-                    "frame": frame_ok, "locals": locals_ok, "tab": tab_ok,
+                    "frame": frame_ok, "locals": locals_ok, "pause_marked": pause_marked, "tab": tab_ok,
                     "console_input_clicked": typed, "evaluate": evaluate_ok,
+                    "toolbar_at_stop": toolbar_at_stop, "dock_controls_gone": dock_controls_gone,
+                    "toolbar_over_output_tab": toolbar_over_output,
                     "step_button_clicked": stepped_click, "step_over": step_ok,
-                    "exit_0": exit_ok, "output_in_terminal": output_ok, "console_without_errors": console_clean,
+                    "toolbar_gone_at_end": toolbar_gone,
+                    "exit_0": exit_ok, "output_in_terminal": output_ok,
+                    "output_in_console": console_output_ok, "console_without_errors": console_clean,
                     "button_tooltips_name_their_target": tooltips_ok,
                     "new_start_console_empty_and_restart_divider": console_ok,
                     "decorations_cleared": cleared.is_empty(),

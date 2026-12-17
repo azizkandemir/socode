@@ -95,7 +95,8 @@ fn python_like(peer: &mut Peer, plan: Plan) {
                         json!({
                             "kind": "integrated", "title": "Debuggee",
                             "cwd": plan.app.parent().unwrap(),
-                            "args": ["/bin/sh", "-c", "sleep 30"], "env": { "DEBUGGEE": "1" },
+                            "args": ["/bin/sh", "-c", "echo from the terminal; sleep 30"],
+                            "env": { "DEBUGGEE": "1" },
                         }),
                     );
                     *plan.terminal.lock().unwrap() = peer.next();
@@ -678,6 +679,8 @@ fn a_session_is_shown_from_its_first_stop_to_its_end(cx: &mut TestAppContext) {
             shown,
             [
                 (Tone::Stdout, "hello"),
+                // Where it stopped, between what it printed and what came after.
+                (Tone::Pause, "app.py:10"),
                 (Tone::Input, "n + 1"),
                 (Tone::Result, "<n + 1>")
             ]
@@ -789,6 +792,16 @@ fn the_debuggee_is_started_in_a_terminal_tab_and_ends_with_the_debug_tab(cx: &mu
     run.read_with(visual, |run, _| {
         assert!(run.state().running());
         assert_eq!(run.pid().map(u64::from), Some(pid));
+    });
+    // What the program writes to its terminal is in the tab's console too.
+    wait(visual, "the program's output in the console", |cx| {
+        model.read_with(cx, |model, _| {
+            // The rows the tab draws, not only the lines behind them.
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::Line(line)
+                    if line.tone == Tone::Stdout && line.text.as_ref() == "from the terminal")
+            })
+        })
     });
 
     // Closing the debug tab ends the session and the program in the terminal.
@@ -5069,6 +5082,36 @@ fn explain_extracts_install_command_for_action_venv_and_surfaces_interpreter_err
     assert!(message.contains("venv3.14/bin/python"), "{message}");
     assert!(message.contains("not found"), "{message}");
     assert_eq!(command, None);
+}
+
+#[test]
+fn console_values_are_told_apart_by_their_text() {
+    use super::columns::{ValueKind, value_kind};
+    for (value, kind) in [
+        ("42", ValueKind::Number),
+        ("-3.5", ValueKind::Number),
+        ("1e-9", ValueKind::Number),
+        ("0x1f", ValueKind::Number),
+        ("2j", ValueKind::Number),
+        ("'widget'", ValueKind::Text),
+        ("\"widget\"", ValueKind::Text),
+        ("b'raw'", ValueKind::Text),
+        ("''", ValueKind::Text),
+        ("None", ValueKind::Constant),
+        ("True", ValueKind::Constant),
+        ("undefined", ValueKind::Constant),
+        ("Order(item='widget', quantity=3)", ValueKind::Object),
+        ("shop.models.Order()", ValueKind::Object),
+        ("<function total at 0x10f2a3b80>", ValueKind::Object),
+        ("[1, 2, 3]", ValueKind::Plain),
+        ("{'a': 1}", ValueKind::Plain),
+        ("(1+2j)", ValueKind::Plain),
+        ("'unbalanced", ValueKind::Plain),
+        ("Nonesuch", ValueKind::Plain),
+        ("-", ValueKind::Plain),
+    ] {
+        assert_eq!(value_kind(value), kind, "{value}");
+    }
 }
 
 #[gpui::test]

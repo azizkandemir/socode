@@ -172,6 +172,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.select_rail_session_worktree(session, cx);
         self.open(session, window, cx);
         if let Some(view) = self.sessions.get(&session).cloned() {
             view.update(cx, |chat, cx| {
@@ -191,6 +192,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.select_rail_session_worktree(session, cx);
         self.open(session, window, cx);
         if let Some(view) = self.sessions.get(&session).cloned() {
             view.update(cx, |chat, cx| chat.open_subagent(Some(id), cx));
@@ -198,6 +200,7 @@ impl Shell {
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn project_rail_subagent_row(
         &mut self,
         project: String,
@@ -205,6 +208,7 @@ impl Shell {
         id: String,
         nested: bool,
         last: bool,
+        plate: Option<super::project_rail_tree::WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let subagent = self
@@ -221,6 +225,7 @@ impl Shell {
             ("rail-subagent-row", ordinal).into(),
             &project,
             last,
+            plate,
             cx,
         );
         let Some(subagent) = subagent else {

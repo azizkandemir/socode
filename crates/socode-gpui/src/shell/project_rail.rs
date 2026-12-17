@@ -26,6 +26,7 @@ pub(super) enum ProjectRailRow {
     Terminal {
         project: String,
         source: RailTerminal,
+        nested: bool,
         last: bool,
     },
     /// "N more…": the project's sessions past the tree's limit, or (with
@@ -773,7 +774,7 @@ impl Shell {
             | ProjectRailRow::Folder { .. }
             | ProjectRailRow::PendingWorktree { .. }
             | ProjectRailRow::NewSession { .. }
-            | ProjectRailRow::Subagent { .. }) => self.project_rail_child_row(row, cx),
+            | ProjectRailRow::Subagent { .. }) => self.project_rail_child_row(ix, row, cx),
             ProjectRailRow::Gap => div().h(px(8.)).into_any(),
             ProjectRailRow::Empty => div()
                 .px_4()

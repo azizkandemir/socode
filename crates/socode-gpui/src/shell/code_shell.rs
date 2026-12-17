@@ -62,6 +62,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// The views the features float over the window. Not in Browser mode,
+    /// whose page is a native view drawn over the window's own content, nor
+    /// over Settings.
+    pub(super) fn code_overlays(&self, cx: &App) -> Vec<gpui::AnyView> {
+        if self.browser_mode() || self.settings.is_some() {
+            return Vec::new();
+        }
+        crate::code_shell::overlays::views(cx)
+    }
+
     // Context.
 
     /// The project as the workspace writes it, however `path` is written.
