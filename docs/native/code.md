@@ -834,8 +834,11 @@ shown. Body, three resizable columns, stacked when `DockPlacement::narrow()`: th
 frames and files outside the checkout dimmed) over the project's breakpoints and the two
 exception filters; the variables of the selected frame as a shared `VarTree` that stays
 open across steps (kept by name path), cheap scopes open, a sequence with more than 100
-indexed children listed 100 at a time behind "Show more", copy, context menus and (with
-`supportsSetVariable`) edit on hover, over the project's **Watch** section; and the
+indexed children listed 100 at a time behind "Show more", debugpy's helper buckets
+(`special variables`, `function variables`, `class variables`, `protected variables`)
+grouped under a collapsed **Protected Attributes** row after the real entries and its
+`len()` row folded into the parent's type column (`dict: 2`, `list: 12`), copy, context
+menus and (with `supportsSetVariable`) edit on hover, over the project's **Watch** section; and the
 console with the adapter's output, evaluation in the selected frame (`Repl`) with
 expandable structured results sharing `VarTree`, and its history on the arrow keys. The
 lists are `uniform_list`s over rows the model rebuilds from the session's caches on each

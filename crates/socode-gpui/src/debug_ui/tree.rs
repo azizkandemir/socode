@@ -7,7 +7,9 @@ use gpui::{
     AnyElement, App, ClipboardItem, ElementId, FontWeight, MouseButton, MouseDownEvent, Pixels,
     Point, SharedString, Window, div, prelude::*, px, rgb,
 };
-use socode_core::code::dap::{Evaluation, Page, Refresh, Session, SessionId, Variable};
+use socode_core::code::dap::{
+    Evaluation, Page, Refresh, Session, SessionId, Variable, adapter::DEBUGPY,
+};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -20,6 +22,45 @@ pub(super) const PAGE_SIZE: u64 = 100;
 pub(super) const MAX_DEPTH: usize = 32;
 pub(super) const ROW_HEIGHT: f32 = 22.;
 pub(super) const INDENT: f32 = 14.;
+/// Collapsed folder row that groups debugpy's helper variable buckets.
+pub(super) const PROTECTED_ATTRIBUTES: &str = "Protected Attributes";
+
+fn is_debugpy(session: &Session) -> bool {
+    session.request().adapter == DEBUGPY
+}
+
+fn is_debugpy_group(variable: &Variable) -> bool {
+    matches!(
+        variable.name.as_str(),
+        "special variables" | "function variables" | "class variables" | "protected variables"
+    ) && variable.value.is_empty()
+        && variable.variables_reference > 0
+}
+
+fn is_debugpy_len(variable: &Variable) -> bool {
+    variable.name == "len()"
+        && variable.variables_reference == 0
+        && !variable.value.is_empty()
+        && variable.value.trim().bytes().all(|b| b.is_ascii_digit())
+}
+
+fn format_type_with_len(type_name: Option<SharedString>, len: &str) -> SharedString {
+    match type_name.filter(|kind| !kind.is_empty()) {
+        Some(kind) => format!("{kind}: {len}").into(),
+        None => len.to_owned().into(),
+    }
+}
+
+fn cached_debugpy_len(session: &Session, reference: i64) -> Option<String> {
+    if reference <= 0 || !is_debugpy(session) {
+        return None;
+    }
+    session
+        .cached_variables(reference, None)?
+        .into_iter()
+        .find(is_debugpy_len)
+        .map(|variable| variable.value.trim().to_owned())
+}
 
 /// Names from a root down to a variable: what stays the same across stops,
 /// so that what was open stays open while stepping.
@@ -28,6 +69,8 @@ pub(super) type VarPath = Vec<SharedString>;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum VarKind {
     Scope,
+    /// A collapsed-by-default synthetic folder (such as debugpy's Protected Attributes).
+    Group,
     Variable,
     /// Lists the next page of a large sequence when pressed.
     More,
@@ -169,12 +212,19 @@ impl VarTree {
         if reference <= 0 {
             return;
         }
+        let parent_row = rows
+            .len()
+            .checked_sub(1)
+            .filter(|&ix| rows[ix].kind == VarKind::Variable);
+        let debugpy = is_debugpy(session);
         let total = indexed.filter(|count| *count > PAGE_SIZE);
         let pages = match total {
             Some(_) => 1 + self.pages.get(path).copied().unwrap_or(0),
             None => 1,
         };
         let mut finished = true;
+        let mut protected_groups = Vec::new();
+        let mut detected_len = None;
         for index in 0..pages {
             let page = total.map(|_| Page {
                 start: index * PAGE_SIZE,
@@ -197,16 +247,30 @@ impl VarTree {
                 }
             };
             for variable in variables {
+                if debugpy && is_debugpy_len(&variable) {
+                    detected_len = Some(variable.value.trim().to_owned());
+                    continue;
+                }
+                if debugpy && is_debugpy_group(&variable) {
+                    protected_groups.push(variable);
+                    continue;
+                }
                 let mut child = path.clone();
                 child.push(variable.name.clone().into());
                 let expandable = variable.variables_reference > 0;
                 let expanded = expandable && self.toggled.contains(&child);
+                let mut type_name = variable.type_name.map(Into::into);
+                if !expanded
+                    && let Some(len) = cached_debugpy_len(session, variable.variables_reference)
+                {
+                    type_name = Some(format_type_with_len(type_name, &len));
+                }
                 rows.push(VarRow {
                     kind: VarKind::Variable,
                     depth,
                     name: variable.name.into(),
                     value: variable.value.into(),
-                    type_name: variable.type_name.map(Into::into),
+                    type_name,
                     expandable,
                     expanded,
                     parent: reference,
@@ -226,6 +290,9 @@ impl VarTree {
                 }
             }
         }
+        if let (Some(len), Some(ix)) = (detected_len, parent_row) {
+            rows[ix].type_name = Some(format_type_with_len(rows[ix].type_name.take(), &len));
+        }
         if finished
             && let Some(total) = total
             && pages * PAGE_SIZE < total
@@ -234,6 +301,55 @@ impl VarTree {
                 VarKind::More,
                 format!("Show more ({} of {total})", pages * PAGE_SIZE),
             ));
+        }
+        if !protected_groups.is_empty() {
+            let mut group_path = path.clone();
+            group_path.push(PROTECTED_ATTRIBUTES.into());
+            let group_expanded = self.toggled.contains(&group_path);
+            rows.push(VarRow {
+                kind: VarKind::Group,
+                depth,
+                path: group_path.clone(),
+                name: PROTECTED_ATTRIBUTES.into(),
+                value: "".into(),
+                type_name: None,
+                expandable: true,
+                expanded: group_expanded,
+                parent: 0,
+                variables_reference: 0,
+                evaluate_name: None,
+            });
+            if group_expanded {
+                for group in protected_groups {
+                    let mut child = group_path.clone();
+                    child.push(group.name.clone().into());
+                    let expandable = group.variables_reference > 0;
+                    let expanded = expandable && self.toggled.contains(&child);
+                    rows.push(VarRow {
+                        kind: VarKind::Variable,
+                        depth: depth + 1,
+                        name: group.name.into(),
+                        value: group.value.into(),
+                        type_name: group.type_name.map(Into::into),
+                        expandable,
+                        expanded,
+                        parent: 0,
+                        variables_reference: group.variables_reference,
+                        evaluate_name: group.evaluate_name.map(Into::into),
+                        path: child.clone(),
+                    });
+                    if expanded {
+                        self.push_children(
+                            session,
+                            group.variables_reference,
+                            group.indexed_children,
+                            &child,
+                            depth + 2,
+                            rows,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -254,13 +370,21 @@ impl VarTree {
         let path: VarPath = vec![root_key];
         let expandable = live && session.is_some() && evaluation.is_expandable();
         let expanded = expandable && (self.toggled.contains(&path) != default_expanded);
+        let mut type_name = evaluation.type_name.clone().map(Into::into);
+        if !expanded
+            && live
+            && let Some(session) = session
+            && let Some(len) = cached_debugpy_len(session, evaluation.variables_reference)
+        {
+            type_name = Some(format_type_with_len(type_name, &len));
+        }
         rows.push(VarRow {
             kind: VarKind::Variable,
             depth,
             path: path.clone(),
             name: label,
             value: evaluation.result.clone().into(),
-            type_name: evaluation.type_name.clone().map(Into::into),
+            type_name,
             expandable,
             expanded,
             parent: 0,
@@ -353,6 +477,12 @@ pub(super) fn render_row(
                     .text_color(content(0.7))
                     .child(data.name.clone()),
             )
+            .on_click(move |_, window, cx| on_toggle(path.clone(), window, cx))
+            .into_any_element(),
+        VarKind::Group => base_row((id_prefix, ix), true)
+            .pl(indent)
+            .child(arrow(data.expanded))
+            .child(div().text_color(content(0.55)).child(data.name.clone()))
             .on_click(move |_, window, cx| on_toggle(path.clone(), window, cx))
             .into_any_element(),
         VarKind::Variable => {

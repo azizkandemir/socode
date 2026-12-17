@@ -5056,3 +5056,382 @@ fn explain_extracts_install_command_for_action_venv_and_surfaces_interpreter_err
     assert!(message.contains("not found"), "{message}");
     assert_eq!(command, None);
 }
+
+#[gpui::test]
+fn debugpy_groups_helper_rows_under_protected_attributes_and_moves_len_to_parent(
+    cx: &mut TestAppContext,
+) {
+    let (_window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let (_dir, path) = app_file();
+    let app_path = path.to_string_lossy().into_owned();
+    let group_fetches: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let group_fetches_script = group_fetches.clone();
+
+    let (session, script) = scripted_session(&path, "app.py", move |peer| {
+        let mut launch = None;
+        let mut line = 10;
+        let mut count = 2;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            let arguments = &message["arguments"];
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1000 + line, "name": "work", "line": line, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                    10 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "checks", "value": "{'database': True, 'redis': True}",
+                              "type": "dict", "variablesReference": 300 },
+                        ] }),
+                    ),
+                    300 => {
+                        let mut vars = vec![
+                            json!({ "name": "special variables", "value": "", "variablesReference": 301 }),
+                            json!({ "name": "function variables", "value": "", "variablesReference": 302 }),
+                            json!({ "name": "class variables", "value": "", "variablesReference": 303 }),
+                            json!({ "name": "protected variables", "value": "", "variablesReference": 304 }),
+                            json!({ "name": "'database'", "value": "True", "type": "bool", "variablesReference": 0 }),
+                            json!({ "name": "'redis'", "value": "True", "type": "bool", "variablesReference": 0 }),
+                        ];
+                        if count == 3 {
+                            vars.push(json!({ "name": "'cache'", "value": "True", "type": "bool", "variablesReference": 0 }));
+                        }
+                        vars.push(json!({ "name": "len()", "value": count.to_string(), "type": "int", "variablesReference": 0 }));
+                        peer.respond(&message, json!({ "variables": vars }));
+                    }
+                    reference @ 301..=304 => {
+                        group_fetches_script.lock().unwrap().push(reference);
+                        peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "__class__", "value": "<class 'dict'>", "type": "type", "variablesReference": 0 },
+                            ] }),
+                        );
+                    }
+                    _ => peer.respond(&message, json!({ "variables": [] })),
+                },
+                "next" => {
+                    peer.respond(&message, json!({}));
+                    line += 1;
+                    count = 3;
+                    peer.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+
+    wait(visual, "stopped", |_| stopped_on(&session, 10));
+    let model = model_of(&session, visual).unwrap();
+    wait(visual, "locals loaded", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "checks")
+        })
+    });
+
+    // Expand `checks`: real entries appear first, followed by one collapsed "Protected Attributes"
+    // row, no `len()` row, and `dict: 2` on the parent row.
+    let checks_path = model.read_with(visual, |model, _| {
+        model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "checks")
+            .unwrap()
+            .path
+            .clone()
+    });
+    model.update(visual, |model, cx| model.toggle(&checks_path, cx));
+    wait(visual, "checks expanded", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "'database'")
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let checks = model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "checks")
+            .unwrap();
+        assert_eq!(checks.type_name.as_deref(), Some("dict: 2"));
+        let children: Vec<(&str, VarKind, usize, bool)> = model
+            .var_rows
+            .iter()
+            .filter(|row| row.depth >= 2)
+            .map(|row| (row.name.as_ref(), row.kind.clone(), row.depth, row.expanded))
+            .collect();
+        assert_eq!(
+            children,
+            [
+                ("'database'", VarKind::Variable, 2, false),
+                ("'redis'", VarKind::Variable, 2, false),
+                ("Protected Attributes", VarKind::Group, 2, false),
+            ]
+        );
+        assert!(
+            !model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "len()"),
+            "len() row must be removed and shown on the parent type"
+        );
+    });
+    assert!(
+        group_fetches.lock().unwrap().is_empty(),
+        "helper groups must not be fetched while Protected Attributes is collapsed"
+    );
+
+    // Expanding "Protected Attributes" reveals the debugpy groups without fetching their contents yet.
+    let group_path = model.read_with(visual, |model, _| {
+        model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "Protected Attributes")
+            .unwrap()
+            .path
+            .clone()
+    });
+    model.update(visual, |model, cx| model.toggle(&group_path, cx));
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        let nested: Vec<(&str, usize, bool)> = model
+            .var_rows
+            .iter()
+            .filter(|row| row.depth == 3)
+            .map(|row| (row.name.as_ref(), row.depth, row.expanded))
+            .collect();
+        assert_eq!(
+            nested,
+            [
+                ("special variables", 3, false),
+                ("function variables", 3, false),
+                ("class variables", 3, false),
+                ("protected variables", 3, false),
+            ]
+        );
+    });
+    assert!(
+        group_fetches.lock().unwrap().is_empty(),
+        "expanding Protected Attributes must not fetch individual debugpy groups until expanded"
+    );
+
+    // Expanding "special variables" fetches only that group's children.
+    let special_path = model.read_with(visual, |model, _| {
+        model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "special variables")
+            .unwrap()
+            .path
+            .clone()
+    });
+    model.update(visual, |model, cx| model.toggle(&special_path, cx));
+    wait(visual, "special variables loaded", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "__class__" && row.depth == 4)
+        })
+    });
+    assert_eq!(*group_fetches.lock().unwrap(), [301]);
+
+    // Stepping keeps the expansion path open across stops and updates the parent length to `dict: 3`.
+    assert!(visual.update(|_, cx| sessions::act(Control::StepOver, cx)));
+    wait(visual, "stepped to line 11", |_| stopped_on(&session, 11));
+    wait(visual, "expanded path restored after step", |cx| {
+        model.read_with(cx, |model, _| {
+            model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "'cache'")
+                && model
+                    .var_rows
+                    .iter()
+                    .any(|row| row.name.as_ref() == "__class__" && row.depth == 4)
+        })
+    });
+    model.read_with(visual, |model, _| {
+        let checks = model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "checks")
+            .unwrap();
+        assert_eq!(checks.type_name.as_deref(), Some("dict: 3"));
+    });
+
+    // A non-debugpy session leaves rows with those names untouched.
+    let (_go_dir, go_path) = app_file();
+    let go_app = go_path.to_string_lossy().into_owned();
+    let go_request = DebugRequest {
+        adapter: "delve",
+        kind: RequestKind::Launch,
+        label: "main.go".into(),
+        cwd: PROJECT.into(),
+        arguments: json!({ "program": go_path, "console": "internalConsole" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let (go_session, go_script) = services()
+        .dap()
+        .start_scripted(go_request, Actor::User, move |peer| {
+            let mut launch = None;
+            while let Some(message) = peer.next() {
+                if message["type"] != json!("request") {
+                    continue;
+                }
+                let arguments = &message["arguments"];
+                match message["command"].as_str().unwrap_or_default() {
+                    "initialize" => peer.respond(
+                        &message,
+                        json!({ "supportsConfigurationDoneRequest": true }),
+                    ),
+                    "launch" => {
+                        launch = Some(message.clone());
+                        peer.event("initialized", json!({}));
+                    }
+                    "configurationDone" => {
+                        peer.respond(&message, json!({}));
+                        peer.respond(launch.as_ref().unwrap(), json!({}));
+                        peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                    }
+                    "threads" => peer.respond(
+                        &message,
+                        json!({ "threads": [{ "id": 1, "name": "Goroutine 1" }] }),
+                    ),
+                    "stackTrace" => peer.respond(
+                        &message,
+                        json!({ "stackFrames": [
+                            { "id": 1010, "name": "main", "line": 10, "column": 1,
+                              "source": { "path": go_app } },
+                        ] }),
+                    ),
+                    "scopes" => peer.respond(
+                        &message,
+                        json!({ "scopes": [
+                            { "name": "Locals", "variablesReference": 10, "expensive": false },
+                        ] }),
+                    ),
+                    "variables" => match arguments["variablesReference"].as_i64().unwrap() {
+                        10 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "checks", "value": "map[string]bool", "type": "map[string]bool", "variablesReference": 400 },
+                            ] }),
+                        ),
+                        400 => peer.respond(
+                            &message,
+                            json!({ "variables": [
+                                { "name": "special variables", "value": "", "variablesReference": 401 },
+                                { "name": "database", "value": "true", "type": "bool", "variablesReference": 0 },
+                                { "name": "len()", "value": "2", "type": "int", "variablesReference": 0 },
+                            ] }),
+                        ),
+                        _ => peer.respond(&message, json!({ "variables": [] })),
+                    },
+                    "disconnect" => {
+                        peer.respond(&message, json!({}));
+                        break;
+                    }
+                    _ => peer.respond(&message, json!({})),
+                }
+            }
+        })
+        .unwrap();
+    wait(visual, "go session stopped", |_| {
+        stopped_on(&go_session, 10)
+    });
+    let go_model = model_of(&go_session, visual).unwrap();
+    wait(visual, "go locals loaded", |cx| {
+        go_model.read_with(cx, |model, _| {
+            model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "checks")
+        })
+    });
+    let go_checks_path = go_model.read_with(visual, |model, _| {
+        model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "checks")
+            .unwrap()
+            .path
+            .clone()
+    });
+    go_model.update(visual, |model, cx| model.toggle(&go_checks_path, cx));
+    wait(visual, "go checks expanded", |cx| {
+        go_model.read_with(cx, |model, _| {
+            model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "database")
+        })
+    });
+    go_model.read_with(visual, |model, _| {
+        let checks = model
+            .var_rows
+            .iter()
+            .find(|row| row.name.as_ref() == "checks")
+            .unwrap();
+        assert_eq!(checks.type_name.as_deref(), Some("map[string]bool"));
+        let children: Vec<&str> = model
+            .var_rows
+            .iter()
+            .filter(|row| row.depth == 2)
+            .map(|row| row.name.as_ref())
+            .collect();
+        assert_eq!(children, ["special variables", "database", "len()"]);
+        assert!(
+            !model
+                .var_rows
+                .iter()
+                .any(|row| row.name.as_ref() == "Protected Attributes")
+        );
+    });
+
+    finish(&go_session, go_script);
+    finish(&session, script);
+}

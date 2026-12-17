@@ -701,7 +701,12 @@ fn is_synthetic_child(variable: &Variable) -> bool {
     (name.starts_with("[[") && name.ends_with("]]"))
         || matches!(
             name,
-            "__proto__" | "special variables" | "function variables" | "class variables" | "len()"
+            "__proto__"
+                | "special variables"
+                | "function variables"
+                | "class variables"
+                | "protected variables"
+                | "len()"
         )
 }
 
