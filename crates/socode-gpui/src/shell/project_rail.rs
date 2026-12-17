@@ -773,7 +773,7 @@ impl Shell {
             | ProjectRailRow::Folder { .. }
             | ProjectRailRow::PendingWorktree { .. }
             | ProjectRailRow::NewSession { .. }
-            | ProjectRailRow::Subagent { .. }) => self.project_rail_child_row(row, cx),
+            | ProjectRailRow::Subagent { .. }) => self.project_rail_child_row(ix, row, cx),
             ProjectRailRow::Gap => div().h(px(8.)).into_any(),
             ProjectRailRow::Empty => div()
                 .px_4()

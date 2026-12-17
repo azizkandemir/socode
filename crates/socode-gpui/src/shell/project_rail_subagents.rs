@@ -200,6 +200,7 @@ impl Shell {
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn project_rail_subagent_row(
         &mut self,
         project: String,
@@ -207,6 +208,7 @@ impl Shell {
         id: String,
         nested: bool,
         last: bool,
+        plate: Option<super::project_rail_tree::WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let subagent = self
@@ -223,6 +225,7 @@ impl Shell {
             ("rail-subagent-row", ordinal).into(),
             &project,
             last,
+            plate,
             cx,
         );
         let Some(subagent) = subagent else {

@@ -556,6 +556,7 @@ impl Shell {
         path: String,
         sessions: usize,
         last: bool,
+        plate: Option<super::project_rail_tree::WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(tree) = self.rail_worktree(&project, &path).cloned() else {
@@ -563,11 +564,7 @@ impl Shell {
         };
         let n = ordinal(&path);
         let expanded = self.rail_worktree_open(&path);
-        let focused = self.workspace.project == project
-            && self
-                .worktree_focus
-                .get(&project)
-                .is_some_and(|f| path_key(&f.path) == path_key(&path));
+        let focused = self.worktree_selected_in_rail(&project, &path);
         let branch = tree.branch.clone().filter(|b| *b != tree.name);
         let selector = format!("rail-worktree-{path}");
         let chevron_selector = format!("rail-worktree-chevron-{path}");
@@ -606,7 +603,7 @@ impl Shell {
                 cx.stop_propagation();
                 this.archive_worktree(archive_project.clone(), archive_path.clone(), window, cx);
             }));
-        self.project_rail_child_frame(("rail-worktree-row", n).into(), &project, last, cx)
+        self.project_rail_child_frame(("rail-worktree-row", n).into(), &project, last, plate, cx)
             .child(
                 self.project_rail_child_button(&project, ("rail-worktree", n), label, focused)
                     .group("rail-worktree-hover")
@@ -763,7 +760,7 @@ impl Shell {
         } else {
             crate::right_panel::spinner(("rail-pending-spinner", n), "loader", 12.)
         };
-        self.project_rail_child_frame(("rail-pending-row", n).into(), &project, last, cx)
+        self.project_rail_child_frame(("rail-pending-row", n).into(), &project, last, None, cx)
             .child(
                 self.project_rail_child_button(
                     &project,
@@ -2025,5 +2022,290 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_selected_worktree_is_framed_with_its_rows_as_one_plate(cx: &mut TestAppContext) {
+        use socode_core::tool::tasks::{AgentRun, AgentStep, Panel};
+        use socode_core::tool::{ToolCall, ToolState};
+        use socode_core::transcript::Row;
+
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        let (in_legacy, second_managed) = f
+            .window
+            .update(visual, |shell, _, cx| {
+                (
+                    add_session_in(shell, &f.main, Some(&f.legacy), cx),
+                    add_session_in(shell, &f.main, Some(&f.managed), cx),
+                )
+            })
+            .unwrap();
+        expand(&f, visual, &[f.managed.as_str(), f.legacy.as_str()]);
+
+        // With the main checkout selected, no worktree has a plate.
+        let (row_count_main, project_ix) = f
+            .window
+            .update(visual, |shell, w, cx| {
+                shell.select_project(f.main.clone(), w, cx);
+                assert!(!shell.worktree_focus.contains_key(&f.main));
+                let ix = shell
+                    .workspace
+                    .projects
+                    .iter()
+                    .position(|p| *p == f.main)
+                    .unwrap();
+                (shell.project_rail_list.rows.len(), ix)
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(at(visual, format!("rail-worktree-plate-top-{}", f.managed)).is_none());
+        assert!(at(visual, format!("rail-worktree-plate-only-{}", f.managed)).is_none());
+        assert!(at(visual, format!("rail-worktree-plate-top-{}", f.legacy)).is_none());
+        let worktree_height_before = at(visual, format!("rail-worktree-{}", f.managed))
+            .unwrap()
+            .size
+            .height;
+
+        // Click `f.in_worktree` to select `f.managed` and make `f.in_worktree` active.
+        let session_btn = at(visual, format!("rail-session-{}", f.in_worktree)).unwrap();
+        visual.simulate_click(session_btn.center(), Default::default());
+        visual.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Check row order under `f.managed` (newest first): `second_managed` then `f.in_worktree`.
+        let (first_session, last_session, row_count_selected) = f
+            .window
+            .update(visual, |shell, _, _| {
+                let sessions: Vec<i64> = shell
+                    .project_rail_list
+                    .rows
+                    .iter()
+                    .filter_map(|r| match r {
+                        ProjectRailRow::WorktreeSession { id, .. }
+                            if *id == f.in_worktree || *id == second_managed =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sessions.len(), 2);
+                (sessions[0], sessions[1], shell.project_rail_list.rows.len())
+            })
+            .unwrap();
+        assert_eq!(
+            row_count_selected, row_count_main,
+            "the plate does not change the list's item count"
+        );
+
+        let top = at(visual, format!("rail-worktree-plate-top-{}", f.managed))
+            .expect("the selected worktree's row opens the plate");
+        let mid = at(
+            visual,
+            format!("rail-worktree-plate-row-session-{first_session}"),
+        )
+        .expect("a middle session carries a plate slice");
+        let bottom = at(
+            visual,
+            format!("rail-worktree-plate-bottom-session-{last_session}"),
+        )
+        .expect("the last session closes the plate");
+
+        // All slices align into one continuous plate inside the project's card.
+        assert_eq!(top.left(), mid.left());
+        assert_eq!(top.left(), bottom.left());
+        assert_eq!(top.right(), mid.right());
+        assert_eq!(top.right(), bottom.right());
+        assert!((top.bottom() - mid.top()).abs() < px(0.5));
+        assert!((mid.bottom() - bottom.top()).abs() < px(0.5));
+        let card = at(visual, format!("rail-card-row-{project_ix}")).unwrap();
+        let wt_btn = at(visual, format!("rail-worktree-{}", f.managed)).unwrap();
+        assert_eq!(
+            wt_btn.size.height, worktree_height_before,
+            "the plate does not change row height"
+        );
+        assert!(card.left() < top.left() && top.right() < card.right());
+        assert!(top.left() < wt_btn.left() && wt_btn.right() < top.right());
+
+        // Inside the plate, the active session still paints its own selection fill.
+        let active_bounds = at(visual, format!("rail-session-{}", f.in_worktree)).unwrap();
+        let has_session_fill = f
+            .window
+            .update(visual, |_, window, _| {
+                let scale = window.scale_factor();
+                window.painted_quads().into_iter().any(|quad| {
+                    (quad.bounds.left().0 - f32::from(active_bounds.left()) * scale).abs() < 1.
+                        && (quad.bounds.top().0 - f32::from(active_bounds.top()) * scale).abs() < 1.
+                        && (quad.bounds.size.width.0 - f32::from(active_bounds.size.width) * scale)
+                            .abs()
+                            < 1.
+                        && (quad.bounds.size.height.0
+                            - f32::from(active_bounds.size.height) * scale)
+                            .abs()
+                            < 1.
+                        && quad
+                            .background
+                            .as_solid()
+                            .is_some_and(|color| (color.a - 0.1).abs() < 0.001)
+                })
+            })
+            .unwrap();
+        assert!(
+            has_session_fill,
+            "the active session keeps its own selection fill inside the plate"
+        );
+
+        // Other worktrees and the project's direct sessions carry no plate.
+        assert!(at(visual, format!("rail-worktree-plate-top-{}", f.legacy)).is_none());
+        assert!(at(visual, format!("rail-worktree-plate-only-{}", f.legacy)).is_none());
+        assert!(
+            at(
+                visual,
+                format!("rail-worktree-plate-bottom-session-{in_legacy}")
+            )
+            .is_none()
+        );
+        assert!(
+            at(
+                visual,
+                format!("rail-worktree-plate-row-session-{}", f.direct)
+            )
+            .is_none()
+        );
+        assert!(
+            at(
+                visual,
+                format!("rail-worktree-plate-bottom-session-{}", f.direct)
+            )
+            .is_none()
+        );
+
+        // Expanded subagents under the last session extend the plate so the last
+        // subagent closes it instead.
+        f.window
+            .update(visual, |shell, _, cx| {
+                let mut call = ToolCall::new("plate-sub-1", "Agent");
+                call.input = serde_json::json!({
+                    "description": "Frame subagent",
+                    "prompt": "Inspect",
+                    "subagent_type": "Explore",
+                })
+                .to_string();
+                call.panel = Some(Panel::Agent(AgentRun {
+                    ids: vec!["task-plate-sub-1".into()],
+                    agent_type: Some("Explore".into()),
+                    steps: vec![AgentStep {
+                        id: "s1".into(),
+                        kind: "tool".into(),
+                        text: "Read".into(),
+                        state: Some(ToolState::Running),
+                        ..AgentStep::default()
+                    }],
+                    ..AgentRun::default()
+                }));
+                let view = shell.sessions[&last_session].clone();
+                view.update(cx, |chat, cx| {
+                    chat.transcript.update(cx, |t, cx| {
+                        let at = t.source_len();
+                        t.streaming(true, cx);
+                        t.patch_view_for_tests(
+                            at,
+                            vec![
+                                Row {
+                                    role: "user".into(),
+                                    text: "Go".into(),
+                                    first: true,
+                                    sent_at: None,
+                                },
+                                Row {
+                                    role: "tool".into(),
+                                    text: serde_json::to_string(&call).unwrap(),
+                                    first: true,
+                                    sent_at: None,
+                                },
+                            ],
+                            cx,
+                        );
+                    });
+                    chat.publish_subagents(cx);
+                });
+                shell.expanded_subagents.insert(last_session);
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(
+            at(
+                visual,
+                format!("rail-worktree-plate-row-session-{last_session}")
+            )
+            .is_some(),
+            "the session is no longer the bottom slice once its subagent is open"
+        );
+        assert!(
+            at(
+                visual,
+                "rail-worktree-plate-bottom-subagent-plate-sub-1".into()
+            )
+            .is_some(),
+            "the last subagent closes the plate"
+        );
+
+        // Collapsing the selected worktree frames only its single row.
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell.toggle_rail_worktree_expanded(&f.managed, cx);
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(
+            at(visual, format!("rail-worktree-plate-only-{}", f.managed)).is_some(),
+            "collapsed selected worktree is framed as its single row"
+        );
+        assert!(at(visual, format!("rail-worktree-plate-top-{}", f.managed)).is_none());
+        assert!(
+            at(
+                visual,
+                format!("rail-worktree-plate-row-session-{first_session}")
+            )
+            .is_none()
+        );
+
+        // Switching to another project removes the plate from `f.main`'s worktree.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.select_project("/work/another-project".into(), w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(at(visual, format!("rail-worktree-plate-only-{}", f.managed)).is_none());
+        assert!(at(visual, format!("rail-worktree-plate-top-{}", f.managed)).is_none());
+
+        // With many sessions in the selected worktree, its "N more…" row closes the plate.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.expanded_subagents.clear();
+                for _ in 0..MAX_WORKTREE_SESSIONS {
+                    add_session_in(shell, &f.main, Some(&f.managed), cx);
+                }
+                shell.toggle_rail_worktree_expanded(&f.managed, cx);
+                shell.select_rail_worktree(f.main.clone(), f.managed.clone(), w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(at(visual, format!("rail-worktree-plate-top-{}", f.managed)).is_some());
+        assert!(
+            at(
+                visual,
+                format!("rail-worktree-plate-bottom-more-{}", f.managed)
+            )
+            .is_some(),
+            "the worktree's 'N more…' row closes the plate"
+        );
     }
 }
