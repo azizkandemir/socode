@@ -481,21 +481,27 @@ impl EvaluateDialog {
         let request_id = self.request_id;
         self.json_state = Some(JsonState::Loading);
         let walk_cancel = cancel.clone();
-        let task = cx.background_executor().spawn(async move {
-            let repr = evaluation_to_json_at_epoch(
-                Some(&session),
-                Some(stop_epoch),
-                Some(walk_cancel),
-                &evaluation,
-            );
-            let analysis = match &repr {
-                JsonRepresentation::Available { text, .. } => Some(highlight_json(text)),
-                JsonRepresentation::Unavailable { .. } => None,
-            };
-            (repr, analysis)
-        });
         cx.spawn(async move |this, cx| {
-            let (repr, analysis) = task.await;
+            if walk_cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let repr = evaluation_to_json_at_epoch(
+                    Some(&session),
+                    Some(stop_epoch),
+                    Some(walk_cancel),
+                    &evaluation,
+                );
+                let analysis = match &repr {
+                    JsonRepresentation::Available { text, .. } => Some(highlight_json(text)),
+                    JsonRepresentation::Unavailable { .. } => None,
+                };
+                let _ = tx.send_blocking((repr, analysis));
+            });
+            let Ok((repr, analysis)) = rx.recv().await else {
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
                 if this
                     .json_cancel

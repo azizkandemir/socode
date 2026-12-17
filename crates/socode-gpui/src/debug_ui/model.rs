@@ -701,11 +701,15 @@ impl Model {
             let expr = entry.expression.clone();
             let eval_expr = expr.clone();
             let eval_session = session.clone();
-            let asked = cx.background_executor().spawn(async move {
-                eval_session.evaluate(&eval_expr, frame, EvaluateContext::Watch)
-            });
             cx.spawn(async move |this, cx| {
-                let answer = asked.await;
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let answer = eval_session.evaluate(&eval_expr, frame, EvaluateContext::Watch);
+                    let _ = tx.send_blocking(answer);
+                });
+                let Ok(answer) = rx.recv().await else {
+                    return;
+                };
                 let _ = this.update(cx, |this, cx| {
                     let current = this.selected();
                     let still_matches = current.id() == session_id

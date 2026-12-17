@@ -2331,17 +2331,23 @@ fn evaluate_dialog_cancels_json_walk_on_frame_change_and_labels_incomplete_copy(
                             .collect();
                         peer.respond(&message, json!({ "variables": items }));
                     }
-                    642 => {
+                    642 => peer.respond(
+                        &message,
+                        json!({ "variables": [
+                            { "name": "'nested'", "value": "{'inner': {'k': 1}}", "type": "dict", "variablesReference": 643 },
+                        ] }),
+                    ),
+                    643 => {
                         let _ = first_var_tx.send(());
-                        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                        let _ = release_rx.recv();
                         peer.respond(
                             &message,
                             json!({ "variables": [
-                                { "name": "'nested'", "value": "{'k': 1}", "type": "dict", "variablesReference": 643 },
+                                { "name": "'inner'", "value": "{'k': 1}", "type": "dict", "variablesReference": 644 },
                             ] }),
                         );
                     }
-                    643 => {
+                    644 => {
                         frame_child_asked_script.store(true, std::sync::atomic::Ordering::SeqCst);
                         peer.respond(
                             &message,
@@ -2446,15 +2452,18 @@ fn evaluate_dialog_cancels_json_walk_on_frame_change_and_labels_incomplete_copy(
         dialog.set_expression("frame_mid_walk".into(), cx);
         dialog.evaluate(cx);
     });
-    wait(visual, "frame_mid_walk outcome", |cx| {
+    wait(visual, "frame_mid_walk outcome and root loaded", |cx| {
         dialog.read_with(cx, |dialog, _| {
             matches!(dialog.outcome(), Some(DialogOutcome::Value { expression, .. }) if expression.as_ref() == "frame_mid_walk")
+                && dialog.rows().iter().any(|row| row.name.as_ref() == "'nested'")
         })
     });
     dialog.update(visual, |dialog, cx| dialog.set_view(ResultView::Json, cx));
-    first_var_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("adapter received initial variables request for walk");
+    wait(
+        visual,
+        "adapter received initial variables request for walk",
+        |_| first_var_rx.try_recv().is_ok(),
+    );
     model.update(visual, |model, cx| {
         model.select_frame(session.id(), 1, 2, cx);
     });
@@ -4358,9 +4367,9 @@ fn manual_watch_refresh_ignores_older_in_flight_answer(cx: &mut TestAppContext) 
 
     wait(visual, "stopped", |_| stopped_on(&session, 10));
     let model = model_of(&session, visual).unwrap();
-    first_req_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("adapter received initial watch request");
+    wait(visual, "adapter received initial watch request", |_| {
+        first_req_rx.try_recv().is_ok()
+    });
 
     // Trigger manual "Refresh watches" while the first watch evaluation is still in flight.
     model.update(visual, |model, cx| model.force_refresh_watches(cx));
@@ -4980,9 +4989,9 @@ fn watch_remove_and_readd_within_stop_ignores_older_in_flight_answer(cx: &mut Te
 
     wait(visual, "stopped", |_| stopped_on(&session, 10));
     let model = model_of(&session, visual).unwrap();
-    first_req_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("adapter received initial watch request");
+    wait(visual, "adapter received initial watch request", |_| {
+        first_req_rx.try_recv().is_ok()
+    });
 
     // Remove and re-add the same watch expression within the same stop while the first request is in flight.
     model.update(visual, |model, cx| {
