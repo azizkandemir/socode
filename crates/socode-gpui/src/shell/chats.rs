@@ -113,7 +113,7 @@ impl Shell {
         let (menu_project, menu_id) = (project.clone(), id.clone());
         let (add_project, add_id) = (project.clone(), id.clone());
         let label = format!("Folder, {}", folder.name);
-        self.project_rail_child_frame(("rail-folder-row", n).into(), &project, last, cx)
+        self.project_rail_child_frame(("rail-folder-row", n).into(), &project, last, None, cx)
             .child(
                 self.project_rail_child_button(&project, ("rail-folder", n), label, false)
                     .debug_selector(move || selector.clone())
