@@ -5435,3 +5435,212 @@ fn debugpy_groups_helper_rows_under_protected_attributes_and_moves_len_to_parent
     finish(&go_session, go_script);
     finish(&session, script);
 }
+
+#[gpui::test]
+fn editor_context_menu_offers_evaluate_expression_only_while_paused_and_prefills(
+    cx: &mut TestAppContext,
+) {
+    use gpui::MouseDownEvent;
+
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ctx_menu.py");
+    let source = "def work(self, total):\n    return self.items.count + total\n";
+    std::fs::write(&path, source).unwrap();
+    let app_path = path.to_string_lossy().into_owned();
+
+    // Open the file in the shell before any debug session exists.
+    visual.update(|window, cx| {
+        context::open_file(&app_path, Some((2, 1)), window, cx);
+    });
+    wait(visual, "editor focused", |cx| {
+        app(cx, |cx| context::focused_file(cx).is_some())
+    });
+
+    let right_click_at = |offset: usize,
+                          selection: Option<std::ops::Range<usize>>,
+                          visual: &mut VisualTestContext| {
+        let editor = app(visual, |cx| {
+            context::focused_file(cx).unwrap().editor.upgrade().unwrap()
+        });
+        let has_selection = selection.is_some();
+        let at = visual.update(|window, cx| {
+            window.focus(&editor.read(cx).input.focus_handle(cx), cx);
+            editor.update(cx, |editor, cx| {
+                editor.input.update(cx, |input, cx| {
+                    if let Some(range) = selection {
+                        input.select_range(range, cx);
+                    } else {
+                        input.select_range(offset..offset, cx);
+                    }
+                });
+            });
+            editor.read(cx).input.read(cx).cursor_anchor()
+        });
+        visual.run_until_parked();
+        let anchor = at
+            .or_else(|| app(visual, |cx| editor.read(cx).input.read(cx).cursor_anchor()))
+            .expect("editor cursor anchor");
+        // For a selection, `cursor_anchor` sits at its right edge; step well inside it
+        // so the right-click keeps the selection (matching `file_editor::context_menu` tests).
+        let dx = if has_selection { px(-20.) } else { px(2.) };
+        let pos = anchor.origin + point(dx, px(4.));
+        visual.simulate_event(MouseDownEvent {
+            button: MouseButton::Right,
+            position: pos,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        visual.run_until_parked();
+    };
+
+    let count_offset = source.find("count").unwrap() + 2;
+
+    // 1. With no debug session, the context menu opens without "Evaluate Expression…".
+    right_click_at(count_offset, None, visual);
+    assert!(
+        visual.debug_bounds("menu-action-find").is_some(),
+        "code context menu should open"
+    );
+    assert!(
+        visual
+            .debug_bounds("menu-action-evaluate-expression")
+            .is_none(),
+        "Evaluate Expression must be absent with no debug session"
+    );
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // 2. Start a debug session that begins Running (not paused yet): row is still absent.
+    let (session, script) = scripted_session(&path, "ctx_menu.py", move |peer| {
+        let mut launch = None;
+        while let Some(message) = peer.next() {
+            if message["type"] != json!("request") {
+                continue;
+            }
+            match message["command"].as_str().unwrap_or_default() {
+                "initialize" => peer.respond(
+                    &message,
+                    json!({ "supportsConfigurationDoneRequest": true }),
+                ),
+                "launch" => {
+                    launch = Some(message.clone());
+                    peer.event("initialized", json!({}));
+                }
+                "configurationDone" => {
+                    peer.respond(&message, json!({}));
+                    peer.respond(launch.as_ref().unwrap(), json!({}));
+                }
+                "pause" => {
+                    peer.respond(&message, json!({}));
+                    peer.event("stopped", json!({ "reason": "pause", "threadId": 1 }));
+                }
+                "threads" => peer.respond(
+                    &message,
+                    json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+                ),
+                "stackTrace" => peer.respond(
+                    &message,
+                    json!({ "stackFrames": [
+                        { "id": 1002, "name": "work", "line": 2, "column": 1,
+                          "source": { "path": app_path } },
+                    ] }),
+                ),
+                "scopes" => peer.respond(
+                    &message,
+                    json!({ "scopes": [
+                        { "name": "Locals", "variablesReference": 10, "expensive": false },
+                    ] }),
+                ),
+                "continue" => {
+                    peer.respond(&message, json!({}));
+                    peer.event("continued", json!({ "threadId": 1 }));
+                }
+                "disconnect" => {
+                    peer.respond(&message, json!({}));
+                    break;
+                }
+                _ => peer.respond(&message, json!({})),
+            }
+        }
+    });
+    wait(visual, "running session", |_| {
+        session.state() == SessionState::Running
+    });
+    wait(visual, "model ready", |cx| model_of(&session, cx).is_some());
+
+    right_click_at(count_offset, None, visual);
+    assert!(visual.debug_bounds("menu-action-find").is_some());
+    assert!(
+        visual
+            .debug_bounds("menu-action-evaluate-expression")
+            .is_none(),
+        "Evaluate Expression must be absent while the debug session is running"
+    );
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // 3. Pause the session: right-clicking on `count` without a selection shows the row
+    // and choosing it opens EvaluateDialog prefilled with `self.items.count`.
+    session.threads().unwrap();
+    assert!(visual.update(|_, cx| sessions::act(Control::Pause, cx)));
+    wait(visual, "session paused", |_| stopped_on(&session, 2));
+
+    right_click_at(count_offset, None, visual);
+    let eval_row = visual
+        .debug_bounds("menu-action-evaluate-expression")
+        .expect("Evaluate Expression row must appear while paused");
+    visual.simulate_click(eval_row.center(), Modifiers::default());
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("Evaluate Expression dialog should open")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.expression(cx), "self.items.count");
+        assert!(dialog.outcome().is_none());
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // 4. Right-clicking inside a selection prefills from the selection verbatim.
+    let expr = "self.items.count + total";
+    let start = source.find(expr).unwrap();
+    right_click_at(start, Some(start..start + expr.len()), visual);
+    let eval_row = visual
+        .debug_bounds("menu-action-evaluate-expression")
+        .expect("Evaluate Expression row must appear for a selection while paused");
+    visual.simulate_click(eval_row.center(), Modifiers::default());
+    visual.run_until_parked();
+    let dialog = window
+        .update(visual, |shell, _, _| shell.action_dialog_view())
+        .unwrap()
+        .expect("Evaluate Expression dialog should open for selection")
+        .downcast::<EvaluateDialog>()
+        .unwrap();
+    dialog.read_with(visual, |dialog, cx| {
+        assert_eq!(dialog.expression(cx), expr);
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // 5. Resuming hides the row again.
+    visual.simulate_keystrokes("f5");
+    wait(visual, "session resumed", |_| {
+        session.state() == SessionState::Running
+    });
+    right_click_at(count_offset, None, visual);
+    assert!(visual.debug_bounds("menu-action-find").is_some());
+    assert!(
+        visual
+            .debug_bounds("menu-action-evaluate-expression")
+            .is_none(),
+        "Evaluate Expression must disappear once the session resumes"
+    );
+
+    finish(&session, script);
+}

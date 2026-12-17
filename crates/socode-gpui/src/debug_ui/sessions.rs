@@ -77,6 +77,33 @@ pub(super) fn current(cx: &App) -> Option<Entity<Model>> {
     debugger(cx)?.read(cx).current_model(cx)
 }
 
+/// The paused session model of `project` that the user can evaluate in,
+/// preferring the currently focused session when it belongs to `project`.
+pub(super) fn paused_for_project(project: &str, cx: &App) -> Option<Entity<Model>> {
+    if project.is_empty() {
+        return None;
+    }
+    let key = socode_core::files::path_key(project);
+    let matches_project = |model: &Entity<Model>| {
+        let model = model.read(cx);
+        model.can_evaluate()
+            && !model.checkout.project.is_empty()
+            && socode_core::files::path_key(&model.checkout.project) == key
+    };
+    let debugger = debugger(cx)?.read(cx);
+    if let Some(current) = debugger.current_model(cx)
+        && matches_project(&current)
+    {
+        return Some(current);
+    }
+    debugger
+        .entries
+        .iter()
+        .rev()
+        .map(|entry| entry.model.clone())
+        .find(matches_project)
+}
+
 /// Presses a control of the current session. False when there is none or
 /// the control does not apply now, so the key can go elsewhere.
 pub(super) fn act(control: Control, cx: &mut App) -> bool {

@@ -25,6 +25,13 @@ mod real_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use keys::EvaluateExpression;
+
+/// Whether `project` currently has a paused debug session the user can evaluate in.
+pub(crate) fn has_paused_session(project: &str, cx: &App) -> bool {
+    sessions::paused_for_project(project, cx).is_some()
+}
+
 pub(crate) fn init(cx: &mut App) {
     breakpoints::init(cx);
     watches::init(cx);

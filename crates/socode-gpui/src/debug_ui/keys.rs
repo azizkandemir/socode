@@ -66,7 +66,14 @@ pub(super) fn init(cx: &mut App) {
 }
 
 fn open_evaluate_dialog(cx: &mut App) -> bool {
-    let Some(model) = sessions::current(cx).filter(|model| model.read(cx).can_evaluate()) else {
+    let model = context::focused_file(cx)
+        .and_then(|file| sessions::paused_for_project(&file.checkout.project, cx))
+        .or_else(|| {
+            context::focused_checkout(cx)
+                .and_then(|checkout| sessions::paused_for_project(&checkout.project, cx))
+        })
+        .or_else(|| sessions::current(cx).filter(|model| model.read(cx).can_evaluate()));
+    let Some(model) = model else {
         return false;
     };
     // Key dispatch borrows the window, so open the modal right after it unwinds.

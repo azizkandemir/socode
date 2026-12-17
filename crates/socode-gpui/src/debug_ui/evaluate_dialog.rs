@@ -88,18 +88,19 @@ fn eval_shortcut_label() -> &'static str {
     }
 }
 
-/// The focused file editor's selected text, if non-empty. Preserves newlines
-/// and indentation verbatim.
+/// The focused file editor's selected text, or the expression under the caret
+/// when there is no selection. Preserves newlines and indentation verbatim.
 pub(super) fn selected_editor_text(cx: &App) -> Option<String> {
     let file = context::focused_file(cx)?;
     let editor = file.editor.upgrade()?;
     let input = editor.read(cx).input.read(cx);
     let range = input.selection_range();
-    if range.is_empty() {
-        return None;
+    if !range.is_empty() {
+        let text = input.content[range].to_owned();
+        return (!text.trim().is_empty()).then_some(text);
     }
-    let text = input.content[range].to_owned();
-    (!text.trim().is_empty()).then_some(text)
+    let expr = super::values::expression_at(&input.content, input.caret())?;
+    Some(input.content[expr].to_owned())
 }
 
 /// Opens the Evaluate Expression dialog for `model` in the shell's modal layer.

@@ -72,6 +72,12 @@ const AI_PROMPTS: [(&str, &str, &str); 5] = [
 ];
 
 impl FileEditor {
+    fn project_path(&self, cx: &App) -> String {
+        crate::code_shell::context::checkout_for_path(&self.path, cx)
+            .map(|checkout| checkout.project)
+            .unwrap_or_else(|| self.cwd.clone())
+    }
+
     fn code_menu_items(&self, sources: &[crate::database::Target], cx: &App) -> Vec<MenuItem> {
         let input = self.input.read(cx);
         let caps = input.editing_caps();
@@ -211,9 +217,18 @@ impl FileEditor {
                 .into(),
         ];
         let run = self.run_menu_items(cx);
-        if !run.is_empty() {
+        let evaluate = crate::debug_ui::has_paused_session(&self.project_path(cx), cx);
+        if !run.is_empty() || evaluate {
             items.push(MenuItem::Separator);
             items.extend(run);
+            if evaluate {
+                items.push(
+                    action("evaluate-expression", "Evaluate Expression…")
+                        .icon("code")
+                        .shortcut(keys("⌥F8", "Alt+F8"))
+                        .into(),
+                );
+            }
         }
         let sql = self.sql_menu_items(sources, cx);
         if !sql.is_empty() {
@@ -376,6 +391,7 @@ impl FileEditor {
             "caret-below" => Box::new(input::AddCaretBelow),
             "next-occurrence" => Box::new(input::SelectNextOccurrence),
             "all-occurrences" => Box::new(input::SelectAllOccurrences),
+            "evaluate-expression" => Box::new(crate::debug_ui::EvaluateExpression),
             "wrap" => Box::new(ToggleWordWrap),
             _ => return,
         };
@@ -499,6 +515,10 @@ mod tests {
                 assert!(
                     !rows.iter().any(|r| r.0 == "database"),
                     "no text to send to a data source"
+                );
+                assert!(
+                    !rows.iter().any(|r| r.0 == "evaluate-expression"),
+                    "Evaluate Expression is absent without a paused debug session"
                 );
                 editor
                     .input
