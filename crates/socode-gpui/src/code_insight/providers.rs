@@ -537,7 +537,7 @@ impl ReferencesProvider for Provider {
         let offset = at.offset;
         let places = Places::new(cx);
         self.ask(cx, move |manager, cancel| {
-            let found = manager.references(&path, offset, true, cancel);
+            let found = manager.references(&path, offset, false, cancel);
             places.targets(found.unwrap_or_default())
         })
     }

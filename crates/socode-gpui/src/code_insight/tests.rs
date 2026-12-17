@@ -604,14 +604,25 @@ fn hover_signature_help_and_usages_show_what_the_server_answers(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
 
     // A handful of usages stays in the editor's own list, with heading and Open in Usages Tab.
+    // The provider asks with includeDeclaration: false, so the declaration itself is excluded.
     let text = input.read_with(cx, |input, _| input.content.to_string());
-    let few = json!([
-        { "uri": uri(&path), "range": range_of(&text, "add") },
-        { "uri": uri(&other), "range": range((0, 16), (0, 19)) },
-        { "uri": uri(&other), "range": range((1, 0), (1, 3)) },
-    ]);
+    let decl = json!({ "uri": uri(&path), "range": range_of(&text, "add") });
+    let few = vec![
+        json!({ "uri": uri(&path), "range": range((3, 8), (3, 11)) }),
+        json!({ "uri": uri(&other), "range": range((0, 16), (0, 19)) }),
+        json!({ "uri": uri(&other), "range": range((1, 0), (1, 3)) }),
+    ];
+    let decl_few = decl.clone();
     pyright.on("textDocument/references", move |message, out| {
-        out.result(message, few.clone())
+        let include = message["params"]["context"]["includeDeclaration"]
+            .as_bool()
+            .unwrap_or(true);
+        assert!(!include, "references provider must ask without declaration");
+        let mut items = few.clone();
+        if include {
+            items.insert(0, decl_few.clone());
+        }
+        out.result(message, json!(items))
     });
     let at = text.find("add").unwrap();
     input.update(cx, |input, cx| input.select_range(at..at, cx));
@@ -648,21 +659,33 @@ fn hover_signature_help_and_usages_show_what_the_server_answers(cx: &mut TestApp
         panel_tabs::remove(USAGES_TAB, cx);
     });
 
-    // More than that opens in the Usages tab, grouped by file.
+    // More than that opens in the Usages tab, grouped by file (excluding the declaration).
     let mut many = vec![
-        json!({ "uri": uri(&path), "range": range_of(&text, "add") }),
         json!({ "uri": uri(&path), "range": range((3, 8), (3, 11)) }),
         json!({ "uri": uri(&other), "range": range((0, 16), (0, 19)) }),
         json!({ "uri": uri(&other), "range": range((1, 0), (1, 3)) }),
         json!({ "uri": uri(&other), "range": range((2, 0), (2, 3)) }),
         json!({ "uri": uri(&other), "range": range((2, 11), (2, 14)) }),
     ];
-    for line in 3..5 {
+    for line in 3..6 {
         many.push(json!({ "uri": uri(&other), "range": range((line, 0), (line, 3)) }));
     }
-    std::fs::write(&other, format!("{other_text}add(7, 8)\nadd(9, 0)\n")).unwrap();
+    std::fs::write(
+        &other,
+        format!("{other_text}add(7, 8)\nadd(9, 0)\nadd(1, 3)\n"),
+    )
+    .unwrap();
+    let decl_many = decl.clone();
     pyright.on("textDocument/references", move |message, out| {
-        out.result(message, json!(many))
+        let include = message["params"]["context"]["includeDeclaration"]
+            .as_bool()
+            .unwrap_or(true);
+        assert!(!include, "references provider must ask without declaration");
+        let mut items = many.clone();
+        if include {
+            items.insert(0, decl_many.clone());
+        }
+        out.result(message, json!(items))
     });
     cx.simulate_keystrokes("shift-f12");
     wait(cx, "the usages tab", |cx| {
@@ -673,7 +696,6 @@ fn hover_signature_help_and_usages_show_what_the_server_answers(cx: &mut TestApp
     assert_eq!(
         lines,
         [
-            "app.py:1: def add(a: int, b: int) -> int:",
             "app.py:4: total = add(1,",
             "other.py:1: from app import add",
             "other.py:2: add(1, 2)",
@@ -681,6 +703,7 @@ fn hover_signature_help_and_usages_show_what_the_server_answers(cx: &mut TestApp
             "other.py:3: add(3, 4); add(5, 6)",
             "other.py:4: add(7, 8)",
             "other.py:5: add(9, 0)",
+            "other.py:6: add(1, 3)",
         ]
     );
     assert!(input.read_with(cx, |input, _| input.picker_targets().is_none()));

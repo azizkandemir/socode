@@ -812,11 +812,11 @@ fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAp
                 .iter()
                 .map(|t| t.location.line)
                 .collect();
-            assert_eq!(lines, [1, 7, 7]);
+            assert_eq!(lines, [7, 7], "declaration on line 1 is excluded");
         })
         .unwrap();
-    // Picking the second usage row jumps there and Back returns to the definition.
-    visual.simulate_keystrokes("down enter");
+    // Picking the first usage row jumps there and Back returns to the definition.
+    visual.simulate_keystrokes("enter");
     visual.run_until_parked();
     window
         .update(visual, |i, _, cx| {
@@ -836,7 +836,7 @@ fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAp
     visual.run_until_parked();
     window
         .update(visual, |i, _, _| {
-            assert_eq!(i.picker_targets().map(<[_]>::len), Some(3));
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(2));
             assert!(handed.borrow().is_empty());
         })
         .unwrap();
@@ -887,7 +887,67 @@ fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAp
     visual.run_until_parked();
     window
         .update(visual, |i, _, _| {
-            assert_eq!(i.picker_targets().map(<[_]>::len), Some(3));
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(2));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn links_usages_resolve_text_from_other_open_unsaved_buffers(cx: &mut TestAppContext) {
+    struct OtherFileRef {
+        other: PathBuf,
+    }
+    impl ReferencesProvider for OtherFileRef {
+        fn references(&self, _: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
+            Task::ready(vec![LinkTarget {
+                path: self.other.clone(),
+                position: TargetPosition::LineColumn { line: 2, column: 6 },
+            }])
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("jarvis.py");
+    let other = dir.path().join("tests/test_jarvis.py");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    // Stale disk version has `}` on line 2; the open unsaved buffer in the hub has the call.
+    std::fs::write(&other, "def test_it():\n    }\n").unwrap();
+    let window = editor(cx);
+    let provider = Rc::new(OtherFileRef {
+        other: other.clone(),
+    });
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            crate::code_editor::hub(cx).update(cx, |hub, cx| {
+                hub.document_opened(
+                    Rc::new(DocumentInfo::new(&other, dir.path())),
+                    "def test_it():\n    list(get_jarvis_client().answer())\n".into(),
+                    cx,
+                );
+            });
+            i.set_editor_providers(
+                Providers {
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text("def answer():\n    pass\n".into(), cx);
+            i.move_to(5, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.simulate_keystrokes("shift-f12");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            let targets = i.picker_targets().expect("usages popup opened");
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].location.line, 2);
+            assert_eq!(targets[0].text, "list(get_jarvis_client().answer())");
         })
         .unwrap();
 }
@@ -909,14 +969,17 @@ impl LinkProvider for ManyUsages {
 }
 impl ReferencesProvider for ManyUsages {
     fn references(&self, _: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
-        Task::ready(
-            (1..=self.count)
-                .map(|line| LinkTarget {
-                    path: self.current.clone(),
-                    position: TargetPosition::LineColumn { line, column: 1 },
-                })
-                .collect(),
-        )
+        // Includes the declaration on line 1 (like a server ignoring includeDeclaration: false)
+        // plus `self.count` usages on lines 2..=self.count + 1.
+        let mut targets = vec![LinkTarget {
+            path: self.current.clone(),
+            position: TargetPosition::LineColumn { line: 1, column: 7 },
+        }];
+        targets.extend((2..=self.count + 1).map(|line| LinkTarget {
+            path: self.current.clone(),
+            position: TargetPosition::LineColumn { line, column: 1 },
+        }));
+        Task::ready(targets)
     }
 }
 
@@ -925,7 +988,7 @@ fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let current = dir.path().join("app.py");
     let mut text = String::from("class BaseResponse:\n");
-    for n in 2..=250 {
+    for n in 2..=251 {
         text.push_str(&format!("u{n} = BaseResponse()\n"));
     }
     let window = editor(cx);
@@ -1043,7 +1106,7 @@ fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
             let rows = menu.read(cx).action_rows();
             assert_eq!(rows.len(), 250);
             assert!(!rows.iter().any(|(id, _)| id == "more-usages"));
-            // Picking the 150th target (index 149, line 150) closes the popup and jumps there.
+            // Picking the 150th target (index 149, line 151) closes the popup and jumps there.
             menu.update(cx, |menu, cx| {
                 assert!(menu.pick_by_id("149", window, cx));
             });
@@ -1054,7 +1117,7 @@ fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
         .update(visual, |i, _, cx| {
             assert!(i.picker_targets().is_none());
             let at = links::Location::of(&current, &i.content, i.cursor());
-            assert_eq!(at.line, 150);
+            assert_eq!(at.line, 151);
             // Re-place caret on the declaration to test Open in Usages Tab.
             let def = text.find("BaseResponse").unwrap() + 2;
             i.move_to(def, cx);
@@ -1161,7 +1224,7 @@ fn links_cmd_b_jumps_to_definition_or_shows_usages(cx: &mut TestAppContext) {
             let menu = i.picker_menu().expect("Cmd+B on declaration opens usages");
             assert_eq!(
                 menu.read(cx).heading_info(),
-                Some(("Usages of helper".into(), "3 usages".into(), None))
+                Some(("Usages of helper".into(), "2 usages".into(), None))
             );
         })
         .unwrap();

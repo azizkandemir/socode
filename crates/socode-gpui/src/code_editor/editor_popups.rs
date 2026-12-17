@@ -9,7 +9,11 @@ use crate::code_editor::{
 };
 use crate::popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, RowButton, menu_popover};
 use gpui::{HighlightStyle, ModifiersChangedEvent, Size, StyledText, Subscription};
-use std::{path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// How long the mouse rests on a word before its hover is asked for.
 const HOVER_DELAY: Duration = Duration::from_millis(350);
@@ -305,26 +309,39 @@ impl Input {
             cx.propagate();
         }
     }
+    /// Every open editor's current buffer text, with this editor's own latest
+    /// buffer winning even before a debounced flush.
+    fn open_buffers(&self, cx: &mut App) -> HashMap<PathBuf, SharedString> {
+        let mut open: HashMap<PathBuf, SharedString> = crate::code_editor::hub(cx)
+            .read(cx)
+            .open_documents()
+            .map(|doc| (doc.doc.path.clone(), doc.text.clone()))
+            .collect();
+        if let Some(code) = &self.code {
+            open.insert(code.document().path.clone(), self.content.clone());
+        }
+        open
+    }
+    /// Whether `target` lies on the word at `at` in this file.
+    fn target_on_word(&self, at: usize, target: &ResolvedTarget) -> bool {
+        let (Some(code), Some(word)) = (&self.code, links::word_at(&self.content, at)) else {
+            return false;
+        };
+        target.location.path == code.document().path
+            && word.contains(&target.location.offset_in(&self.content))
+    }
     /// Whether every resolved definition target lies on the word at `at` in
     /// this file, meaning Go to Definition was invoked on the declaration
     /// itself.
     fn on_definition(&self, at: usize, targets: &[ResolvedTarget]) -> bool {
-        let (Some(code), Some(word)) = (&self.code, links::word_at(&self.content, at)) else {
-            return false;
-        };
-        let path = &code.document().path;
-        !targets.is_empty()
-            && targets.iter().all(|target| {
-                target.location.path == *path
-                    && word.contains(&target.location.offset_in(&self.content))
-            })
+        !targets.is_empty() && targets.iter().all(|target| self.target_on_word(at, target))
     }
     fn definition_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(provider), Some(code)) = (self.link_provider(), &self.code) else {
+        let Some(provider) = self.link_provider() else {
             return;
         };
         let ask_at = self.symbol_offset(at).unwrap_or(at);
-        let open = (code.document().path.clone(), self.content.clone());
+        let open = self.open_buffers(cx);
         let task = self.ask(
             ask_at,
             Duration::ZERO,
@@ -383,11 +400,11 @@ impl Input {
     /// Jumps to the one place `kind` leads, lists several, and says so when
     /// there is none.
     fn navigate(&mut self, kind: Navigation, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(provider), Some(code)) = (self.navigation_provider(), &self.code) else {
+        let Some(provider) = self.navigation_provider() else {
             cx.propagate();
             return;
         };
-        let open = (code.document().path.clone(), self.content.clone());
+        let open = self.open_buffers(cx);
         let at = self.cursor();
         let task = self.ask(
             at,
@@ -424,7 +441,7 @@ impl Input {
         };
         let ask_at = self.symbol_offset(at).unwrap_or(at);
         let path = code.document().path.clone();
-        let open = (path.clone(), self.content.clone());
+        let open = self.open_buffers(cx);
         let symbol = links::word_at(&self.content, at)
             .map(|range| self.content[range].to_owned())
             .unwrap_or_default();
@@ -439,7 +456,12 @@ impl Input {
                 cx.background_executor()
                     .spawn(async move { links::resolve(targets.await, open) })
             },
-            move |this, targets: Vec<ResolvedTarget>, window, cx| {
+            move |this, mut targets: Vec<ResolvedTarget>, window, cx| {
+                if prefer_popup {
+                    // When invoked on the declaration itself, drop it even if
+                    // the server ignored `includeDeclaration: false`.
+                    targets.retain(|target| !this.target_on_word(at, target));
+                }
                 let references = References {
                     symbol,
                     origin,
