@@ -296,14 +296,13 @@ impl Page {
         let Some(pending) = self.pending.as_ref() else {
             return String::new();
         };
-        if same_account_choice(self.saved.as_ref(), Some(pending)) {
-            if let Some(saved_id) = self
+        if same_account_choice(self.saved.as_ref(), Some(pending))
+            && let Some(saved_id) = self
                 .saved
                 .as_ref()
                 .and_then(|saved| saved.commit_identity.as_ref())
-            {
-                return saved_id.email.clone();
-            }
+        {
+            return saved_id.email.clone();
         }
         self.matched_pending()
             .and_then(|account| account.resolved_commit_identity().email)
@@ -316,14 +315,13 @@ impl Page {
             let resolved = account.resolved_commit_identity();
             return Some((resolved.name, resolved.email_source));
         }
-        if same_account_choice(self.saved.as_ref(), Some(pending)) {
-            if let Some(saved_id) = self
+        if same_account_choice(self.saved.as_ref(), Some(pending))
+            && let Some(saved_id) = self
                 .saved
                 .as_ref()
                 .and_then(|saved| saved.commit_identity.as_ref())
-            {
-                return Some((saved_id.name.clone(), CommitEmailSource::Unavailable));
-            }
+        {
+            return Some((saved_id.name.clone(), CommitEmailSource::Unavailable));
         }
         Some((pending.login.clone(), CommitEmailSource::Unavailable))
     }

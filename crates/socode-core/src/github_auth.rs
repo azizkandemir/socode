@@ -1534,8 +1534,7 @@ fn git_local_config_get(root: &Path, key: &str) -> Result<Option<String>, String
         let value = String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .last()
+            .rfind(|line| !line.is_empty())
             .map(str::to_owned);
         return Ok(value);
     }
