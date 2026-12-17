@@ -100,6 +100,7 @@ impl Shell {
         for project in &self.workspace.projects {
             self.project_asleep(project).hash(&mut hasher);
         }
+        crate::scratches::stamp(&mut hasher, cx);
         hasher.finish()
     }
 
@@ -132,12 +133,27 @@ impl Shell {
         };
         let focused = self.code_focused_editor(cx).map(|(pane, editor)| {
             let path = editor.read(cx).path.clone();
-            let checkout = (checkouts.iter())
-                .filter(|checkout| {
-                    std::path::Path::new(&path_key(&path)).starts_with(path_key(&checkout.folder))
-                })
-                .max_by_key(|checkout| path_key(&checkout.folder).len())
-                .cloned()
+            let holding = |path: &str| {
+                (checkouts.iter())
+                    .filter(|checkout| {
+                        std::path::Path::new(&path_key(path))
+                            .starts_with(path_key(&checkout.folder))
+                    })
+                    .max_by_key(|checkout| path_key(&checkout.folder).len())
+                    .cloned()
+            };
+            // A scratch belongs to no project: it runs in the folder it was
+            // given, as a run of the open project that folder is in, else of
+            // the project its pane is in (a run's tab needs an open one).
+            let scratch =
+                crate::scratches::run_folder(std::path::Path::new(&path), cx).map(|folder| {
+                    let project = holding(&folder)
+                        .or_else(|| self.code_pane_checkout(pane, cx))
+                        .map_or_else(|| focus.project.clone(), |held| held.project);
+                    Checkout { project, folder }
+                });
+            let checkout = scratch
+                .or_else(|| holding(&path))
                 .or_else(|| self.code_pane_checkout(pane, cx))
                 .unwrap_or_else(|| focus.clone());
             FocusedFile {

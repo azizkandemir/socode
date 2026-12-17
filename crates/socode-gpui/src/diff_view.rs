@@ -1620,6 +1620,7 @@ impl DiffView {
         let can_next = total > 0 && current.is_none_or(|c| c + 1 < total);
         div()
             .id("diff-tools")
+            .debug_selector(|| "diff-tools".into())
             .role(Role::Toolbar)
             .aria_label("Diff tools")
             .h(px(32.))
@@ -1635,19 +1636,34 @@ impl DiffView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(content(0.85))
             .child(
+                // One line high and wrapping: the counts drop out whole when
+                // they no longer fit beside the buttons.
                 div()
-                    .flex_shrink_0()
-                    .text_color(content(0.65))
-                    .child(if count == 1 {
-                        "1 file".to_owned()
-                    } else {
-                        format!("{count} files")
-                    }),
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(16.))
+                    .line_height(px(16.))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_color(content(0.65))
+                            .child(if count == 1 {
+                                "1 file".to_owned()
+                            } else {
+                                format!("{count} files")
+                            }),
+                    )
+                    .child(diff_counts(additions, deletions)),
             )
-            .child(diff_counts(additions, deletions))
             .child(
                 div()
-                    .ml_auto()
+                    .debug_selector(|| "diff-tool-buttons".into())
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -2798,6 +2814,34 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(lines(cx), 8);
         WHOLE_FILES.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[gpui::test]
+    fn a_narrow_pane_keeps_the_tool_buttons_inside_it(cx: &mut gpui::TestAppContext) {
+        let original: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+        let current: String = (1..=200).map(|n| format!("changed {n}\n")).collect();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(DiffView::new))
+                .unwrap()
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.set_files(vec![file("a.rs", &original, &current)], cx)
+            })
+            .unwrap();
+        for width in [600., 320., 260.] {
+            cx.simulate_resize(gpui::size(px(width), px(400.)));
+            cx.run_until_parked();
+            let tools = cx.debug_bounds("diff-tools").unwrap();
+            let buttons = cx.debug_bounds("diff-tool-buttons").unwrap();
+            assert!(
+                buttons.right() <= tools.right(),
+                "at {width}px the buttons end at {:?}, past the pane at {:?}",
+                buttons.right(),
+                tools.right()
+            );
+        }
     }
 
     #[gpui::test]

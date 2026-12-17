@@ -167,6 +167,112 @@ fn the_grid_renders_selects_copies_and_previews_json(cx: &mut TestAppContext) {
     cx.refresh().unwrap();
 }
 
+#[gpui::test]
+fn find_steps_through_the_console_text_and_the_loaded_rows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let editor = window
+        .update(cx, |view, window, cx| {
+            view.save_source(local_source("a"), None, cx);
+            let mut result = sample();
+            result.rows.push(vec![Some("12".into()), Some("A1".into())]);
+            let console = &mut view.consoles[0];
+            console.widths = grid::column_widths(&result);
+            console.numeric = grid::numeric_columns(&result);
+            console.result = Some(Arc::new(result));
+            let editor = console.editor.clone();
+            editor.update(cx, |input, cx| {
+                input.set_text("select 1, 1 from t".into(), cx);
+                input.select_range(0..0, cx);
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+            editor
+        })
+        .unwrap();
+    cx.refresh().unwrap();
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let selection =
+        |visual: &mut gpui::VisualTestContext| visual.read(|cx| editor.read(cx).selection_range());
+
+    visual.simulate_keystrokes(&format!("{m}-f 1"));
+    assert!(visual.debug_bounds("database-find-bar").is_some());
+    assert_eq!(selection(visual), 7..8);
+    visual.simulate_keystrokes("enter");
+    assert_eq!(selection(visual), 10..11);
+    visual.simulate_keystrokes("enter");
+    assert_eq!(selection(visual), 7..8, "wraps around");
+    visual.simulate_keystrokes("shift-enter");
+    assert_eq!(selection(visual), 10..11);
+    visual.simulate_keystrokes("escape");
+    window
+        .update(visual, |view, window, cx| {
+            assert_eq!(view.find, None);
+            assert!(editor.focus_handle(cx).is_focused(window));
+            window.focus(&view.grid_focus, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    visual.simulate_keystrokes(&format!("{m}-f a 1"));
+    let selected = |visual: &mut gpui::VisualTestContext| {
+        window
+            .update(visual, |view, _, _| view.consoles[0].selected)
+            .unwrap()
+    };
+    assert_eq!(selected(visual), Some((2, 1)), "case is ignored");
+    visual.simulate_keystrokes("backspace");
+    assert_eq!(
+        selected(visual),
+        Some((2, 1)),
+        "stays on a cell that matches"
+    );
+    visual.simulate_keystrokes(&format!("{m}-g"));
+    assert_eq!(selected(visual), Some((0, 1)), "NULL is skipped");
+    visual.simulate_keystrokes(&format!("{m}-shift-g"));
+    assert_eq!(selected(visual), Some((2, 1)));
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.find_status, Some((2, 2)));
+
+            // A page that replaces the result is searched without being asked.
+            let mut next = sample();
+            next.rows
+                .insert(0, vec![Some("a".into()), Some("zzz".into())]);
+            view.consoles[0].result = Some(Arc::new(next));
+            view.consoles[0].selected = None;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(selected(visual), Some((0, 0)));
+    visual.simulate_keystrokes("z z");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.find_status, Some((0, 0)))
+        })
+        .unwrap();
+
+    // Hiding the results moves the bar over the console.
+    visual.simulate_keystrokes(&format!("{m}-j"));
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.find, Some(find::FindTarget::Console))
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    window
+        .update(visual, |view, window, cx| {
+            assert_eq!(view.find, None);
+            assert!(editor.focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
+}
+
 fn key(name: &str, shift: bool) -> gpui::KeyDownEvent {
     gpui::KeyDownEvent {
         keystroke: gpui::Keystroke {

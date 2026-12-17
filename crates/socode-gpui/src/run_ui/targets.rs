@@ -91,8 +91,17 @@ pub(super) fn document_version(path: &Path, cx: &App) -> u64 {
 }
 
 /// The checkout a file belongs to: the one the shell knows, else the folder
-/// its editor was opened from.
+/// its editor was opened from. A scratch file given a folder to run in has
+/// that folder, as a run of the open project the folder is in, else of the
+/// project its editor was opened from (a run's tab needs an open one).
 pub(super) fn checkout_of(path: &Path, root: &Path, cx: &App) -> Option<Checkout> {
+    if let Some(folder) = crate::scratches::run_folder(path, cx) {
+        let project = context::checkout_for_path(&folder, cx)
+            .or_else(|| context::checkout_for_path(&root.to_string_lossy(), cx))
+            .or_else(|| context::focused_checkout(cx))
+            .map_or_else(|| folder.clone(), |held| held.project);
+        return Some(Checkout { project, folder });
+    }
     context::checkout_for_path(&path.to_string_lossy(), cx).or_else(|| {
         let root = root.to_string_lossy();
         (!root.is_empty()).then(|| Checkout {

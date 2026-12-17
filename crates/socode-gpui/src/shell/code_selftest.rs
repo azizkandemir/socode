@@ -27,6 +27,7 @@ mod agent;
 mod debugging;
 mod insight;
 mod running;
+mod scratches;
 mod search;
 mod tools;
 
@@ -102,6 +103,10 @@ impl Driver {
         }
         if wanted("idle") {
             self.idle(cx).await;
+        }
+        // Not in the default run: `--only scratches`.
+        if only.split(',').any(|name| name == "scratches") {
+            self.scratches(cx).await;
         }
         // Not in the default run: `--only search`.
         if only.split(',').any(|name| name == "search") {

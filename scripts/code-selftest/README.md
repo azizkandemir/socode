@@ -20,7 +20,9 @@ project's path; other processes are left alone).
 
 `--only` takes `insight,run,debug,idle` (in the window), `nodebugpy` (a second
 project whose environment has no debugpy), `agent` (steps 11 and 12 with
-SIGTERM) and `sigkill`. The reports are `result.json` and `report.json`.
+SIGTERM) and `sigkill`. `scratches` (the Scratches tab, a new scratch and the
+folder it runs in) is not in the default run and needs only an environment
+with a `bin/python`. The reports are `result.json` and `report.json`.
 
 Needs `~/Dev/socode-ide-fixture/.venv` (basedpyright, ruff, debugpy, pytest;
 read only; override with `SOCODE_SELFTEST_VENV`) and `uv`. The code is

@@ -14,6 +14,7 @@ socode-plugins = { path = "../socode-plugins" }
 # Link routing rules match parsed addresses (socode_browser::routing).
 url = "2"
 log = "0.4"
+regex = "1"
 pulldown-cmark = "0.13.5"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
@@ -107,7 +108,7 @@ resolver = "2"
 members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins"]
 
 [workspace.package]
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 license = "Apache-2.0"
 

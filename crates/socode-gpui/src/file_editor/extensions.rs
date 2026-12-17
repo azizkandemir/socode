@@ -628,7 +628,7 @@ impl FileEditor {
                     .aria_label(crumb.label.clone())
                     .cursor_pointer()
                     .min_w_0()
-                    .flex_shrink(1.)
+                    .flex_shrink(10.)
                     .truncate()
                     .text_color(content(0.6))
                     .hover(|s| s.text_color(content(1.)))

@@ -129,6 +129,8 @@ pub(crate) enum PanelEvent {
     Reordered(Vec<RightTab>),
     /// The whole strip's new order by key, feature tabs included.
     Strip(Vec<String>),
+    /// The built-in tabs the strip's menu took out.
+    Hidden(Vec<RightTab>),
 }
 
 /// Tool headers share the open-file tab bar's height and bottom rule.
@@ -306,7 +308,17 @@ pub(crate) struct RightPanel {
     extras: Vec<crate::code_shell::panel_tabs::PanelTab>,
     /// The strip's last saved order by key, for placing a tab that returns.
     strip: Vec<String>,
+    /// The built-in tabs taken out of the strip from its menu. Never Explorer,
+    /// which is what the panel falls back to.
+    hidden: Vec<RightTab>,
+    /// The strip's right-click menu of the tabs it can show.
+    strip_menu: Option<StripMenu>,
     _subscriptions: Vec<Subscription>,
+}
+struct StripMenu {
+    at: gpui::Point<Pixels>,
+    menu: Entity<crate::popover::Menu>,
+    _events: Subscription,
 }
 impl EventEmitter<PanelEvent> for RightPanel {}
 impl Focusable for RightPanel {
@@ -361,6 +373,8 @@ impl RightPanel {
             tab_bounds: (0..5).map(|_| Default::default()).collect(),
             extras: Vec::new(),
             strip: Vec::new(),
+            hidden: Vec::new(),
+            strip_menu: None,
             _subscriptions: subscriptions,
         }
     }
@@ -419,6 +433,79 @@ impl RightPanel {
         }
         cx.notify();
     }
+    /// A right click on the tab strip, the title bar's corner tabs or the
+    /// empty bar beside them: every tab the strip can show, the ones in it
+    /// checked. The panel draws the menu itself, so it shows whichever strip
+    /// the shell is drawing.
+    pub(crate) fn open_strip_menu(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::popover::{Menu, MenuAction, MenuEvent, MenuItem};
+        let scratches = crate::scratches::tab_shown(cx);
+        let mut items = vec![
+            MenuItem::Header("Panel tabs".into()),
+            // The panel falls back to Explorer, so it stays.
+            MenuAction::new("files", RightTab::Files.label())
+                .checked(true)
+                .disabled(true)
+                .into(),
+        ];
+        for tab in [RightTab::Graph, RightTab::Worktrees] {
+            items.push(
+                MenuAction::new(tab.key(), tab.label())
+                    .checked(self.shows(tab))
+                    .into(),
+            );
+        }
+        if let Some(shown) = scratches {
+            items.push(
+                MenuAction::new("scratches", "Scratches")
+                    .checked(shown)
+                    .into(),
+            );
+        }
+        let menu = cx.new(|cx| Menu::new("Panel tabs", items, window, cx));
+        let events = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
+            if this.strip_menu.take().is_none() {
+                return;
+            }
+            if let MenuEvent::Picked(id, _) = event {
+                match id.as_ref() {
+                    "scratches" => {
+                        let shown = scratches.unwrap_or(false);
+                        // The registry tells this panel in turn; not from
+                        // inside it.
+                        cx.defer(move |cx| crate::scratches::set_tab_shown(!shown, cx));
+                    }
+                    key => {
+                        let picked = [RightTab::Graph, RightTab::Worktrees]
+                            .into_iter()
+                            .find(|tab| tab.key() == key);
+                        if let Some(tab) = picked {
+                            this.set_tab_hidden(tab, this.shows(tab), cx);
+                        }
+                    }
+                }
+            }
+            cx.notify();
+        });
+        self.strip_menu = Some(StripMenu {
+            at,
+            menu,
+            _events: events,
+        });
+        cx.notify();
+    }
+    fn strip_menu(&self, cx: &App) -> Option<AnyElement> {
+        let open = self.strip_menu.as_ref()?;
+        Some(
+            crate::popover::menu_popover(&open.menu, crate::popover::Anchor::Point(open.at), cx)
+                .into_any_element(),
+        )
+    }
     /// Closes a feature's tab that allows it, the way the feature would.
     pub(crate) fn close_extra(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         if let Some(extra) = self.extra(tab).filter(|extra| extra.closable) {
@@ -432,7 +519,38 @@ impl RightPanel {
     }
     /// The tabs in strip order.
     pub(crate) fn tabs(&self) -> Vec<RightTab> {
-        self.order.clone()
+        (self.order.iter().copied())
+            .filter(|tab| self.shows(*tab))
+            .collect()
+    }
+    /// Whether the tab is in the strip, not taken out from its menu.
+    pub(crate) fn shows(&self, tab: RightTab) -> bool {
+        !self.hidden.contains(&tab)
+    }
+    /// The tabs taken out when the workspace was saved.
+    pub(crate) fn set_hidden_tabs(&mut self, hidden: Vec<RightTab>, cx: &mut Context<Self>) {
+        self.hidden = (hidden.into_iter())
+            .filter(|tab| matches!(tab, RightTab::Graph | RightTab::Worktrees))
+            .collect();
+        if !self.shows(self.tab) {
+            self.select(RightTab::Files, cx);
+        }
+        cx.notify();
+    }
+    fn set_tab_hidden(&mut self, tab: RightTab, hidden: bool, cx: &mut Context<Self>) {
+        if hidden == !self.shows(tab) || !matches!(tab, RightTab::Graph | RightTab::Worktrees) {
+            return;
+        }
+        if hidden {
+            self.hidden.push(tab);
+            if self.tab == tab {
+                self.select(RightTab::Files, cx);
+            }
+        } else {
+            self.hidden.retain(|known| *known != tab);
+        }
+        cx.emit(PanelEvent::Hidden(self.hidden.clone()));
+        cx.notify();
     }
     pub(crate) fn set_show_excluded(&mut self, show: bool, cx: &mut Context<Self>) {
         self.explorer
@@ -459,6 +577,8 @@ impl RightPanel {
         self.sync_panes(cx);
     }
     pub(crate) fn select(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+        // A tab a feature asks for comes back into the strip.
+        self.set_tab_hidden(tab, false, cx);
         if self.tab != tab {
             self.reveal = Some(TabReveal::new(tab, self.tab));
         }
@@ -695,13 +815,23 @@ impl RightPanel {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.finish_drag(cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // The press must not move the focus the menu just took.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.open_strip_menu(event.position, window, cx)
+                }),
+            )
             .children(tabs)
             .into_any_element()
     }
 }
 
 impl Render for RightPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = self.strip_menu(cx);
         let pane: AnyElement = match self.tab {
             RightTab::Files => self
                 .explorer
@@ -749,6 +879,7 @@ impl Render for RightPanel {
                 )
             })
             .child(pane)
+            .children(menu)
     }
 }
 

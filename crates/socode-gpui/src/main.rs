@@ -117,6 +117,7 @@ mod review;
 mod right_panel;
 mod run_ui;
 mod runtime;
+mod scratches;
 mod search;
 mod send_morph;
 mod session_mark;

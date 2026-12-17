@@ -45,6 +45,7 @@ pub(crate) fn register(cx: &mut App) {
     crate::code_insight::init(cx);
     crate::run_ui::init(cx);
     crate::debug_ui::init(cx);
+    crate::scratches::init(cx);
 }
 
 /// The shell's hook, once a frame: remembers the window and tells the
@@ -62,6 +63,7 @@ pub(crate) fn frame(shell: &mut Shell, window: &mut Window, cx: &mut Context<She
     shell.place_dock_tabs(cx);
     context::track(shell, cx);
     crate::plugin_views::surfaces::frame(shell, window, cx);
+    crate::scratches::frame(window, cx);
 }
 
 /// Runs `f` on the shell. `None` before the window has drawn. Must not be

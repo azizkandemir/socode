@@ -338,6 +338,8 @@ pub struct Filters {
     pub hidden_projects: Vec<String>,
     pub hidden_linear_projects: Vec<String>,
     pub hidden_kinds: Vec<String>,
+    /// Logins whose items are shown; empty shows every author.
+    pub authors: Vec<String>,
     pub time: String,
     pub status: StatusFilter,
 }
@@ -348,6 +350,7 @@ impl Default for Filters {
             hidden_projects: vec![],
             hidden_linear_projects: vec![],
             hidden_kinds: vec![],
+            authors: vec![],
             time: "all".into(),
             status: StatusFilter::default(),
         }
@@ -373,6 +376,9 @@ impl Filters {
             return false;
         }
         if !tracker && self.hidden_kinds.contains(&item.kind) {
+            return false;
+        }
+        if !self.authors.is_empty() && !self.authors.contains(&item.author.login) {
             return false;
         }
         let linear_project = if item.project_id.is_empty() {
@@ -1499,6 +1505,25 @@ mod notification_tests {
                 "from {cwd:?}: {checkouts:?}"
             );
         }
+    }
+
+    #[test]
+    fn author_filter_shows_only_selected_authors() {
+        let item = |login: &str| Item {
+            provider: "github".into(),
+            kind: "pr".into(),
+            author: Person {
+                login: login.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut filters = Filters::default();
+        assert!(filters.matches(&item("ana"), "github", ""));
+        filters.authors = vec!["ana".into()];
+        assert!(filters.matches(&item("ana"), "github", ""));
+        assert!(!filters.matches(&item("bo"), "github", ""));
+        assert!(!filters.matches(&item(""), "github", ""));
     }
 
     #[test]

@@ -2652,6 +2652,7 @@ impl Inbox {
             || !f.hidden_projects.is_empty()
             || !f.hidden_linear_projects.is_empty()
             || !f.hidden_kinds.is_empty()
+            || !f.authors.is_empty()
             || f.time != "all"
             || f.status.open
             || f.status.draft
@@ -2779,6 +2780,37 @@ impl Inbox {
                         this.filters_changed(true, cx);
                     }))
                     .into_any_element(),
+                );
+            }
+        }
+        // Authors of the loaded items, plus any still selected so they can be cleared.
+        let mut authors: std::collections::BTreeSet<String> = self
+            .snapshot
+            .items
+            .iter()
+            .filter(|i| i.provider == self.state.source && !i.author.login.is_empty())
+            .map(|i| i.author.login.clone())
+            .collect();
+        authors.extend(f.authors.iter().cloned());
+        if !authors.is_empty() {
+            rows.push(caption("AUTHOR").into_any_element());
+            rows.push(
+                menu_row("inbox-author-any", "Anyone", f.authors.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.filters.authors.clear();
+                        this.filters_changed(false, cx);
+                    }))
+                    .into_any_element(),
+            );
+            for (ix, login) in authors.into_iter().enumerate() {
+                let checked = f.authors.contains(&login);
+                rows.push(
+                    menu_row(format!("inbox-author-{ix}"), login.clone(), checked)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            toggle(&mut this.state.filters.authors, login.clone());
+                            this.filters_changed(false, cx);
+                        }))
+                        .into_any_element(),
                 );
             }
         }

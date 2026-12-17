@@ -78,6 +78,7 @@ impl FileEditor {
                 div()
                     .min_w_0()
                     .flex_1()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -89,7 +90,9 @@ impl FileEditor {
                             .aria_label("Copy full path")
                             .aria_description(full_path.clone())
                             .min_w_0()
-                            .flex_shrink(0.1)
+                            // Shrink factors that sum below 1 absorb only that
+                            // share of the overflow, so the ratios are whole.
+                            .flex_shrink(1.)
                             .flex()
                             .items_center()
                             .gap_1()
@@ -104,6 +107,7 @@ impl FileEditor {
                                 d.child(
                                     div()
                                         .min_w_0()
+                                        .flex_shrink(10.)
                                         .truncate()
                                         .text_color(content(0.45))
                                         .hover(|s| s.text_color(content(0.7)))
@@ -114,7 +118,7 @@ impl FileEditor {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .flex_shrink(0.1)
+                                    .flex_shrink(1.)
                                     .truncate()
                                     .text_color(content(0.85))
                                     .child(name.into_owned()),

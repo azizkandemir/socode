@@ -670,6 +670,13 @@ impl DatabaseView {
             })
             .child(div().flex_1())
             .child(
+                icon_button("database-find", "Find in console (⌘F)", "search")
+                    .size(px(26.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_find(find::FindTarget::Console, window, cx)
+                    })),
+            )
+            .child(
                 icon_button(
                     "database-format",
                     match source.kind {
@@ -854,6 +861,9 @@ impl DatabaseView {
         let total: f32 = console.widths.iter().sum();
         let widths = console.widths.clone();
         let numeric = console.numeric.clone();
+        let pattern = (self.find == Some(find::FindTarget::Results))
+            .then(|| self.find_pattern.clone())
+            .flatten();
         let data = &result.rows[row];
         div()
             .absolute()
@@ -884,6 +894,12 @@ impl DatabaseView {
                     .border_r_1()
                     .border_color(content(0.05))
                     .text_size(px(12.))
+                    .when(
+                        pattern
+                            .as_ref()
+                            .is_some_and(|p| find::cell_matches(p, value)),
+                        |d| d.bg(rgb(0xe2c08d).opacity(0.3)),
+                    )
                     .when(is_selected, |d| {
                         d.bg(accent_color().opacity(0.25))
                             .border_1()
@@ -1006,9 +1022,14 @@ impl DatabaseView {
             .debug_selector(|| "database-grid".into())
             .track_focus(&self.grid_focus)
             .key_context("DatabaseGrid")
-            .on_key_down(
-                cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.grid_key(event, cx)),
-            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.find.is_some() {
+                    this.close_find(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                this.grid_key(event, cx)
+            }))
             .relative()
             .flex_1()
             .min_h_0()
@@ -1421,6 +1442,7 @@ impl DatabaseView {
                         }))
                 }))
         });
+        let find_bar = (self.find == Some(find::FindTarget::Results)).then(|| self.find_bar(cx));
         let key_strip = self.redis_key_strip(ix, cx);
         let string_view = self.redis_value_view(ix, cx);
         let console = &self.consoles[ix];
@@ -1457,6 +1479,7 @@ impl DatabaseView {
             .flex_col()
             .children(tabs)
             .children(key_strip)
+            .children(find_bar)
             .child(body)
             .child(
                 div()
@@ -1498,6 +1521,15 @@ impl DatabaseView {
                                 .size(px(22.))
                                 .opacity(if has_next { 1. } else { 0.3 })
                                 .on_click(cx.listener(|this, _, _, cx| this.change_page(1, cx))),
+                        )
+                    })
+                    .when(self.grid_result(ix).is_some(), |d| {
+                        d.child(
+                            icon_button("database-find-results", "Find in results (⌘F)", "search")
+                                .size(px(22.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_find(find::FindTarget::Results, window, cx)
+                                })),
                         )
                     })
                     .when(has_grid, |d| {
@@ -2091,6 +2123,7 @@ impl DatabaseView {
         let tabs = self.tabs(&source.id, cx);
         let toolbar = self.toolbar(&source, ix, cx);
         let editor = self.consoles[ix].editor.clone();
+        let find_bar = (self.find == Some(find::FindTarget::Console)).then(|| self.find_bar(cx));
         let hidden = self.results_hidden;
         let results = if hidden {
             self.collapsed_results(ix, cx)
@@ -2106,6 +2139,7 @@ impl DatabaseView {
             .flex_col()
             .child(tabs)
             .child(toolbar)
+            .children(find_bar)
             .child(
                 div()
                     .when(!hidden, |d| d.h(px(self.editor_height)).flex_shrink_0())
@@ -2151,6 +2185,7 @@ impl Render for DatabaseView {
             window.focus(&input.focus_handle(cx), cx);
         }
         self.redis_deferred(window, cx);
+        self.sync_find(cx);
         let tree = self.tree_panel(cx);
         let main = self.main_panel(cx);
         div()
@@ -2163,10 +2198,25 @@ impl Render for DatabaseView {
             .track_focus(&self.focus)
             .key_context("Database")
             .text_color(content(1.))
+            // ⇧↩ in the find field, before the field takes it for a line break.
+            .capture_action(cx.listener(|this, _: &input::Newline, window, cx| {
+                if this.find.is_some() && this.find_input.focus_handle(cx).is_focused(window) {
+                    this.step_find(Some(true), cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 let command = modifiers.platform || modifiers.control;
+                let finding = this.find.is_some();
                 match event.keystroke.key.as_str() {
+                    "f" if modifiers.secondary() && !modifiers.shift && !modifiers.alt => {
+                        let target = this.find_target(window, cx);
+                        this.open_find(target, window, cx);
+                    }
+                    "g" if modifiers.secondary() && finding => {
+                        this.step_find(Some(modifiers.shift), cx)
+                    }
                     "j" if command => this.toggle_results(cx),
                     "escape" if this.pending.is_some() => {
                         this.pending = None;
@@ -2181,6 +2231,7 @@ impl Render for DatabaseView {
                         this.history_open = false;
                         this.export_menu = false;
                     }
+                    "escape" if finding => this.close_find(window, cx),
                     "escape" => {
                         let Some(ix) = this.active_index() else {
                             return;

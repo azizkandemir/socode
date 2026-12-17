@@ -206,3 +206,31 @@ fn web_pages_open_in_the_browser_saved_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("file-open-in-browser").is_none());
 }
+
+#[gpui::test]
+fn a_long_path_never_runs_under_the_header_controls(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("application/utils/config_scripts/one_time_sql_scripts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("update_brand_protection_flow_type_option_texts.html");
+    std::fs::write(&path, "<p>page</p>\n").unwrap();
+    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let git = cx.new(|cx| ProjectGit::new(dir.path().to_string_lossy().into_owned(), cx));
+        FileEditor::new(path.to_string_lossy().into_owned(), git, cx)
+    });
+    for width in [900., 600., 420., 300.] {
+        cx.simulate_resize(gpui::size(px(width), px(600.)));
+        cx.run_until_parked();
+        let path = cx.debug_bounds("file-breadcrumbs-path").unwrap();
+        let control = cx.debug_bounds("file-open-in-browser").unwrap();
+        assert!(
+            path.right() <= control.left(),
+            "at {width}px the path ends at {:?}, past the control at {:?}",
+            path.right(),
+            control.left()
+        );
+    }
+}

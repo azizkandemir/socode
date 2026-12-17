@@ -192,7 +192,14 @@ pub(crate) struct Explorer {
     cwd: String,
     enabled: bool,
     show_excluded: bool,
+    /// Off for a tree of a folder that is no checkout (the scratch files):
+    /// nothing of Git is offered.
+    git_tools: bool,
+    new_file_menu: bool,
+    extra_items: Option<ExtraItems>,
     expanded: HashSet<String>,
+    /// Expand All is still opening folders as their listings arrive.
+    expanding_all: bool,
     selected: Option<String>,
     /// loadExpanded / loadSelected: remembered per project for the session.
     saved: HashMap<String, Saved>,
@@ -257,6 +264,19 @@ impl EventEmitter<FileActionError> for Explorer {}
 /// The header's eye was pressed: flip Settings > Show excluded files.
 pub(crate) struct ToggleExcluded;
 impl EventEmitter<ToggleExcluded> for Explorer {}
+/// The header's New File was pressed in a tree whose owner makes new files
+/// itself (`with_new_file_menu`), at this point.
+pub(crate) struct NewFilePressed(pub Point<gpui::Pixels>);
+impl EventEmitter<NewFilePressed> for Explorer {}
+/// A row of the owner's own (`with_menu_items`) was picked for `path`.
+pub(crate) struct ExtraAction {
+    pub id: String,
+    pub path: String,
+}
+impl EventEmitter<ExtraAction> for Explorer {}
+/// The rows a tree's owner adds to the menu of the entry at a path (a
+/// folder when the flag says so). Their ids start with `extra:`.
+pub(crate) type ExtraItems = std::rc::Rc<dyn Fn(&str, bool, &App) -> Vec<MenuItem>>;
 pub(crate) struct OpenSearchMatch {
     pub matched: socode_core::search::project::SearchMatch,
     pub pin: bool,
@@ -310,7 +330,11 @@ impl Explorer {
             cwd: String::new(),
             enabled: false,
             show_excluded: true,
+            git_tools: true,
+            new_file_menu: false,
+            extra_items: None,
             expanded: HashSet::new(),
+            expanding_all: false,
             selected: None,
             saved: HashMap::new(),
             dirs: HashMap::new(),
@@ -337,6 +361,18 @@ impl Explorer {
             database_dir: crate::data_dir().join("db"),
             _subscriptions: subscriptions,
         }
+    }
+    pub(crate) fn without_git_tools(mut self) -> Self {
+        self.git_tools = false;
+        self
+    }
+    pub(crate) fn with_new_file_menu(mut self) -> Self {
+        self.new_file_menu = true;
+        self
+    }
+    pub(crate) fn with_menu_items(mut self, items: ExtraItems) -> Self {
+        self.extra_items = Some(items);
+        self
     }
     pub(crate) fn set_show_excluded(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_excluded != show {
@@ -497,6 +533,7 @@ impl Explorer {
             selected: None,
         });
         self.expanded = saved.expanded;
+        self.expanding_all = false;
         self.selected = saved.selected;
         self.naming = None;
         self.clip = None;
@@ -526,7 +563,10 @@ impl Explorer {
             let _ = this.update(cx, |this, cx| {
                 this.reading.remove(&path);
                 if this.dirs.get(&path) != Some(&result) {
-                    this.dirs.insert(path, result);
+                    this.dirs.insert(path.clone(), result);
+                    if this.expanding_all && this.expanded.contains(&path) {
+                        this.expand_below(vec![path], cx);
+                    }
                     this.rebuild(cx);
                 }
             });
@@ -729,6 +769,7 @@ impl Explorer {
         cx.notify();
     }
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.expanding_all = false;
         if !self.expanded.remove(path) {
             self.expanded.insert(path.to_owned());
             if !self.dirs.contains_key(path) {
@@ -746,8 +787,52 @@ impl Explorer {
     }
     fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.naming = None;
+        self.expanding_all = false;
         self.expanded = HashSet::from([self.cwd.clone()]);
         self.rebuild(cx);
+    }
+    /// No folder below the root is open.
+    fn all_collapsed(&self) -> bool {
+        self.expanded.iter().all(|path| *path == self.cwd)
+    }
+    /// The header's fold button: opens every folder when none is open,
+    /// else closes them all.
+    fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        if self.all_collapsed() {
+            self.naming = None;
+            self.expanding_all = true;
+            self.expanded.insert(self.cwd.clone());
+            self.expand_below(vec![self.cwd.clone()], cx);
+            self.rebuild(cx);
+        } else {
+            self.collapse_all(cx);
+        }
+    }
+    /// Opens the folders below `folders` as far as their listings are known
+    /// and asks for the rest, which go on from `read_dir` when they arrive.
+    /// Ignored folders (dependencies, build output, `.git`) stay closed.
+    fn expand_below(&mut self, mut folders: Vec<String>, cx: &mut Context<Self>) {
+        // A link to a folder above itself would never end.
+        const MAX_DEPTH: usize = 32;
+        while let Some(folder) = folders.pop() {
+            let Some(listing) = self.dirs.get(&folder) else {
+                self.read_dir(folder, cx);
+                continue;
+            };
+            let below = self.cwd.len().min(folder.len());
+            if folder[below..].matches('/').count() >= MAX_DEPTH {
+                continue;
+            }
+            let children: Vec<String> = (listing.iter().flatten())
+                .filter(|entry| entry.is_dir && !entry.ignored)
+                .map(|entry| entry.path.clone())
+                .collect();
+            for child in children {
+                if self.expanded.insert(child.clone()) {
+                    folders.push(child);
+                }
+            }
+        }
     }
 
     fn start_create(
@@ -1184,7 +1269,7 @@ impl Explorer {
                 && (paste_parent == c.path || paste_parent.starts_with(&format!("{}/", c.path)))
         });
         let root = target.root;
-        let ignorable = !root && self.has_untracked(&target, cx);
+        let ignorable = self.git_tools && !root && self.has_untracked(&target, cx);
         let sources = if target.is_dir {
             Vec::new()
         } else {
@@ -1225,11 +1310,15 @@ impl Explorer {
                 .danger()
                 .into(),
             MenuItem::Separator,
-            MenuAction::new("git-history", "Git History")
-                .disabled(target.is_dir)
-                .into(),
-            MenuAction::new("reveal", REVEAL_LABEL).into(),
         ];
+        if self.git_tools {
+            items.push(
+                MenuAction::new("git-history", "Git History")
+                    .disabled(target.is_dir)
+                    .into(),
+            );
+        }
+        items.push(MenuAction::new("reveal", REVEAL_LABEL).into());
         if ignorable {
             // After Git History.
             let at = items.len() - 1;
@@ -1258,6 +1347,13 @@ impl Explorer {
                     )
                     .into(),
             ]);
+        }
+        if let Some(extra) = &self.extra_items {
+            let more = extra(&target.path, target.is_dir, cx);
+            if !more.is_empty() {
+                items.push(MenuItem::Separator);
+                items.extend(more);
+            }
         }
         self.menu = None;
         let menu = cx.new(|cx| Menu::new("File actions", items, window, cx));
@@ -1313,6 +1409,10 @@ impl Explorer {
             id if id.starts_with("send-db:") => cx.emit(SendFileToDatabase {
                 path: target.path,
                 source: id["send-db:".len()..].to_owned(),
+            }),
+            id if id.starts_with("extra:") => cx.emit(ExtraAction {
+                id: id.to_owned(),
+                path: target.path,
             }),
             _ => {}
         }
@@ -1439,6 +1539,7 @@ impl Explorer {
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Button)
             .aria_label(label)
             .group(id)
@@ -1551,8 +1652,10 @@ impl Explorer {
                 let drop_path = entry.path.clone();
                 let over_path = entry.path.clone();
                 let is_dir = entry.is_dir;
+                let name = entry.name.clone();
                 div()
                     .id(("explorer-row", ix))
+                    .debug_selector(move || format!("explorer-row-{name}"))
                     .role(Role::TreeItem)
                     .aria_label(SharedString::from(entry.path.clone()))
                     .when(is_dir, |d| d.aria_expanded(open))
@@ -1686,6 +1789,7 @@ impl Render for Explorer {
                 .into_any_element();
         }
         let root_open = self.expanded.contains(&self.cwd);
+        let all_collapsed = self.all_collapsed();
         let name: SharedString = basename(&self.cwd).to_uppercase().into();
         let root_selected = self.drag_over.as_deref() == Some(self.cwd.as_str());
         let focused = self.focus.contains_focused(window, cx);
@@ -1812,8 +1916,12 @@ impl Render for Explorer {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         Self::header_icon("explorer-new-file", "New File".into(), "file-add", true)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_create(false, None, window, cx)
+                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                                if this.new_file_menu {
+                                    cx.emit(NewFilePressed(event.position()));
+                                } else {
+                                    this.start_create(false, None, window, cx)
+                                }
                             })),
                     )
                     .child(
@@ -1830,27 +1938,38 @@ impl Render for Explorer {
                     .child(
                         Self::header_icon(
                             "explorer-collapse",
-                            "Collapse All".into(),
-                            "fold-vertical",
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
-                    )
-                    .child(
-                        Self::header_icon(
-                            "explorer-show-ignored",
-                            if self.show_excluded {
-                                "Hide ignored files"
+                            if all_collapsed {
+                                "Expand All"
                             } else {
-                                "Show ignored files"
+                                "Collapse All"
                             }
                             .into(),
-                            "eye",
+                            if all_collapsed {
+                                "unfold-vertical"
+                            } else {
+                                "fold-vertical"
+                            },
                             true,
                         )
-                        .when(self.show_excluded, |d| d.bg(content(0.1)))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ToggleExcluded))),
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
                     )
+                    .when(self.git_tools, |d| {
+                        d.child(
+                            Self::header_icon(
+                                "explorer-show-ignored",
+                                if self.show_excluded {
+                                    "Hide ignored files"
+                                } else {
+                                    "Show ignored files"
+                                }
+                                .into(),
+                                "eye",
+                                true,
+                            )
+                            .when(self.show_excluded, |d| d.bg(content(0.1)))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ToggleExcluded))),
+                        )
+                    })
                     .child(
                         Self::header_icon(
                             "explorer-search",
@@ -1953,6 +2072,57 @@ impl Render for Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_fold_button_opens_every_folder_when_none_is_open_and_closes_them_otherwise(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{cwd}/src/shell/panes")).unwrap();
+        std::fs::create_dir_all(format!("{cwd}/docs")).unwrap();
+        std::fs::create_dir_all(format!("{cwd}/.git/objects")).unwrap();
+        std::fs::write(format!("{cwd}/src/shell/panes/file.rs"), "").unwrap();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(cwd.clone(), cx));
+                cx.new(|cx| Explorer::new(git, window, cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |explorer, _, cx| explorer.set_enabled(true, cx))
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |explorer, _, cx| {
+                assert!(explorer.all_collapsed());
+                explorer.toggle_all(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |explorer, _, cx| {
+                for folder in ["src", "src/shell", "src/shell/panes", "docs"] {
+                    assert!(explorer.expanded.contains(&format!("{cwd}/{folder}")), "{folder}");
+                }
+                assert!((explorer.lines.iter()).any(|line| matches!(
+                    line,
+                    Line::Entry { entry, .. } if entry.path == format!("{cwd}/src/shell/panes/file.rs")
+                )));
+                // Git's own folder is not walked.
+                assert!(!explorer.expanded.contains(&format!("{cwd}/.git")));
+                assert!(!explorer.all_collapsed());
+                explorer.toggle_all(cx);
+                assert_eq!(explorer.expanded, HashSet::from([cwd.clone()]));
+                // One folder open by hand is enough for the button to close.
+                explorer.toggle(&format!("{cwd}/docs"), cx);
+                explorer.toggle_all(cx);
+                assert!(explorer.all_collapsed());
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn the_tree_follows_the_file_in_front_and_leaves_closed_folders_closed(

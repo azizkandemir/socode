@@ -7,6 +7,7 @@
 
 pub(crate) mod dialog;
 mod external;
+mod find;
 mod grid;
 mod mongo;
 mod plan;
@@ -666,6 +667,12 @@ pub(crate) struct DatabaseView {
     redis_menu_key: Option<socode_core::db::redis::KeyInfo>,
     /// Where a production source's confirmations are typed.
     confirm_input: Entity<Input>,
+    find: Option<find::FindTarget>,
+    find_input: Entity<Input>,
+    find_pattern: Option<regex::Regex>,
+    /// The current match and how many there are; (0, 0) when there is none.
+    find_status: Option<(usize, usize)>,
+    find_seen: Option<(usize, usize)>,
 }
 
 impl EventEmitter<Event> for DatabaseView {}
@@ -794,6 +801,19 @@ impl DatabaseView {
         });
         cx.subscribe(&history_filter, |_, _, _: &input::Changed, cx| cx.notify())
             .detach();
+        let find_input = cx.new(|cx| {
+            let mut input = Input::field("Find", "Find", content(0.35), cx);
+            input.set_font_size(12.);
+            input
+        });
+        cx.subscribe(&find_input, |this, _, _: &input::Changed, cx| {
+            this.step_find(None, cx)
+        })
+        .detach();
+        cx.subscribe(&find_input, |this, _, _: &input::Submitted, cx| {
+            this.step_find(Some(false), cx)
+        })
+        .detach();
         let state_path = dir.join("state.json");
         let saved: SavedState = std::fs::read(&state_path)
             .ok()
@@ -865,6 +885,11 @@ impl DatabaseView {
             pending_reopen: None,
             redis_menu_key: None,
             confirm_input,
+            find: None,
+            find_input,
+            find_pattern: None,
+            find_status: None,
+            find_seen: None,
             sources,
         };
         if let Some(id) = this.selected.clone() {
@@ -1338,6 +1363,9 @@ impl DatabaseView {
             // The list follows the typing; nothing has to ask for it.
             input.schedule_completion(false, cx);
         });
+        if self.find == Some(find::FindTarget::Console) && self.active_index() == Some(ix) {
+            self.mark_console(ix, cx);
+        }
         let store = self.console_store.clone();
         let key = (source.to_owned(), id);
         self.consoles[ix].saver = Some(cx.spawn(async move |this, cx| {
@@ -2066,6 +2094,9 @@ impl DatabaseView {
 
     fn toggle_results(&mut self, cx: &mut Context<Self>) {
         self.results_hidden = !self.results_hidden;
+        if self.results_hidden && self.find.is_some() {
+            self.find = Some(find::FindTarget::Console);
+        }
         self.save_state();
         cx.notify();
     }

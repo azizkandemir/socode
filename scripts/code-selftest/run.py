@@ -144,13 +144,13 @@ def main():
     parser.add_argument(
         "--only",
         default="",
-        help="comma list of insight,run,debug,idle (in the window), nodebugpy, tools, agent, sigkill",
+        help="comma list of insight,run,debug,idle,scratches (in the window), nodebugpy, tools, agent, sigkill",
     )
     args = parser.parse_args()
     if not os.path.exists(APP):
         sys.exit(f"{APP} is not built; see README.md")
     wanted = [part for part in args.only.split(",") if part]
-    in_app = [p for p in wanted if p in ("insight", "run", "debug", "idle")]
+    in_app = [p for p in wanted if p in ("insight", "run", "debug", "idle", "scratches")]
     do = lambda part: not wanted or part in wanted
     import agent
 

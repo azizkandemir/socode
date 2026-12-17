@@ -78,6 +78,8 @@ mod project_sleep;
 mod quick_composer;
 mod rails;
 mod remote_control;
+#[cfg(test)]
+mod scratches_tests;
 mod search;
 mod session_close;
 mod session_filters;
@@ -2225,9 +2227,11 @@ impl Shell {
             self.workspace.right_panel_tabs.clone(),
         );
         let strip = self.workspace.right_panel_strip.clone();
+        let hidden = self.workspace.right_panel_hidden.clone();
         let panel = cx.new(|cx| {
             let mut panel = RightPanel::new(git, tab, order, window, cx);
             panel.set_strip(strip, cx);
+            panel.set_hidden_tabs(hidden, cx);
             panel
         });
         let explorer = panel.read(cx).explorer.clone();
@@ -2371,6 +2375,11 @@ impl Shell {
                     }
                     PanelEvent::Reordered(order) => this.workspace.right_panel_tabs = order.clone(),
                     PanelEvent::Strip(strip) => this.workspace.right_panel_strip = strip.clone(),
+                    PanelEvent::Hidden(hidden) => {
+                        this.workspace.right_panel_hidden = hidden.clone();
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
                 }
                 this.persist(cx);
             }));
@@ -5543,8 +5552,18 @@ impl Shell {
                         }))
                         .pr(px(12. + self.window_controls))
                         .when_some(tabs, |d, tabs| {
-                            d.child(tabs)
-                                .when(!mono, |d| d.child(titlebar_drag_area().flex_1().min_w_0()))
+                            d.child(tabs).when(!mono, |d| {
+                                d.child(
+                                    titlebar_drag_area()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .debug_selector(|| "right-panel-bar".into())
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(Self::open_panel_strip_menu),
+                                        ),
+                                )
+                            })
                         })
                         .children(self.project_diff_stat(cx))
                         .child(self.file_search_button(cx).mx(px(CORNER_CONTROL_GAP)))
@@ -5718,8 +5737,27 @@ impl Shell {
             )
     }
     /// Explorer, History and Worktrees. Changes opens from the diff stat instead.
+    /// A right click on the title bar beside the right panel's tabs: the
+    /// strip's own menu.
+    pub(super) fn open_panel_strip_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.right_panel.clone() {
+            // The press must not move the focus the menu is about to take.
+            window.prevent_default();
+            cx.stop_propagation();
+            panel.update(cx, |panel, cx| {
+                panel.open_strip_menu(event.position, window, cx)
+            });
+        }
+    }
     fn right_tab_count(&self, cx: &App) -> usize {
-        3 + (self.right_panel.as_ref()).map_or(0, |panel| panel.read(cx).extra_tabs().len())
+        let hidden = self.workspace.right_panel_hidden.len().min(2);
+        3 - hidden
+            + (self.right_panel.as_ref()).map_or(0, |panel| panel.read(cx).extra_tabs().len())
     }
     /// The toggle's room at the end of the strip: `pl-1.5`, the button, `pr-3`.
     fn toggle_room(&self, cx: &App) -> f32 {

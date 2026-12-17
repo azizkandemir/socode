@@ -657,6 +657,9 @@ impl Shell {
                 RightTab::Worktrees,
             ),
         ];
+        // The ones the strip's menu took out are not there.
+        let hidden = &self.workspace.right_panel_hidden;
+        tabs.retain(|(.., tab)| !hidden.contains(tab));
         // The tabs code features are showing follow the panel's own.
         if let Some(panel) = &self.right_panel {
             tabs.extend(panel.read(cx).extra_tabs());
@@ -671,6 +674,7 @@ impl Shell {
                     .child(
                         div()
                             .id("right-panel-corner-tabs")
+                            .debug_selector(|| "right-panel-corner-tabs".into())
                             .role(Role::TabList)
                             .aria_label("Project")
                             .flex_shrink_0()
@@ -678,6 +682,10 @@ impl Shell {
                             .items_center()
                             .gap(px(2.))
                             .mr(px(6.))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(Self::open_panel_strip_menu),
+                            )
                             .children(tabs.into_iter().map(|(id, label, path, tab)| {
                                 let selected = tab == current;
                                 let unfolded = match progress {
@@ -717,7 +725,16 @@ impl Shell {
                                 ))
                             })),
                     )
-                    .child(titlebar_drag_area().flex_1().min_w_0())
+                    .child(
+                        titlebar_drag_area()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "right-panel-bar".into())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(Self::open_panel_strip_menu),
+                            ),
+                    )
             })
             .children(self.project_diff_stat(cx))
             .child(self.file_search_button(cx).mx(px(CORNER_CONTROL_GAP)))

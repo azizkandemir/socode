@@ -307,6 +307,9 @@ pub(crate) struct Workspace {
     /// `right_panel_tabs` keeps the built-in tabs alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub right_panel_strip: Vec<String>,
+    /// The built-in tabs taken out of the right panel's strip from its menu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_panel_hidden: Vec<crate::right_panel::RightTab>,
     /// Last desktop source values, used to reconcile subsequent desktop changes
     /// while retaining deliberate native project and preference edits.
     pub desktop_project_preferences: Option<serde_json::Value>,
@@ -687,6 +690,7 @@ impl Default for Workspace {
             project_code_settings: Default::default(),
             browser_isolated_projects: Default::default(),
             right_panel_strip: Vec::new(),
+            right_panel_hidden: Vec::new(),
             desktop_project_preferences: None,
             desktop_workspace_snapshot: None,
             desktop_preferences_metadata: None,

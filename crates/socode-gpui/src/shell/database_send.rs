@@ -54,7 +54,7 @@ impl Shell {
     }
 
     /// Queues a whole file for a data source.
-    pub(super) fn send_file_to_database(
+    pub(crate) fn send_file_to_database(
         &mut self,
         path: String,
         source: String,
