@@ -1349,6 +1349,22 @@ impl Menu {
             self.finish(MenuEvent::Picked(id, None), window, cx);
         }
     }
+    /// Number of leading items pinned above the scrollable row list (a
+    /// heading, plus an immediately following separator if present).
+    fn pinned_rows(&self) -> usize {
+        if matches!(
+            self.items.first(),
+            Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
+        ) {
+            if matches!(self.items.get(1), Some(MenuItem::Separator)) {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        }
+    }
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
         let count = self.submenu_items().len();
         if count > 0 {
@@ -1369,8 +1385,10 @@ impl Menu {
                 .active
                 .and_then(|a| ids.iter().position(|ix| *ix == a))
                 .unwrap_or(0);
-            self.active =
-                Some(ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize]);
+            let next = ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize];
+            self.active = Some(next);
+            self.scroll
+                .scroll_to_item(next.saturating_sub(self.pinned_rows()));
         }
         cx.notify();
     }
@@ -2048,15 +2066,8 @@ impl Render for Menu {
             .flex()
             .flex_col()
             .map(|d| {
-                if matches!(
-                    self.items.first(),
-                    Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
-                ) {
-                    let pinned_len = if matches!(self.items.get(1), Some(MenuItem::Separator)) {
-                        2
-                    } else {
-                        1
-                    };
+                let pinned_len = self.pinned_rows();
+                if pinned_len > 0 {
                     let mut pinned = rows;
                     let scrollable = pinned.split_off(pinned_len);
                     d.children(pinned).child(
@@ -2321,12 +2332,14 @@ mod tests {
     struct MenuHost {
         menu: Entity<Menu>,
         anchor: Point<Pixels>,
+        max_height: Option<f32>,
     }
     impl Render for MenuHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(menu_popover(&self.menu, Anchor::Point(self.anchor), cx))
+            div().size_full().child(
+                menu_popover(&self.menu, Anchor::Point(self.anchor), cx)
+                    .when_some(self.max_height, Popover::max_height),
+            )
         }
     }
 
@@ -2377,6 +2390,7 @@ mod tests {
                     MenuHost {
                         menu,
                         anchor: point(px(100.), px(100.)),
+                        max_height: None,
                     }
                 })
             })
@@ -2654,6 +2668,7 @@ mod tests {
                     MenuHost {
                         menu,
                         anchor: point(px(100.), px(100.)),
+                        max_height: Some(380.),
                     }
                 })
             })
@@ -2664,6 +2679,24 @@ mod tests {
         let button = visual
             .debug_bounds("menu-button-open-tab")
             .expect("heading button is drawn");
+        // Stepping down past the visible rows scrolls the active row into view.
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(host.menu.read(cx).scroll_handle().offset().y, px(0.));
+            })
+            .unwrap();
+        for _ in 0..25 {
+            visual.simulate_keystrokes("down");
+        }
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert!(
+                    host.menu.read(cx).scroll_handle().offset().y < px(0.),
+                    "stepping past the visible rows must scroll the menu"
+                );
+            })
+            .unwrap();
         // Scroll down, then trigger the keep_open row: scroll offset stays put.
         window
             .update(visual, |host, window, cx| {
