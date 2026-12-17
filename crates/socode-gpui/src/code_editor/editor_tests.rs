@@ -950,6 +950,27 @@ fn links_usages_resolve_text_from_other_open_unsaved_buffers(cx: &mut TestAppCon
             assert_eq!(targets[0].text, "list(get_jarvis_client().answer())");
         })
         .unwrap();
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("usages menu open");
+            let menu = menu.read(cx);
+            assert_eq!(
+                menu.column_rows(),
+                vec![(
+                    "0".to_owned(),
+                    "test_jarvis.py".to_owned(),
+                    "2".to_owned(),
+                    "list(get_jarvis_client().answer())".to_owned(),
+                    Some("test_jarvis.py".to_owned()),
+                    Some("tests/test_jarvis.py".to_owned()),
+                )]
+            );
+            assert_eq!(
+                menu.active_footer().as_deref(),
+                Some("tests/test_jarvis.py")
+            );
+        })
+        .unwrap();
 }
 
 struct ManyUsages {
@@ -1051,8 +1072,23 @@ fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
                 rows[100],
                 ("more-usages".to_owned(), "More usages…".to_owned())
             );
+            let cols = menu.column_rows();
+            assert_eq!(cols.len(), 100);
+            assert_eq!(
+                cols[0],
+                (
+                    "0".to_owned(),
+                    "app.py".to_owned(),
+                    "2".to_owned(),
+                    "u2 = BaseResponse()".to_owned(),
+                    Some("app.py".to_owned()),
+                    Some("app.py".to_owned()),
+                )
+            );
+            assert_eq!(menu.active_footer().as_deref(), Some("app.py"));
         })
         .unwrap();
+    assert!(visual.debug_bounds("menu-footer").is_some());
     assert!(visual.debug_bounds("menu-action-0").is_some());
     assert!(visual.debug_bounds("menu-action-99").is_some());
     assert!(visual.debug_bounds("menu-action-100").is_none());

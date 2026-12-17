@@ -7,7 +7,9 @@ use crate::code_editor::{
     ResolvedTarget, Signature, links,
     markdown::{Document, surface},
 };
-use crate::popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, RowButton, menu_popover};
+use crate::popover::{
+    Anchor, Menu, MenuAction, MenuEvent, MenuItem, RowButton, RowColumns, menu_popover,
+};
 use gpui::{HighlightStyle, ModifiersChangedEvent, Size, StyledText, Subscription};
 use std::{
     collections::HashMap,
@@ -24,6 +26,8 @@ const SIGNATURE_DELAY: Duration = Duration::from_millis(40);
 const USAGES_PAGE: usize = 100;
 /// Height cap for navigation and usages popups before their rows scroll.
 const PICKER_MAX_HEIGHT: f32 = 380.;
+const PICKER_WIDTH: f32 = 460.;
+const USAGES_WIDTH: f32 = 560.;
 const MORE_USAGES_ID: &str = "more-usages";
 const OPEN_USAGES_TAB_ID: &str = "open-usages-tab";
 
@@ -570,7 +574,12 @@ impl Input {
             bounds.origin + self.code_position(word) - point(self.scroll_x, self.scroll_y)
                 + point(px(0.), px(self.line_height))
         });
-        let menu = cx.new(|cx| Menu::new(label, items, window, cx).width(460.));
+        let width = if usages.is_some() {
+            USAGES_WIDTH
+        } else {
+            PICKER_WIDTH
+        };
+        let menu = cx.new(|cx| Menu::new(label, items, window, cx).width(width));
         let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
             if let MenuEvent::Picked(id, _) = event
                 && id.as_ref() == MORE_USAGES_ID
@@ -1031,6 +1040,59 @@ fn target_row(n: usize, target: &ResolvedTarget, root: &Path) -> MenuItem {
     }
 }
 
+fn usage_file_name(path: &Path, root: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned()
+        })
+}
+
+fn usage_column_widths(targets: &[ResolvedTarget], root: &Path) -> (f32, f32) {
+    let max_name = targets
+        .iter()
+        .map(|target| usage_file_name(&target.location.path, root).chars().count())
+        .max()
+        .unwrap_or(0);
+    let max_digits = targets
+        .iter()
+        .map(|target| target.location.line.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let name_width = (max_name as f32 * 7.2 + 8.).clamp(80., 180.);
+    let line_width = (max_digits as f32 * 7. + 4.).max(24.);
+    (name_width, line_width)
+}
+
+fn usage_row(
+    n: usize,
+    target: &ResolvedTarget,
+    root: &Path,
+    name_width: f32,
+    line_width: f32,
+) -> MenuItem {
+    let path = &target.location.path;
+    let name = usage_file_name(path, root);
+    let relative = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    MenuAction::new(n.to_string(), name.clone())
+        .file_icon(name)
+        .columns(RowColumns {
+            label_width: name_width,
+            meta_width: line_width,
+            meta: target.location.line.to_string().into(),
+            text: target.text.clone().into(),
+        })
+        .footer(relative)
+        .into()
+}
+
 fn usage_count_label(shown: usize, total: usize) -> SharedString {
     if shown < total {
         format!("{shown}+ usages").into()
@@ -1068,11 +1130,12 @@ fn usages_picker_items(
     if targets.is_empty() {
         items.push(MenuItem::Note("Nothing found".into()));
     } else {
+        let (name_width, line_width) = usage_column_widths(&targets[..shown], root);
         items.extend(
             targets[..shown]
                 .iter()
                 .enumerate()
-                .map(|(n, target)| target_row(n, target, root)),
+                .map(|(n, target)| usage_row(n, target, root, name_width, line_width)),
         );
         if shown < targets.len() {
             items.push(

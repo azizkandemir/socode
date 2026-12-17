@@ -883,6 +883,23 @@ pub(crate) struct MenuAction {
     /// Buttons at the row's end, shown in place of `value` while the row is
     /// under the pointer or the keys. Each is picked like a row of its own.
     pub buttons: Vec<RowButton>,
+    /// File name whose material icon is drawn at the row's start.
+    pub file_icon: Option<SharedString>,
+    /// Single-line tabular layout (label, aligned meta, trailing text).
+    pub columns: Option<RowColumns>,
+    /// Shown in the menu's bottom footer while this row is highlighted.
+    pub footer: Option<SharedString>,
+}
+
+/// Single-line tabular layout for a menu row: the label in a fixed-width
+/// column, a dimmed aligned secondary column (such as a line number), and
+/// the trailing text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowColumns {
+    pub label_width: f32,
+    pub meta_width: f32,
+    pub meta: SharedString,
+    pub text: SharedString,
 }
 
 /// One of a menu row's own buttons: an icon with a tooltip naming what it
@@ -999,6 +1016,18 @@ impl MenuAction {
     }
     pub(crate) fn button(mut self, button: RowButton) -> Self {
         self.buttons.push(button);
+        self
+    }
+    pub(crate) fn file_icon(mut self, name: impl Into<SharedString>) -> Self {
+        self.file_icon = Some(name.into());
+        self
+    }
+    pub(crate) fn columns(mut self, columns: RowColumns) -> Self {
+        self.columns = Some(columns);
+        self
+    }
+    pub(crate) fn footer(mut self, text: impl Into<SharedString>) -> Self {
+        self.footer = Some(text.into());
         self
     }
     fn opens(&self) -> bool {
@@ -1279,6 +1308,43 @@ impl Menu {
     pub(crate) fn scroll_handle(&self) -> &ScrollHandle {
         &self.scroll
     }
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn column_rows(
+        &self,
+    ) -> Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    )> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(action) => {
+                    let columns = action.columns.as_ref()?;
+                    Some((
+                        action.id.to_string(),
+                        action.label.to_string(),
+                        columns.meta.to_string(),
+                        columns.text.to_string(),
+                        action.file_icon.as_ref().map(ToString::to_string),
+                        action.footer.as_ref().map(ToString::to_string),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn active_footer(&self) -> Option<String> {
+        self.active
+            .and_then(|ix| self.action(ix))
+            .and_then(|action| action.footer.as_ref())
+            .map(ToString::to_string)
+    }
     fn open_submenu(
         &mut self,
         ix: usize,
@@ -1506,7 +1572,13 @@ impl Menu {
             .map(|d| match style {
                 MenuStyle::Explorer => d
                     .items_center()
-                    .gap_3()
+                    .map(|d| {
+                        if action.columns.is_some() {
+                            d.gap_2()
+                        } else {
+                            d.gap_3()
+                        }
+                    })
                     .rounded(px(8.))
                     // Not 13px: `truncate` clips to the line box, and Windows'
                     // Segoe UI lost the bottom of g/y/p at the font's own size.
@@ -1575,6 +1647,9 @@ impl Menu {
             })
             .when_some(action.image, |d, provider| {
                 d.child(provider_icon(provider, icon_size))
+            })
+            .when_some(action.file_icon.clone(), |d, name| {
+                d.child(crate::file_icons::file_type_icon(&name, false, false, 14.))
             })
             .when(
                 style == MenuStyle::Code
@@ -1757,7 +1832,43 @@ impl Menu {
             }))
             .into_any()
     }
-    fn row_text(&self, action: &MenuAction, style: MenuStyle) -> impl IntoElement {
+    fn row_text(&self, action: &MenuAction, style: MenuStyle) -> AnyElement {
+        if let Some(columns) = &action.columns {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(columns.label_width))
+                        .flex_shrink_0()
+                        .truncate()
+                        .child(action.label.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(columns.meta_width))
+                        .flex_shrink_0()
+                        .text_right()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(columns.meta.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(12.))
+                        .text_color(content(0.75))
+                        .child(columns.text.clone()),
+                )
+                .into_any_element();
+        }
         let title = div()
             .min_w_0()
             .truncate()
@@ -1822,6 +1933,7 @@ impl Menu {
                 None => title.into_any(),
             })
             .children(hint)
+            .into_any_element()
     }
     fn heading(
         &self,
@@ -2067,10 +2179,52 @@ impl Render for Menu {
             .flex_col()
             .map(|d| {
                 let pinned_len = self.pinned_rows();
+                let footer = self
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, MenuItem::Action(action) if action.footer.is_some()))
+                    .then(|| {
+                        let text = self
+                            .active
+                            .and_then(|ix| self.action(ix))
+                            .and_then(|action| action.footer.clone())
+                            .unwrap_or_default();
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .child(separator(self.items.len(), style))
+                            .child(
+                                div()
+                                    .debug_selector(|| "menu-footer".into())
+                                    .px_2()
+                                    .pt(px(2.))
+                                    .pb(px(3.))
+                                    .h(px(20.))
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
+                                    .text_color(content(0.5))
+                                    .truncate()
+                                    .child(text),
+                            )
+                    });
                 if pinned_len > 0 {
                     let mut pinned = rows;
                     let scrollable = pinned.split_off(pinned_len);
-                    d.children(pinned).child(
+                    d.children(pinned)
+                        .child(
+                            div()
+                                .id("popover-menu-rows")
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll)
+                                .flex()
+                                .flex_col()
+                                .children(scrollable),
+                        )
+                        .children(footer)
+                } else if footer.is_some() {
+                    d.child(
                         div()
                             .id("popover-menu-rows")
                             .min_h_0()
@@ -2078,8 +2232,9 @@ impl Render for Menu {
                             .track_scroll(&self.scroll)
                             .flex()
                             .flex_col()
-                            .children(scrollable),
+                            .children(rows),
                     )
+                    .children(footer)
                 } else {
                     d.overflow_y_scroll()
                         .track_scroll(&self.scroll)
@@ -2726,5 +2881,86 @@ mod tests {
         visual.simulate_click(button.center(), gpui::Modifiers::default());
         visual.run_until_parked();
         assert_eq!(*picked.borrow(), ["more", "open-tab"]);
+    }
+
+    #[gpui::test]
+    fn menu_footer_follows_highlighted_column_row_on_keys_and_hover(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let items = vec![
+            MenuItem::Heading("Usages of f".into(), "2 usages".into()),
+            MenuItem::Separator,
+            MenuAction::new("0", "copilot_utils.py")
+                .file_icon("copilot_utils.py")
+                .columns(RowColumns {
+                    label_width: 140.,
+                    meta_width: 32.,
+                    meta: "2111".into(),
+                    text: "response = f()".into(),
+                })
+                .footer("application/utils/copilot_utils.py")
+                .into(),
+            MenuAction::new("1", "test_jarvis.py")
+                .file_icon("test_jarvis.py")
+                .columns(RowColumns {
+                    label_width: 140.,
+                    meta_width: 32.,
+                    meta: "443".into(),
+                    text: "list(f())".into(),
+                })
+                .footer("tests/jarvis/test_jarvis.py")
+                .into(),
+        ];
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| Menu::new("Usages", items, window, cx).width(560.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: Some(380.),
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-footer").is_some());
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active_footer().as_deref(),
+                    Some("application/utils/copilot_utils.py")
+                );
+            })
+            .unwrap();
+        // Moving with the keyboard updates the footer.
+        visual.simulate_keystrokes("down");
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active_footer().as_deref(),
+                    Some("tests/jarvis/test_jarvis.py")
+                );
+            })
+            .unwrap();
+        // Hovering the first row with the mouse moves the footer back.
+        let first = visual
+            .debug_bounds("menu-action-0")
+            .expect("first row is drawn");
+        visual.simulate_mouse_move(first.center(), None, gpui::Modifiers::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active_footer().as_deref(),
+                    Some("application/utils/copilot_utils.py")
+                );
+            })
+            .unwrap();
     }
 }
