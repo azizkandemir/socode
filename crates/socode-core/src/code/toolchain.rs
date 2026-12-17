@@ -91,15 +91,18 @@ impl Toolchain {
         }
     }
 
+    /// The project virtual environment's interpreter, without falling back to PATH.
+    pub fn venv_python(&self) -> Option<PathBuf> {
+        ["python", "python3"].iter().find_map(|name| {
+            self.venv
+                .as_ref()
+                .and_then(|venv| executable(&venv.join(bin_folder()), name))
+        })
+    }
+
     /// The interpreter: the venv's, else the first `python3` or `python` on the path.
     pub fn python(&self) -> Option<PathBuf> {
-        ["python", "python3"]
-            .iter()
-            .find_map(|name| {
-                self.venv
-                    .as_ref()
-                    .and_then(|venv| executable(&venv.join(bin_folder()), name))
-            })
+        self.venv_python()
             .or_else(|| self.tool(None, "python3"))
             .or_else(|| self.tool(None, "python"))
     }
@@ -264,6 +267,7 @@ mod tests {
             &root.path().join("bin").to_string_lossy(),
         );
         assert_eq!(toolchain.venv, None);
+        assert_eq!(toolchain.venv_python(), None);
         assert_eq!(toolchain.python(), Some(root.path().join("bin/python3")));
     }
 }

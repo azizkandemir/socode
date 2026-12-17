@@ -48,6 +48,14 @@ pub struct UpdateReport {
     #[serde(default)]
     pub merge_message: String,
 }
+impl UpdateReport {
+    /// Outgoing reports only: whether a push would change the remote. A branch
+    /// with no upstream can go out without commits of its own: the push
+    /// creates it there.
+    pub fn can_push(&self) -> bool {
+        self.no_upstream || !self.commits.is_empty()
+    }
+}
 
 /// The `git merge` options the Merge window offers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]

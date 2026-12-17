@@ -121,12 +121,12 @@ fn commands(_: &Scope, cx: &App) -> Vec<Command> {
             format!("Debug: {name}"),
             &file.path,
             Rc::new(move |window, cx| {
-                launch::start(
+                let _ = launch::start(
                     launch::file_spawn(&path, &checkout),
                     checkout.clone(),
                     window,
                     cx,
-                )
+                );
             }),
         ));
         list.push(command(

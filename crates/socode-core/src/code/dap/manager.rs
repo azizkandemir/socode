@@ -154,7 +154,7 @@ impl Manager {
 
     fn open(
         &self,
-        request: DebugRequest,
+        mut request: DebugRequest,
         toolchain: &Toolchain,
         origin: Actor,
         driver: Actor,
@@ -165,7 +165,8 @@ impl Manager {
                 request.adapter
             ))
         })?;
-        let start = adapter.locate(toolchain, &request.cwd)?;
+        adapter.prepare_request(&mut request, toolchain);
+        let start = adapter.locate_for(toolchain, &request)?;
         let (client, incoming) = Client::start(&start)?;
         let endpoint = match &start.transport {
             Transport::Tcp { host, port } => Some((host.clone(), *port)),

@@ -152,6 +152,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-home", SelectHome, Some("Composer")),
         KeyBinding::new("shift-end", SelectEnd, Some("Composer")),
         KeyBinding::new("shift-enter", Newline, Some("Composer")),
+        // Option+Enter adds a line too; a code editor keeps it for its actions.
+        KeyBinding::new("alt-enter", Newline, Some("Composer && !CodeEditor")),
         KeyBinding::new("enter", Submit, Some("Composer")),
     ]);
     let modifier = if cfg!(target_os = "macos") {
@@ -2593,6 +2595,21 @@ mod native_input_tests {
             .update(cx, |input, _, _| {
                 assert_eq!(input.content.encode_utf16().count(), 47)
             })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn shift_enter_and_option_enter_add_a_line(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        replace(window, "a", cx);
+        cx.simulate_keystrokes(window.into(), "alt-enter b shift-enter c");
+        window
+            .update(cx, |input, _, _| assert_eq!(input.content, "a\nb\nc"))
+            .unwrap();
+        let window = field(cx, true);
+        replace(window, "a", cx);
+        cx.simulate_keystrokes(window.into(), "alt-enter shift-enter");
+        window
+            .update(cx, |input, _, _| assert_eq!(input.content, "a"))
             .unwrap();
     }
     fn replace(window: WindowHandle<Input>, text: &str, cx: &mut TestAppContext) {

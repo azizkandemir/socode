@@ -545,12 +545,12 @@ const SKIP_DIRS: &[&str] = &[
     ".pnpm-store",
 ];
 
-fn skip_walk_dir_name(name: &str) -> bool {
+pub(crate) fn skip_walk_dir_name(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
 }
 
-/// Git pathspecs leaving those directories out of a `git grep`.
-pub(crate) fn skipped_dir_excludes() -> Vec<String> {
+/// Git pathspecs leaving those directories out of a `git ls-files`.
+fn skipped_dir_excludes() -> Vec<String> {
     SKIP_DIRS
         .iter()
         .filter(|name| **name != ".git")
@@ -569,7 +569,7 @@ fn path_has_skipped_dir(relative: &str) -> bool {
 /// container, and the grant is per-folder — so a walk that brushes past a few of
 /// them prompts again on every launch. Nothing in here is a user project, so the
 /// indexer treats them as if they did not exist.
-fn is_private_dir(path: &Path) -> bool {
+pub(crate) fn is_private_dir(path: &Path) -> bool {
     if path.extension().is_some_and(|ext| ext == "app") {
         return true;
     }

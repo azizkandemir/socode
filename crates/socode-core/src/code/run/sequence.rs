@@ -436,6 +436,7 @@ mod tests {
                     label: ["Tunnel", "Backend", "Frontend", "Extra"][at].into(),
                     wait: *wait,
                     timeout: DEFAULT_WAIT_TIMEOUT,
+                    ..GroupMember::default()
                 })
                 .collect(),
             ..RunGroup::default()

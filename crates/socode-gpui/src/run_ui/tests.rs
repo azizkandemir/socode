@@ -496,7 +496,10 @@ fn python_tests_get_run_markers_and_a_click_runs_that_one_test(cx: &mut TestAppC
         );
         let sink = debugged.clone();
         launch::set_debugger(
-            Rc::new(move |spawn, _, _, _| sink.borrow_mut().push(spawn)),
+            Rc::new(move |spawn, _, _, _| {
+                sink.borrow_mut().push(spawn);
+                launch::resolved(Ok(0))
+            }),
             cx,
         );
         assert_eq!(
@@ -558,7 +561,10 @@ fn debug_chosen_in_a_markers_menu_starts_without_the_editor_being_read_twice(
     fx.visual.update(|_, cx| {
         let sink = debugged.clone();
         launch::set_debugger(
-            Rc::new(move |spawn, _, _, _| sink.borrow_mut().push(spawn)),
+            Rc::new(move |spawn, _, _, _| {
+                sink.borrow_mut().push(spawn);
+                launch::resolved(Ok(0))
+            }),
             cx,
         );
     });
@@ -718,7 +724,7 @@ fn the_header_offers_what_can_run_in_the_file_and_its_button_runs_the_default(
     );
     // With a debugger installed the Debug button joins it.
     fx.visual.update(|_, cx| {
-        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
+        launch::set_debugger(Rc::new(|_, _, _, _| launch::resolved(Ok(0))), cx);
         code_shell::refresh(cx);
     });
     fx.open("script.py");

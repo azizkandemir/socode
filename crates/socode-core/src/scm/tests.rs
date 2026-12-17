@@ -1702,6 +1702,20 @@ fn outgoing_for_a_new_branch_counts_commits_no_remote_has() {
 }
 
 #[test]
+fn a_new_branch_without_commits_can_be_pushed() {
+    let (_root, _a, b) = two_clones();
+    assert!(!outgoing(&b).unwrap().can_push(), "main is up to date");
+    assert!(git(&b, &["switch", "-c", "topic"]));
+    let report = outgoing(&b).unwrap();
+    assert!(report.commits.is_empty() && report.files.is_empty());
+    assert!(report.can_push());
+    push(&b).unwrap();
+    let report = outgoing(&b).unwrap();
+    assert_eq!(report.upstream, "origin/topic");
+    assert!(!report.can_push());
+}
+
+#[test]
 fn outgoing_notes_how_far_the_branch_is_behind() {
     let (_root, a, b) = two_clones();
     std::fs::write(a.join("shared.txt"), "from a\n").unwrap();

@@ -113,28 +113,7 @@ pub(crate) fn port_of(config: &RunConfig) -> Option<u16> {
 /// action that runs through the shell is debugged as its plain words, so
 /// only a line without pipes, lists or redirections qualifies.
 pub(crate) fn debuggable(config: &RunConfig) -> Option<RunConfig> {
-    let line = format!("{} {}", config.command.trim(), config.args.trim());
-    let words = shlex::split(&line)?;
-    let python = words.first().is_some_and(|first| {
-        let name = first.rsplit('/').next().unwrap_or(first);
-        matches!(first.as_str(), "$PYTHON" | "${PYTHON}")
-            || name == "python"
-            || name.starts_with("python3")
-    });
-    if !python {
-        return None;
-    }
-    if !config.shell {
-        return Some(config.clone());
-    }
-    let shell_only = ["|", "||", "&&", ";", "&", ">", ">>", "<", "2>", "2>&1"];
-    let plain = !words.iter().any(|word| shell_only.contains(&word.as_str()))
-        && !line.contains('`')
-        && !line.contains("$(");
-    plain.then(|| RunConfig {
-        shell: false,
-        ..config.clone()
-    })
+    socode_core::code::run::debuggable_python(config)
 }
 
 /// The project looks like a Python one: its scan found a Python technology.
@@ -269,6 +248,16 @@ mod tests {
         let plain = debuggable(&shell("$PYTHON -m pytest -q")).unwrap();
         assert!(!plain.shell);
         assert!(debuggable(&shell("python3 manage.py runserver")).is_some());
+        assert!(
+            debuggable(&shell(
+                "./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000"
+            ))
+            .is_some()
+        );
+        assert!(debuggable(&shell("'venv3.14\\Scripts\\python.exe' app.py")).is_some());
+        assert!(debuggable(&shell("\"./my venv/bin/python\" -m pytest")).is_some());
+        assert!(debuggable(&shell("./venv3.14/bin/pytest -q")).is_some());
+        assert!(debuggable(&shell("python3-config --includes")).is_none());
         assert!(debuggable(&shell("$PYTHON -m pytest | tee log")).is_none());
         assert!(debuggable(&shell("bun run dev")).is_none());
         let typed = RunConfig {

@@ -4,6 +4,7 @@ pub mod naming;
 pub mod report;
 use serde::Deserialize;
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -279,6 +280,8 @@ pub struct BranchRow {
     pub upstream: Option<String>,
     pub ahead: i64,
     pub behind: i64,
+    /// Starred by the user, or the default branch they have not unstarred.
+    pub starred: bool,
 }
 /// Everything the branch popup lists, read in one pass.
 #[derive(Clone, Debug, Default)]
@@ -301,6 +304,71 @@ fn parse_track(track: &str) -> (i64, i64) {
     };
     (number("ahead "), number("behind "))
 }
+/// Stars live in the repository config, shared by its worktrees:
+/// `branch.<name>.socode-starred` (`true` or `false`) for a local branch and
+/// the values of `remote.<remote>.socode-starred` for a remote's branches.
+const STARRED: &str = "socode-starred";
+#[derive(Default)]
+struct Stars {
+    local: HashMap<String, bool>,
+    remote: HashSet<(String, String)>,
+}
+fn stars(cwd: &Path) -> Stars {
+    // Git exits with 1 when nothing matches, which is no stars.
+    let listing = git(
+        cwd,
+        &[
+            "config",
+            "--local",
+            "-z",
+            "--get-regexp",
+            r"\.socode-starred$",
+        ],
+    )
+    .unwrap_or_default();
+    let mut stars = Stars::default();
+    for entry in listing.split('\0') {
+        let Some((key, value)) = entry.split_once('\n') else {
+            continue;
+        };
+        let Some(key) = key.strip_suffix(STARRED).and_then(|k| k.strip_suffix('.')) else {
+            continue;
+        };
+        if let Some(name) = key.strip_prefix("branch.") {
+            stars.local.insert(name.to_owned(), value == "true");
+        } else if let Some(remote) = key.strip_prefix("remote.") {
+            stars.remote.insert((remote.to_owned(), value.to_owned()));
+        }
+    }
+    stars
+}
+pub fn star_branch(cwd: &Path, branch: &Branch, starred: bool) -> Result<(), String> {
+    if branch.name.is_empty() || branch.name.contains('\n') {
+        return Err("Choose a branch to star".into());
+    }
+    let Some(remote) = &branch.remote else {
+        // Written both ways: the default branch is starred until unstarred.
+        let key = format!("branch.{}.{STARRED}", branch.name);
+        let value = if starred { "true" } else { "false" };
+        return git(cwd, &["config", "--local", &key, value]).map(|_| ());
+    };
+    let key = format!("remote.{remote}.{STARRED}");
+    let _ = git(
+        cwd,
+        &[
+            "config",
+            "--local",
+            "--fixed-value",
+            "--unset-all",
+            &key,
+            &branch.name,
+        ],
+    );
+    if starred {
+        git(cwd, &["config", "--local", "--add", &key, &branch.name])?;
+    }
+    Ok(())
+}
 /// Branches with upstream and drift, the default branch and recent checkouts.
 pub fn branch_info(cwd: &Path) -> Result<BranchInfo, String> {
     git(cwd, &["rev-parse", "--show-toplevel"])?;
@@ -317,7 +385,7 @@ pub fn branch_info(cwd: &Path) -> Result<BranchInfo, String> {
             "refs/remotes/",
         ],
     )?;
-    let branches: Vec<BranchRow> = listing
+    let mut branches: Vec<BranchRow> = listing
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -331,6 +399,7 @@ pub fn branch_info(cwd: &Path) -> Result<BranchInfo, String> {
                     upstream,
                     ahead,
                     behind,
+                    starred: false,
                 })
             } else {
                 let (remote, name) = reference.strip_prefix("refs/remotes/")?.split_once('/')?;
@@ -358,6 +427,19 @@ pub fn branch_info(cwd: &Path) -> Result<BranchInfo, String> {
             })
             .map(str::to_owned)
     });
+    let stars = stars(cwd);
+    for branch in &mut branches {
+        branch.starred = match &branch.remote {
+            None => stars
+                .local
+                .get(&branch.name)
+                .copied()
+                .unwrap_or(default_branch.as_deref() == Some(branch.name.as_str())),
+            Some(remote) => stars
+                .remote
+                .contains(&(remote.clone(), branch.name.clone())),
+        };
+    }
     let mut recent: Vec<String> = Vec::new();
     if let Ok(log) = git(cwd, &["reflog", "-n", "400", "--format=%gs"]) {
         for subject in log.lines() {
@@ -892,6 +974,64 @@ mod tests {
             .iter()
             .any(|r| r.remote.as_deref() == Some("origin") && r.name == "feature/x"));
         assert!(!info.branches.iter().any(|r| r.name == "HEAD"));
+    }
+
+    #[test]
+    fn stars_are_kept_per_branch_and_follow_a_rename() {
+        let (_root, b) = clone_with_feature();
+        let local = |name: &str| Branch {
+            name: name.into(),
+            remote: None,
+        };
+        let remote = Branch {
+            name: "feature/x".into(),
+            remote: Some("origin".into()),
+        };
+        checkout(&b, &remote).unwrap();
+        let starred = |cwd: &Path| -> Vec<String> {
+            let mut names: Vec<String> = branch_info(cwd)
+                .unwrap()
+                .branches
+                .iter()
+                .filter(|r| r.starred)
+                .map(|r| match &r.remote {
+                    Some(remote) => format!("{remote}/{}", r.name),
+                    None => r.name.clone(),
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(starred(&b), ["main"]);
+
+        star_branch(&b, &local("feature/x"), true).unwrap();
+        star_branch(&b, &remote, true).unwrap();
+        star_branch(&b, &remote, true).unwrap();
+        assert_eq!(starred(&b), ["feature/x", "main", "origin/feature/x"]);
+        assert_eq!(
+            git(&b, &["config", "--get-all", "remote.origin.socode-starred"]).unwrap(),
+            "feature/x\n"
+        );
+
+        let tree = b.parent().unwrap().join("tree");
+        git(
+            &b,
+            &["worktree", "add", "-b", "side", tree.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(starred(&tree), ["feature/x", "main", "origin/feature/x"]);
+
+        star_branch(&b, &local("main"), false).unwrap();
+        star_branch(&b, &remote, false).unwrap();
+        assert_eq!(starred(&b), ["feature/x"]);
+        star_branch(&b, &local("main"), true).unwrap();
+
+        rename_branch(&b, "feature/x", "feature/y").unwrap();
+        assert_eq!(starred(&b), ["feature/y", "main"]);
+        git(&b, &["switch", "main"]).unwrap();
+        delete_branch(&b, "feature/y", true).unwrap();
+        git(&b, &["branch", "feature/y"]).unwrap();
+        assert_eq!(starred(&b), ["main"]);
     }
 
     #[test]

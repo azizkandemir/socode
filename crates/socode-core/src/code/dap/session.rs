@@ -163,6 +163,8 @@ pub struct Session {
     children: Mutex<Vec<Arc<Session>>>,
     /// The adapter has been told goodbye; it is not told twice.
     goodbye: AtomicBool,
+    /// Someone asked this session to stop (`terminate`, `disconnect`, or `close`).
+    stop_requested: AtomicBool,
     /// The adapter is being, or has been, let go of (never for a subprocess's).
     retired: AtomicBool,
     this: Weak<Session>,
@@ -214,6 +216,7 @@ impl Session {
             sync: Mutex::new(()),
             children: Mutex::new(Vec::new()),
             goodbye: AtomicBool::new(false),
+            stop_requested: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             this: this.clone(),
         });
@@ -437,6 +440,12 @@ impl Session {
         lock(&self.cache).failure.clone()
     }
 
+    /// Whether someone asked for this session to stop, as opposed to the
+    /// debuggee ending on its own.
+    pub fn stop_requested(&self) -> bool {
+        self.stop_requested.load(Ordering::SeqCst)
+    }
+
     pub fn cached_threads(&self) -> Vec<Thread> {
         lock(&self.cache).threads.clone()
     }
@@ -530,12 +539,14 @@ impl Session {
 
     /// Ends the debuggee (or, for an attached one, lets it go).
     pub fn terminate(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
         self.background("terminate", |session| session.end(true));
     }
 
     /// Leaves the debuggee. One this session launched ends with it when the
     /// adapter cannot let it run on, as debugpy cannot.
     pub fn disconnect(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
         self.background("disconnect", |session| session.end(false));
     }
 
@@ -1308,6 +1319,9 @@ impl Session {
             (cache.state.is_terminated(), cache.process_id)
         };
         let launched = self.request.kind == RequestKind::Launch;
+        if !terminated {
+            self.stop_requested.store(true, Ordering::SeqCst);
+        }
         // Marked first, so the end announced below does not hang up a
         // second time on a thread of its own.
         self.retired.store(true, Ordering::SeqCst);

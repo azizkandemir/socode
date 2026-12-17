@@ -359,7 +359,7 @@ impl Model {
                 self.initial.insert(id, stop.clone());
                 self.stopped(&session, stop, cx);
             }
-            SessionState::Terminated { exit_code } => self.ended(&session, exit_code),
+            SessionState::Terminated { exit_code } => self.ended(&session, exit_code, cx),
             SessionState::Starting | SessionState::Running => {}
         }
         if let Some(request) = session.pending_terminal() {
@@ -873,7 +873,7 @@ impl Model {
                     self.stopped(&session, stop, cx);
                 }
             }
-            SessionEvent::Terminated { exit_code } => self.ended(&session, exit_code),
+            SessionEvent::Terminated { exit_code } => self.ended(&session, exit_code, cx),
             SessionEvent::Stack { thread_id } => {
                 if id == self.session && self.thread == Some(thread_id) && self.frame.is_none() {
                     self.frame = (session.cached_stack(thread_id))
@@ -930,9 +930,15 @@ impl Model {
         self.show_stop(&stop, cx);
     }
 
-    fn ended(&mut self, session: &Arc<Session>, exit_code: Option<i32>) {
+    fn ended(&mut self, session: &Arc<Session>, exit_code: Option<i32>, cx: &mut Context<Self>) {
         if session.parent().is_some() {
             return;
+        }
+        if session.stop_requested()
+            && let Some(run) = &self.terminal
+            && run.read(cx).state().running()
+        {
+            run.update(cx, |run, cx| run.stop(cx));
         }
         match (session.failure(), exit_code) {
             (Some(failure), _) => {

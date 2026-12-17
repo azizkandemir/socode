@@ -55,6 +55,21 @@ pub enum Wait {
     Port(u16),
 }
 
+/// How a member of a group is started.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MemberMode {
+    #[default]
+    Run,
+    Debug,
+}
+
+impl MemberMode {
+    fn is_run(&self) -> bool {
+        *self == Self::Run
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GroupMember {
@@ -63,6 +78,10 @@ pub struct GroupMember {
     /// What the configuration was called when the group last saw it, to name
     /// a member whose configuration is gone.
     pub label: String,
+    /// Run normally or under the debugger. Absent from saved JSON when `Run`,
+    /// so groups saved before this change load and write back unchanged.
+    #[serde(skip_serializing_if = "MemberMode::is_run")]
+    pub mode: MemberMode,
     /// Only meaningful for a sequential group.
     pub wait: Wait,
     /// Seconds a port wait may take; after that the member has failed.
@@ -74,6 +93,7 @@ impl Default for GroupMember {
         Self {
             config: String::new(),
             label: String::new(),
+            mode: MemberMode::Run,
             wait: Wait::None,
             timeout: DEFAULT_WAIT_TIMEOUT,
         }

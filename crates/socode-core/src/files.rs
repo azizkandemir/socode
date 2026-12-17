@@ -2,12 +2,12 @@
 //! pure name and path helpers from the files feature model.
 pub mod document;
 mod index;
-pub(crate) use index::skipped_dir_excludes;
+pub(crate) use index::is_indexable_root;
 pub use index::{
     find_reference, list_project_files, list_project_files_sync_cancellable,
     list_project_files_with, match_reference, ProjectFile,
 };
-pub(crate) use index::{git_output_capped, is_indexable_root};
+pub(crate) use index::{is_private_dir, skip_walk_dir_name};
 mod name;
 mod paths;
 

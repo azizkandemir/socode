@@ -20,7 +20,8 @@ use gpui::{
 };
 use socode_core::{
     code::run::{
-        GroupMember, OnMemberExit, ProjectRuns, RunConfig, RunGroup, StartOrder, TestRunner, Wait,
+        GroupMember, MemberMode, OnMemberExit, ProjectRuns, RunConfig, RunGroup, StartOrder,
+        TestRunner, Wait,
     },
     project_scan::{Scan, Suggestion, Technology},
 };
@@ -90,6 +91,7 @@ pub(crate) enum RowKey {
 pub(crate) struct MemberRow {
     pub key: RowKey,
     pub ticked: bool,
+    pub mode: MemberMode,
     pub wait: Wait,
     timeout: Option<u32>,
 }
@@ -313,6 +315,7 @@ impl ActionDialog {
                     rows.push(MemberRow {
                         key: RowKey::Config(member.config.clone()),
                         ticked: true,
+                        mode: member.mode,
                         wait: member.wait,
                         timeout: Some(member.timeout),
                     });
@@ -327,6 +330,7 @@ impl ActionDialog {
                 rows.push(MemberRow {
                     key: RowKey::Config(config.id.clone()),
                     ticked: false,
+                    mode: MemberMode::Run,
                     wait: config.ready,
                     timeout: None,
                 });
@@ -420,6 +424,7 @@ impl ActionDialog {
             MemberRow {
                 key,
                 ticked: true,
+                mode: MemberMode::Run,
                 wait: ready,
                 timeout: None,
             },
@@ -547,6 +552,46 @@ impl ActionDialog {
         }
     }
 
+    /// Whether row `at`'s action can be started under the debugger.
+    pub(crate) fn row_debuggable(&self, at: usize, cx: &App) -> bool {
+        let Some(row) = self.rows.get(at) else {
+            return false;
+        };
+        let runs = settings::runs(&self.project, cx);
+        match &row.key {
+            RowKey::Config(id) => runs
+                .get(id)
+                .is_some_and(|config| actions::debuggable(config).is_some()),
+            RowKey::Draft => {
+                let command = Self::text(&self.command, cx);
+                !command.is_empty()
+                    && actions::debuggable(&RunConfig {
+                        command,
+                        shell: true,
+                        ..RunConfig::default()
+                    })
+                    .is_some()
+            }
+        }
+    }
+
+    pub(crate) fn toggle_mode(&mut self, at: usize, cx: &mut Context<Self>) {
+        if !self.row_debuggable(at, cx) {
+            if let Some(row) = self.rows.get_mut(at) {
+                row.mode = MemberMode::Run;
+            }
+            return;
+        }
+        if let Some(row) = self.rows.get_mut(at) {
+            row.mode = match row.mode {
+                MemberMode::Run => MemberMode::Debug,
+                MemberMode::Debug => MemberMode::Run,
+            };
+            self.group_error = None;
+            cx.notify();
+        }
+    }
+
     /// The ticked rows' numbers in start order, by row.
     pub(crate) fn numbers(&self) -> Vec<Option<usize>> {
         let mut next = 0;
@@ -595,10 +640,18 @@ impl ActionDialog {
                     RowKey::Config(id) => id.clone(),
                     RowKey::Draft => draft.clone()?,
                 };
-                let label = runs.get(&config)?.label();
+                let config_ref = runs.get(&config)?;
+                let label = config_ref.label();
+                let mode = match row.mode {
+                    MemberMode::Debug if actions::debuggable(config_ref).is_some() => {
+                        MemberMode::Debug
+                    }
+                    _ => MemberMode::Run,
+                };
                 Some(GroupMember {
                     config,
                     label,
+                    mode,
                     wait: match self.order {
                         StartOrder::Sequential => row.wait,
                         StartOrder::Parallel => Wait::None,
@@ -1404,13 +1457,14 @@ impl ActionDialog {
         };
         let rows: Vec<AnyElement> = (self.rows.iter().enumerate())
             .filter_map(|(at, row)| {
-                let (glyph, name, command) = match &row.key {
+                let (glyph, name, command, debuggable) = match &row.key {
                     RowKey::Config(id) => {
                         let config = runs.get(id)?;
                         (
                             actions::icon_of(&config.icon),
                             config.label(),
                             config.command.clone(),
+                            actions::debuggable(config).is_some(),
                         )
                     }
                     RowKey::Draft => (
@@ -1421,11 +1475,19 @@ impl ActionDialog {
                             draft_name.clone()
                         },
                         draft_command.clone(),
+                        !draft_command.is_empty()
+                            && actions::debuggable(&RunConfig {
+                                command: draft_command.clone(),
+                                shell: true,
+                                ..RunConfig::default()
+                            })
+                            .is_some(),
                     ),
                 };
                 let number = numbers[at];
                 let slot = self.wait_anchors[at].clone();
                 let wait = row.wait;
+                let is_debug = debuggable && row.mode == MemberMode::Debug;
                 // The checkbox and the number come first.
                 let lead = div()
                     .flex()
@@ -1467,6 +1529,71 @@ impl ActionDialog {
                     .cursor_pointer()
                     .hover(|s| s.bg(content(0.05)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(at, cx)))
+                    .when(row.ticked, |d| {
+                        let (mode_glyph, mode_label, mode_tip) = match (debuggable, is_debug) {
+                            (false, _) => ("play", "Run", "Only a Python command can be debugged."),
+                            (true, false) => {
+                                ("play", "Run", "Start normally (click to switch to Debug)")
+                            }
+                            (true, true) => (
+                                "bug",
+                                "Debug",
+                                "Start under the debugger (click to switch to Run)",
+                            ),
+                        };
+                        d.child(
+                            div()
+                                .id(("group-mode", at))
+                                .debug_selector(move || format!("group-mode-{at}"))
+                                .role(Role::Button)
+                                .aria_label(format!("{mode_label} mode"))
+                                .tooltip(tip(mode_tip))
+                                .flex_shrink_0()
+                                .h(px(22.))
+                                .px(px(7.))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .text_size(px(11.5))
+                                .whitespace_nowrap()
+                                .map(|d| {
+                                    if !debuggable {
+                                        d.border_color(content(0.06))
+                                            .text_color(content(0.35))
+                                            .cursor_default()
+                                    } else if is_debug {
+                                        d.border_color(accent_color())
+                                            .bg(content(0.08))
+                                            .text_color(content(1.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(content(0.12)))
+                                    } else {
+                                        d.border_color(content(0.1))
+                                            .text_color(content(0.65))
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.border_color(content(0.2)).text_color(content(1.))
+                                            })
+                                    }
+                                })
+                                .child(icon(mode_glyph, 11.).text_color(if !debuggable {
+                                    content(0.35)
+                                } else if is_debug {
+                                    accent_color()
+                                } else {
+                                    content(0.6)
+                                }))
+                                .child(mode_label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if debuggable {
+                                        this.toggle_mode(at, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .when(row.ticked && sequential, |d| {
                         d.child(
                             div()

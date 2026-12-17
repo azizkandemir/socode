@@ -447,16 +447,13 @@ fn pieces(text: &str) -> Vec<(&str, usize, usize)> {
     out
 }
 
-/// The columns where a removed line and the line that replaced it differ,
-/// for each of the two. Nothing when they share too little to compare:
-/// marking most of both lines says less than the line tint already does.
-fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
-    const LONGEST: usize = 2_000;
-    if old.len() > LONGEST || new.len() > LONGEST {
-        return None;
-    }
-    let (old, new) = (expand_tabs(old), expand_tabs(new));
-    let (old, new) = (pieces(&old), pieces(&new));
+/// The pieces by which two lines differ, as stretches of each one's pieces.
+/// Nothing when they share too little to compare: marking most of both
+/// lines says less than the line tint already does.
+fn changed_pieces(
+    old: &[(&str, usize, usize)],
+    new: &[(&str, usize, usize)],
+) -> Option<[Vec<std::ops::Range<usize>>; 2]> {
     let ink = |side: &[(&str, usize, usize)]| {
         side.iter()
             .filter(|p| !p.0.trim().is_empty())
@@ -466,18 +463,15 @@ fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
     let old_texts: Vec<&str> = old.iter().map(|p| p.0).collect();
     let new_texts: Vec<&str> = new.iter().map(|p| p.0).collect();
     let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &old_texts, &new_texts);
-    let mut out = [Vec::new(), Vec::new()];
+    let mut out: [Vec<std::ops::Range<usize>>; 2] = [Vec::new(), Vec::new()];
     let mut shared = 0;
-    let mark = |list: &mut Vec<(usize, usize)>,
-                side: &[(&str, usize, usize)],
-                range: std::ops::Range<usize>| {
+    let mark = |list: &mut Vec<std::ops::Range<usize>>, range: std::ops::Range<usize>| {
         if range.is_empty() {
             return;
         }
-        let (from, to) = (side[range.start].1, side[range.end - 1].2);
         match list.last_mut() {
-            Some(last) if last.1 == from => last.1 = to,
-            _ => list.push((from, to)),
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => list.push(range),
         }
     };
     for op in ops {
@@ -487,11 +481,54 @@ fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
             continue;
         }
         let [removed, added] = &mut out;
-        mark(removed, &old, before);
-        mark(added, &new, after);
+        mark(removed, before);
+        mark(added, after);
     }
-    let most = ink(&old).max(ink(&new));
+    let most = ink(old).max(ink(new));
     (most > 0 && shared * 3 >= most).then_some(out)
+}
+
+/// Lines longer than this are not compared piece by piece.
+const LONGEST_COMPARED: usize = 2_000;
+
+/// The columns where a removed line and the line that replaced it differ,
+/// for each of the two; see [`changed_pieces`] for when there are none.
+fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
+    if old.len() > LONGEST_COMPARED || new.len() > LONGEST_COMPARED {
+        return None;
+    }
+    let (old, new) = (expand_tabs(old), expand_tabs(new));
+    let (old, new) = (pieces(&old), pieces(&new));
+    let [removed, added] = changed_pieces(&old, &new)?;
+    let columns = |side: &[(&str, usize, usize)], found: Vec<std::ops::Range<usize>>| {
+        (found.iter())
+            .map(|range| (side[range.start].1, side[range.end - 1].2))
+            .collect()
+    };
+    Some([columns(&old, removed), columns(&new, added)])
+}
+
+/// The same as bytes of the two lines, for texts drawn by the editor.
+pub(crate) fn changed_bytes(old: &str, new: &str) -> Option<[Vec<std::ops::Range<usize>>; 2]> {
+    if old.len() > LONGEST_COMPARED || new.len() > LONGEST_COMPARED {
+        return None;
+    }
+    let (old, new) = (pieces(old), pieces(new));
+    let [removed, added] = changed_pieces(&old, &new)?;
+    let bytes = |side: &[(&str, usize, usize)], found: Vec<std::ops::Range<usize>>| {
+        // The pieces follow each other and cover the line.
+        let mut starts = Vec::with_capacity(side.len() + 1);
+        let mut at = 0;
+        for piece in side {
+            starts.push(at);
+            at += piece.0.len();
+        }
+        starts.push(at);
+        (found.iter())
+            .map(|range| starts[range.start]..starts[range.end])
+            .collect()
+    };
+    Some([bytes(&old, removed), bytes(&new, added)])
 }
 
 /// For every line of a hunk, the columns that changed against the line it
@@ -3046,6 +3083,11 @@ mod tests {
         assert_eq!((removed, added), (vec![], vec![(12, 15)]));
         // Lines with little in common are left to the line tint.
         assert!(changed_columns("import bleach", "return jsonify(response)").is_none());
+        // As bytes a tab is one, and a letter may be two.
+        let [removed, added] = changed_bytes("\tş = call(ten)", "\tş = call(eleven)").unwrap();
+        assert_eq!(removed.first(), Some(&(11..14)));
+        assert_eq!(added.first(), Some(&(11..17)));
+        assert_eq!((removed.len(), added.len()), (1, 1));
 
         let line = |kind, text: &str| Line {
             kind,

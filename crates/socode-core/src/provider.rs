@@ -1260,7 +1260,12 @@ impl Protocol {
                 }
                 return Ok(());
             }
-            return questions::respond(stdin, wire, &kind, &request, &question, control.decision);
+            let result =
+                questions::respond(stdin, wire, &kind, &request, &question, control.decision);
+            if result.is_ok() {
+                self.acp_restart_prompt_deadline();
+            }
+            return result;
         }
         let Some((wire, kind, request)) = self.approvals.remove(&control.id) else {
             return Ok(());
@@ -1268,7 +1273,11 @@ impl Protocol {
         let allow = matches!(control.decision, Decision::Allow | Decision::Session);
         let session = matches!(control.decision, Decision::Session);
         if kind == "acp" {
-            return acp::respond(stdin, wire, &request, control.decision);
+            let result = acp::respond(stdin, wire, &request, control.decision);
+            if result.is_ok() {
+                self.acp_restart_prompt_deadline();
+            }
+            return result;
         }
         if kind == "codex-mcp" {
             return write_json(

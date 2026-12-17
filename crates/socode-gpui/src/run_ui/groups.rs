@@ -1,23 +1,28 @@
 //! Run groups in the interface: pressing a group starts its members through
 //! `start::begin_in`, the way a single configuration starts, and the core's
 //! `Sequence` says what comes next. This module only carries it out: it
-//! starts members, waits for a delay or a port off the UI thread, stops
-//! members, and tells the sequence what the registry reports. One press is one
-//! `Active`, kept per checkout and group so that a second press during the
-//! start does not run a second sequence, and kept for as long as one of its
-//! members runs so that the footer can show the group as one row.
+//! starts members (in run or debug mode), waits for a delay or a port off the
+//! UI thread, stops members, and tells the sequence what the run registry and
+//! debug sessions report. One press is one `Active`, kept per checkout and
+//! group so that a second press during the start does not run a second
+//! sequence, and kept for as long as one of its members runs so that the
+//! footer can show the group as one row.
 //!
 //! Everything here runs on the UI thread outside the shell's own update (a
-//! press is deferred by its caller, the rest comes from tasks and registry
-//! events), so it may call into `code_shell` like `start` does; it never reads
-//! the shell while the footer draws, which only calls `running`.
-use super::start::{self, GroupTab, Request, Target};
-use crate::code_shell::{self, context::Checkout, settings};
+//! press is deferred by its caller, the rest comes from tasks and registry or
+//! session events), so it may call into `code_shell` like `start` does; it
+//! never reads the shell while the footer draws, which only calls `running_groups`.
+use super::{
+    actions,
+    start::{self, GroupTab, Handle, Request, Target},
+};
+use crate::code_shell::{self, context::Checkout, launch, settings};
 use gpui::{App, Global, Task, Window};
 use socode_core::{
     code::{
+        dap::{SessionEvent, SessionId, SessionState},
         run::{
-            GroupAction, GroupEvent, Phase, RunConfig, RunContext, RunEvent, RunId, RunState,
+            GroupAction, GroupEvent, MemberMode, Phase, RunConfig, RunContext, RunEvent, RunState,
             Sequence, StartedBy, Wait, port_open,
         },
         services::services,
@@ -42,12 +47,17 @@ struct Active {
     /// The configurations as they were when the group was pressed, by member;
     /// none for a member whose configuration is gone.
     configs: Vec<Option<RunConfig>>,
-    runs: Vec<Option<RunId>>,
+    /// Saved mode per member at the time the group was pressed.
+    modes: Vec<MemberMode>,
+    /// Each member's live run or debug session, once started or adopted.
+    members: Vec<Option<Handle>>,
     /// A member's tab has been shown, so the dock is open.
     revealed: bool,
     /// Starts that have not reported yet.
     inflight: usize,
     waits: Vec<Option<Task<()>>>,
+    /// Subscriptions following debugged members until their sessions end.
+    watches: Vec<Option<Task<()>>>,
 }
 
 #[derive(Default)]
@@ -63,7 +73,7 @@ pub(super) fn init(cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {
             if let RunEvent::Changed(id) = event {
-                cx.update(|cx| member_changed(id, cx));
+                cx.update(|cx| member_changed(Handle::Run(id), cx));
             }
         }
     })
@@ -108,6 +118,7 @@ pub(super) fn press(
     let configs: Vec<Option<RunConfig>> = (spec.members.iter())
         .map(|member| runs.get(&member.config).cloned())
         .collect();
+    let modes: Vec<MemberMode> = (spec.members.iter()).map(|member| member.mode).collect();
     let count = configs.len();
     let state = cx.global_mut::<Groups>();
     state.last_token += 1;
@@ -125,10 +136,12 @@ pub(super) fn press(
         name: spec.name.clone(),
         sequence,
         configs,
-        runs: vec![None; count],
+        modes,
+        members: vec![None; count],
         revealed: false,
         inflight: 0,
         waits: (0..count).map(|_| None).collect(),
+        watches: (0..count).map(|_| None).collect(),
     });
     let actions = match active(token, cx) {
         Some(active) => active.sequence.begin(),
@@ -174,16 +187,12 @@ fn deliver(token: u64, events: Vec<GroupEvent>, window: &mut Window, cx: &mut Ap
         known.token == token
             && known.inflight == 0
             && known.sequence.phase() != Phase::Starting
-            && !(known.runs.iter().flatten()).any(|id| running(*id))
+            && !(known.members.iter().flatten()).any(|handle| handle.is_running())
     };
     cx.global_mut::<Groups>()
         .active
         .retain(|known| !over(known));
     code_shell::refresh(cx);
-}
-
-fn running(id: RunId) -> bool {
-    (services().runs().get(id)).is_some_and(|info| info.state.is_running())
 }
 
 /// Does what the sequence asked. What it learns on the way (a member that
@@ -205,18 +214,20 @@ fn perform(
                 }
             }
             GroupAction::Stop(members) => {
-                let ids: Vec<RunId> = match active(token, cx) {
-                    Some(active) => (members.iter()).filter_map(|at| active.runs[*at]).collect(),
+                let handles: Vec<Handle> = match active(token, cx) {
+                    Some(active) => (members.iter())
+                        .filter_map(|at| active.members[*at])
+                        .collect(),
                     None => Vec::new(),
                 };
-                for id in ids {
-                    start::stop(id);
+                for handle in handles {
+                    handle.stop();
                 }
             }
             GroupAction::Reveal(at) => {
-                let id = active(token, cx).and_then(|active| active.runs[at]);
-                if let Some(id) = id {
-                    start::reveal(id, window, cx);
+                let handle = active(token, cx).and_then(|active| active.members[at]);
+                if let Some(handle) = handle {
+                    handle.reveal(window, cx);
                 }
             }
             GroupAction::Notice(text) => start::notice(text, window, cx),
@@ -229,35 +240,61 @@ fn perform(
 /// Starts member `at` unless it runs already, in which case it counts as
 /// started. A start reports later, from its own task.
 fn start_member(token: u64, at: usize, cx: &mut App) -> Option<GroupEvent> {
-    let (config, checkout, context, name, reveal) = {
+    let (config, mode, checkout, context, name, reveal) = {
         let active = active(token, cx)?;
         let Some(config) = active.configs[at].clone() else {
             let why = "Its run configuration no longer exists.".to_owned();
             return Some(GroupEvent::StartFailed(at, why));
         };
+        let mode = active.modes[at];
         let reveal = !std::mem::replace(&mut active.revealed, true);
         (
             config,
+            mode,
             active.checkout.clone(),
             active.context.clone(),
             active.name.clone(),
             reveal,
         )
     };
-    if let Some(id) = start::running_config(&config.id, &checkout.folder, cx) {
+    if let Some(handle) = start::running_config(&config.id, &checkout.folder, cx) {
+        let watch = match handle {
+            Handle::Debug(id) => watch_debug(id, cx),
+            Handle::Run(_) => None,
+        };
         let active = active(token, cx)?;
-        active.runs[at] = Some(id);
+        active.members[at] = Some(handle);
+        active.watches[at] = watch;
         // Its tab is open already; the dock is what the first start shows.
         active.revealed |= !reveal;
         return Some(GroupEvent::Started(at));
     }
+    let debug = mode == MemberMode::Debug;
+    let config = if debug {
+        let Some(plain) = actions::debuggable(&config) else {
+            let why = format!(
+                "\u{201c}{}\u{201d} cannot be debugged: only a Python command can be debugged.",
+                config.label()
+            );
+            return Some(GroupEvent::StartFailed(at, why));
+        };
+        if !launch::can_debug(cx) {
+            return Some(GroupEvent::StartFailed(
+                at,
+                "No debugger is installed.".to_owned(),
+            ));
+        }
+        plain
+    } else {
+        config
+    };
     active(token, cx)?.inflight += 1;
     let outcome = start::begin_in(
         Request {
             target: Target::Config { config, context },
             checkout,
             by: StartedBy::User,
-            debug: false,
+            debug,
             reveal: true,
         },
         Some(GroupTab {
@@ -279,51 +316,99 @@ fn start_member(token: u64, at: usize, cx: &mut App) -> Option<GroupEvent> {
     None
 }
 
-/// A start reported: the member's run, or the sentence saying why not.
+/// A start reported: the member's live process, or the sentence saying why not.
 fn member_started(
     token: u64,
     at: usize,
-    result: Result<RunId, String>,
+    result: Result<Handle, String>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let watch = match &result {
+        Ok(Handle::Debug(id)) => watch_debug(*id, cx),
+        _ => None,
+    };
     let Some(active) = active(token, cx) else {
         return;
     };
     active.inflight = active.inflight.saturating_sub(1);
     let events = match result {
-        Ok(id) => {
-            active.runs[at] = Some(id);
-            let mut events = vec![GroupEvent::Started(at)];
-            // It may have ended before this was told.
-            events.extend(ended(at, id));
-            events
+        Ok(handle) => {
+            if let Handle::Debug(id) = handle
+                && let Some(failure) = services().dap().get(id).and_then(|s| s.failure())
+            {
+                vec![GroupEvent::StartFailed(at, failure)]
+            } else {
+                active.members[at] = Some(handle);
+                active.watches[at] = watch;
+                let mut events = vec![GroupEvent::Started(at)];
+                // It may have ended before this was told.
+                events.extend(ended(at, handle));
+                events
+            }
         }
         Err(sentence) => vec![GroupEvent::StartFailed(at, sentence)],
     };
     deliver(token, events, window, cx);
 }
 
-/// What the registry says about a run that is not running, as an event.
-fn ended(at: usize, id: RunId) -> Option<GroupEvent> {
-    match services().runs().get(id)?.state {
-        RunState::Running => None,
-        RunState::Exited(code) => Some(GroupEvent::Exited(at, code)),
-        RunState::Stopped => Some(GroupEvent::Stopped(at)),
+/// Follows a debug session so the group hears when it pauses, resumes or ends.
+fn watch_debug(id: SessionId, cx: &mut App) -> Option<Task<()>> {
+    let session = services().dap().get(id)?;
+    let events = session.subscribe();
+    Some(cx.spawn(async move |cx| {
+        while let Ok(event) = events.recv().await {
+            match event {
+                SessionEvent::Terminated { .. } => {
+                    cx.update(|cx| member_changed(Handle::Debug(id), cx));
+                    return;
+                }
+                SessionEvent::StateChanged(_) => {
+                    cx.update(code_shell::refresh);
+                }
+                _ => {}
+            }
+        }
+        // The session channel closed (for instance after removal).
+        cx.update(|cx| member_changed(Handle::Debug(id), cx));
+    }))
+}
+
+/// What the registry or debug manager says about a member that is no longer
+/// running, as an event.
+fn ended(at: usize, handle: Handle) -> Option<GroupEvent> {
+    match handle {
+        Handle::Run(id) => match services().runs().get(id)?.state {
+            RunState::Running => None,
+            RunState::Exited(code) => Some(GroupEvent::Exited(at, code)),
+            RunState::Stopped => Some(GroupEvent::Stopped(at)),
+        },
+        Handle::Debug(id) => {
+            let Some(session) = services().dap().get(id) else {
+                return Some(GroupEvent::Stopped(at));
+            };
+            match session.state() {
+                SessionState::Terminated { exit_code } => match session.stop_requested() {
+                    true => Some(GroupEvent::Stopped(at)),
+                    false => Some(GroupEvent::Exited(at, exit_code)),
+                },
+                SessionState::Starting | SessionState::Running | SessionState::Stopped(_) => None,
+            }
+        }
     }
 }
 
-/// A run's state changed: if it is a member of a group, the group hears of
-/// it ending.
-fn member_changed(id: RunId, cx: &mut App) {
+/// A run or debug session's state changed: if it is a member of a group, the
+/// group hears of it ending.
+fn member_changed(handle: Handle, cx: &mut App) {
     let Some(state) = cx.try_global::<Groups>() else {
         return;
     };
     let mut heard: Vec<(u64, GroupEvent)> = Vec::new();
     for active in &state.active {
-        for (at, run) in active.runs.iter().enumerate() {
-            if *run == Some(id)
-                && let Some(event) = ended(at, id)
+        for (at, member) in active.members.iter().enumerate() {
+            if *member == Some(handle)
+                && let Some(event) = ended(at, handle)
             {
                 heard.push((active.token, event));
             }
@@ -387,9 +472,10 @@ pub(super) struct RunningGroup {
     pub text: String,
     /// The members that run, in list order, with the name of their
     /// configuration.
-    pub members: Vec<(String, RunId)>,
-    /// Every run the group has had, which the footer lists only here.
-    pub covers: Vec<RunId>,
+    pub members: Vec<(String, Handle)>,
+    /// Every run or debug session the group has had, which the footer lists
+    /// only here.
+    pub covers: Vec<Handle>,
 }
 
 /// The project's groups that are starting or have members running. Reads
@@ -404,10 +490,10 @@ pub(super) fn running_groups(project: &str, cx: &App) -> Vec<RunningGroup> {
         if path_key(&active.project) != key {
             continue;
         }
-        let members: Vec<(String, RunId)> = (active.runs.iter().enumerate())
-            .filter_map(|(at, run)| Some((at, (*run)?)))
-            .filter(|(_, id)| running(*id))
-            .map(|(at, id)| (active.sequence.label(at).to_owned(), id))
+        let members: Vec<(String, Handle)> = (active.members.iter().enumerate())
+            .filter_map(|(at, member)| Some((at, (*member)?)))
+            .filter(|(_, handle)| handle.is_running())
+            .map(|(at, handle)| (active.sequence.label(at).to_owned(), handle))
             .collect();
         let starting = active.inflight > 0 || active.sequence.phase() == Phase::Starting;
         if members.is_empty() && !starting {
@@ -425,7 +511,7 @@ pub(super) fn running_groups(project: &str, cx: &App) -> Vec<RunningGroup> {
             id: active.group.clone(),
             name: active.name.clone(),
             text: format!("{} \u{00b7} {progress}", active.name),
-            covers: active.runs.iter().flatten().copied().collect(),
+            covers: active.members.iter().flatten().copied().collect(),
             members,
         });
     }

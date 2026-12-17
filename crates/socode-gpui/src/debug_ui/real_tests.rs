@@ -67,7 +67,11 @@ fn a_script_is_debugged_through_the_launcher_with_the_real_debugpy(cx: &mut Test
         folder: folder.to_string_lossy().into_owned(),
     };
     let spawn = file_spawn(&script.to_string_lossy(), &checkout);
-    assert!(visual.update(|window, cx| launch::debug(spawn, checkout, window, cx)));
+    assert!(
+        visual
+            .update(|window, cx| launch::debug(spawn, checkout, window, cx))
+            .is_some()
+    );
 
     let mut found = None;
     wait(visual, "the session", |cx| {
@@ -178,7 +182,11 @@ fn debug_a_file(
         folder: folder.to_string_lossy().into_owned(),
     };
     let spawn = file_spawn(&file.to_string_lossy(), &checkout);
-    assert!(visual.update(|window, cx| launch::debug(spawn, checkout, window, cx)));
+    assert!(
+        visual
+            .update(|window, cx| launch::debug(spawn, checkout, window, cx))
+            .is_some()
+    );
 
     let mut found = None;
     wait(visual, "the session", |cx| {

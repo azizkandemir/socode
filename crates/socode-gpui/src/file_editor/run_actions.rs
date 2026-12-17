@@ -544,7 +544,10 @@ def helper():
         let sink = debugged.clone();
         fx.visual.update(|_, cx| {
             launch::set_debugger(
-                Rc::new(move |spawn, _, _, _| sink.borrow_mut().push(spawn)),
+                Rc::new(move |spawn, _, _, _| {
+                    sink.borrow_mut().push(spawn);
+                    launch::resolved(Ok(0))
+                }),
                 cx,
             )
         });
@@ -594,8 +597,9 @@ mod tests {
 }
 ";
         let mut fx = Fixture::new(&[("src/lib.rs", lib)], cx);
-        fx.visual
-            .update(|_, cx| launch::set_debugger(Rc::new(|_, _, _, _| {}), cx));
+        fx.visual.update(|_, cx| {
+            launch::set_debugger(Rc::new(|_, _, _, _| launch::resolved(Ok(0))), cx)
+        });
         let editor = fx.open("src/lib.rs");
         fx.caret_at(&editor, "assert_eq");
         let rows = fx.rows(&editor);
@@ -665,7 +669,10 @@ mod tests {
         let sink = debugged.clone();
         fx.visual.update(|_, cx| {
             launch::set_debugger(
-                Rc::new(move |spawn, _, _, _| sink.borrow_mut().push(spawn)),
+                Rc::new(move |spawn, _, _, _| {
+                    sink.borrow_mut().push(spawn);
+                    launch::resolved(Ok(0))
+                }),
                 cx,
             )
         });

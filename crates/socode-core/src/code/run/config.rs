@@ -268,7 +268,8 @@ impl ProjectRuns {
 mod tests {
     use super::*;
     use crate::code::run::group::{
-        GroupMember, OnFailedStart, OnMemberExit, StartOrder, Wait, DEFAULT_WAIT_TIMEOUT,
+        GroupMember, MemberMode, OnFailedStart, OnMemberExit, StartOrder, Wait,
+        DEFAULT_WAIT_TIMEOUT,
     };
 
     fn config(name: &str, command: &str) -> RunConfig {
@@ -497,6 +498,66 @@ mod tests {
         );
         assert_eq!(group.members[0].wait, Wait::None);
         assert_eq!(group.members[0].timeout, DEFAULT_WAIT_TIMEOUT);
+        assert_eq!(group.members[0].mode, MemberMode::Run);
+        // A Run member writes back without a mode field, so old groups stay unchanged.
+        let bare_saved = serde_json::to_string(&bare).unwrap();
+        assert!(!bare_saved.contains("\"mode\""), "{bare_saved}");
+    }
+
+    #[test]
+    fn member_mode_round_trips_and_survives_normalization() {
+        let mut runs = ProjectRuns::default();
+        let api = runs.add(config("API", "python app.py"));
+        let worker = runs.add(config("Worker", "python worker.py"));
+        let first = group_of(&mut runs, "Dev", &[&api, &worker]);
+        runs.group_mut(&first).unwrap().members[0].mode = MemberMode::Debug;
+        // The same action can be Debug in one group and Run in another.
+        let second = group_of(&mut runs, "Plain", &[&api]);
+        assert_eq!(
+            runs.group(&second).unwrap().members[0].mode,
+            MemberMode::Run
+        );
+
+        let saved = serde_json::to_string(&runs).unwrap();
+        assert!(saved.contains("\"mode\":\"debug\""), "{saved}");
+        let restored: ProjectRuns = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored, runs);
+        assert_eq!(
+            restored.group(&first).unwrap().members[0].mode,
+            MemberMode::Debug
+        );
+        assert_eq!(
+            restored.group(&first).unwrap().members[1].mode,
+            MemberMode::Run
+        );
+        assert_eq!(
+            restored.group(&second).unwrap().members[0].mode,
+            MemberMode::Run
+        );
+
+        // Normalization preserves each member's mode alongside refreshed labels.
+        let mut renamed = runs.get(&api).unwrap().clone();
+        renamed.name = "Backend API".into();
+        runs.update(renamed);
+        let normalized = runs.normalized();
+        let dev = normalized.group(&first).unwrap();
+        assert_eq!(dev.members[0].label, "Backend API");
+        assert_eq!(dev.members[0].mode, MemberMode::Debug);
+        assert_eq!(dev.members[1].mode, MemberMode::Run);
+
+        // Duplicating a group keeps each member's mode.
+        let mut copy = dev.clone();
+        copy.name = "Dev copy".into();
+        let mut runs = normalized;
+        let copy_id = runs.add_group(copy);
+        assert_eq!(
+            runs.group(&copy_id).unwrap().members[0].mode,
+            MemberMode::Debug
+        );
+        assert_eq!(
+            runs.group(&copy_id).unwrap().members[1].mode,
+            MemberMode::Run
+        );
     }
 
     #[test]

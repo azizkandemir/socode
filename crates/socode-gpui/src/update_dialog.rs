@@ -412,8 +412,10 @@ impl UpdateDialog {
     fn summary(&self, report: &UpdateReport) -> String {
         if matches!(self.source, Source::Push { .. }) {
             let n = report.commits.len();
-            return if n == 0 {
+            return if !report.can_push() {
                 format!("Nothing to push to {}", report.upstream)
+            } else if n == 0 {
+                format!("No new commits to push to {}", report.upstream)
             } else {
                 format!(
                     "{n} commit{} to push to {} · {} file{} changed",
@@ -622,10 +624,12 @@ impl Render for UpdateDialog {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(content(0.5))
-                .child(if matches!(self.source, Source::Push { .. }) {
-                    "Nothing to push."
-                } else {
-                    "Everything is up to date."
+                .child(match &self.source {
+                    Source::Push { .. } if report.can_push() => {
+                        "No new commits. Push creates this branch on the remote."
+                    }
+                    Source::Push { .. } => "Nothing to push.",
+                    _ => "Everything is up to date.",
                 })
                 .into_any_element(),
             Phase::Done(report) => div()
@@ -703,7 +707,7 @@ impl Render for UpdateDialog {
                         if report.behind == 1 { "" } else { "s" }
                     ));
                 }
-                (!report.commits.is_empty(), notes)
+                (report.can_push(), notes)
             }
             _ => (false, Vec::new()),
         };
@@ -793,6 +797,7 @@ impl Render for UpdateDialog {
                                 ),
                                 self.pushing,
                             )
+                            .debug_selector(|| "update-push".into())
                             .on_click(cx.listener(|this, _, _, cx| this.push_now(cx))),
                         )
                     })
@@ -866,6 +871,45 @@ mod tests {
             })
             .unwrap()
         })
+    }
+
+    #[gpui::test]
+    fn a_new_branch_without_commits_offers_push(cx: &mut gpui::TestAppContext) {
+        use gpui::VisualTestContext;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["commit", "--allow-empty", "-m", "first"]);
+        git(&["init", "--bare", "../remote.git"]);
+        git(&["remote", "add", "origin", "../remote.git"]);
+        git(&["push", "-u", "origin", "main"]);
+        git(&["switch", "-c", "topic"]);
+        let cwd = repo.to_string_lossy().to_string();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(cwd.clone(), cx));
+                cx.new(|cx| UpdateDialog::new(git, cwd, Source::Push { warn: None }, window, cx))
+            })
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let push = visual.debug_bounds("update-push").expect("a Push button");
+        visual.simulate_click(push.center(), Default::default());
+        visual.run_until_parked();
+        git(&["rev-parse", "--verify", "origin/topic"]);
     }
 
     #[gpui::test]

@@ -279,6 +279,10 @@ impl<'a> Values<'a> {
         }
     }
 
+    pub(crate) fn toolchain(&self) -> &'a Toolchain {
+        self.toolchain
+    }
+
     pub(crate) fn python(&self) -> Option<String> {
         self.python
             .get_or_init(|| self.toolchain.python().map(|path| text(&path)))

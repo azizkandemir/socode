@@ -6,6 +6,10 @@ use crate::pane_layout::{Edge, PaneNode, SplitDir, leaf};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub(crate) const PROJECT_RAIL_MIN_WIDTH: f32 = 240.;
+pub(crate) const PROJECT_RAIL_MAX_WIDTH: f32 = 360.;
+pub(crate) const PROJECT_RAIL_DEFAULT_WIDTH: f32 = PROJECT_RAIL_MIN_WIDTH;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
     Inbox,
@@ -664,7 +668,7 @@ impl Default for Workspace {
             new_layout_boxy: true,
             project_rail_open: true,
             project_rail_monos_pinned: false,
-            project_rail_width: 220.,
+            project_rail_width: PROJECT_RAIL_DEFAULT_WIDTH,
             project_rail_pinned: HashSet::new(),
             project_rail_expanded: HashSet::new(),
             project_rail_worktrees_collapsed: HashSet::new(),
@@ -839,9 +843,11 @@ impl Workspace {
         // Hidden project navigation is retired; collapsed always means icons.
         state.preferences.collapsed_project_rail = "compact".into();
         state.project_rail_width = if state.project_rail_width.is_finite() {
-            state.project_rail_width.clamp(176., 360.)
+            state
+                .project_rail_width
+                .clamp(PROJECT_RAIL_MIN_WIDTH, PROJECT_RAIL_MAX_WIDTH)
         } else {
-            220.
+            PROJECT_RAIL_DEFAULT_WIDTH
         };
         if state.project.is_empty() {
             state.project = cwd.into();

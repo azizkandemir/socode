@@ -28,6 +28,14 @@ const NOTICE_TAB: &str = "debug-notice";
 
 pub(super) fn init(cx: &mut App) {
     launch::set_debugger(Rc::new(start), cx);
+    launch::set_debug_revealer(
+        Rc::new(|id, cx| {
+            if let Some(debugger) = sessions::debugger(cx) {
+                debugger.update(cx, |debugger, cx| debugger.focus(id, cx));
+            }
+        }),
+        cx,
+    );
 }
 
 /// The program a file is debugged as: Python's interpreter or Node on it,
@@ -77,8 +85,14 @@ fn has_tsx(file: &std::path::Path, checkout: &std::path::Path) -> bool {
 
 /// Debugs what `spawn` would run, with the debuggee in a terminal tab.
 /// The adapter is started off the interface thread; the session's tab
-/// appears when the manager lists it.
-pub(super) fn start(mut spawn: Spawn, checkout: Checkout, window: &mut Window, cx: &mut App) {
+/// appears when the manager lists it, and the returned channel reports the
+/// session id or the sentence saying why it could not start.
+pub(super) fn start(
+    mut spawn: Spawn,
+    checkout: Checkout,
+    window: &mut Window,
+    cx: &mut App,
+) -> launch::DebugOutcome {
     if spawn.cwd.as_os_str().is_empty() {
         spawn.cwd = PathBuf::from(&checkout.folder);
     }
@@ -92,9 +106,10 @@ pub(super) fn start(mut spawn: Spawn, checkout: Checkout, window: &mut Window, c
             spawn.label,
             dap::DEBUGGABLE
         );
-        show_notice(message, None, checkout, window, cx);
-        return;
+        show_notice(message.clone(), None, checkout, window, cx);
+        return launch::resolved(Err(message));
     }
+    let (report, outcome) = async_channel::bounded(1);
     let setup = context::terminal_setup(&checkout.project, cx);
     let (folder, project) = (
         PathBuf::from(&checkout.folder),
@@ -111,19 +126,23 @@ pub(super) fn start(mut spawn: Spawn, checkout: Checkout, window: &mut Window, c
         let started = started.await;
         cx.update(|cx| match started {
             Ok(session) => {
+                let id = session.id();
                 if let Some(debugger) = sessions::debugger(cx) {
-                    debugger.update(cx, |debugger, cx| debugger.focus(session.id(), cx));
+                    debugger.update(cx, |debugger, cx| debugger.focus(id, cx));
                 }
+                let _ = report.try_send(Ok(id));
             }
             Err(error) => {
                 let (message, command) = explain(&error);
                 code_shell::in_window(cx, |window, cx| {
-                    show_notice(message, command, checkout, window, cx)
+                    show_notice(message.clone(), command, checkout, window, cx)
                 });
+                let _ = report.try_send(Err(message));
             }
         });
     })
     .detach();
+    outcome
 }
 
 /// A failed start as a sentence, with the command that would fix it.

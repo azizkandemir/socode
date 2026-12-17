@@ -5,7 +5,7 @@
 //!   that do not match.
 //! * [`cached_index`] / [`load_index`] keep the last few indexes per project,
 //!   so reopening the modal shows files at once.
-//! * [`ContentSearcher`] reuses earlier `git grep` results when the user only
+//! * [`ContentSearcher`] reuses earlier search results when the user only
 //!   extends a literal query.
 use crate::files::ProjectFile;
 use crate::search::project::{self, SearchMatch, SearchOptions, SearchResult};
@@ -779,7 +779,7 @@ struct ContentCache {
 /// * A literal, non-whole-word query that contains a cached query (folded to
 ///   lowercase when case-insensitive) with the same other options and a
 ///   complete (not truncated) result: the cached matches are filtered in
-///   memory and their columns recomputed, without running `git grep`.
+///   memory and their columns recomputed, without searching the files again.
 /// * Otherwise `search_project`, cached unless cancelled.
 ///
 /// A preview longer than the clip window is only a window of its line, so a
@@ -942,9 +942,22 @@ impl ContentSearcher {
         options: &SearchOptions,
         cancel: &AtomicBool,
     ) -> Result<SearchResult, String> {
+        self.search_streaming(root, options, cancel, &|_| {})
+    }
+
+    /// [`Self::search`], calling `found` with each file's matches while a
+    /// search runs (see [`project::search_project_streaming`]). A result
+    /// that comes from the cache is only returned.
+    pub fn search_streaming(
+        &self,
+        root: &Path,
+        options: &SearchOptions,
+        cancel: &AtomicBool,
+        found: &(dyn Fn(&[SearchMatch]) + Sync),
+    ) -> Result<SearchResult, String> {
         let key = content_key(options);
         if key.query.is_empty() || cancel.load(Ordering::Acquire) {
-            return project::search_project(root, options, cancel);
+            return project::search_project_streaming(root, options, cancel, found);
         }
         {
             let mut cache = lock(&self.cache);
@@ -957,7 +970,7 @@ impl ContentSearcher {
                 return Ok(refined);
             }
         }
-        let result = project::search_project(root, options, cancel)?;
+        let result = project::search_project_streaming(root, options, cancel, found)?;
         if !cancel.load(Ordering::Acquire) {
             lock(&self.cache).put(root, key, result.clone(), self.capacity);
         }
@@ -1473,7 +1486,7 @@ mod tests {
             .unwrap()
             .matches
             .is_empty());
-        // Regex and whole-word searches always run git grep.
+        // Regex and whole-word searches always search the files.
         let regex = SearchOptions {
             regex: true,
             ..options("hello.*")

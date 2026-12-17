@@ -466,7 +466,8 @@ impl Shell {
                             )
                             .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                                 if event.click_count() == 2 {
-                                    this.workspace.project_rail_width = 220.;
+                                    this.workspace.project_rail_width =
+                                        workspace::PROJECT_RAIL_DEFAULT_WIDTH;
                                     this.fit_sidebar(cx);
                                     this.persist(cx);
                                     this.invalidate_chrome(cx);
@@ -1524,12 +1525,15 @@ impl Shell {
             self.ensure_rail_worktrees(&path, cx);
         }
         let chevron_path = path.clone();
-        let app_icons = if compact {
+        let (app_icons, has_real_apps) = match if compact {
             None
         } else {
             self.project_rail_app_icons(&path, cx)
+        } {
+            Some((icons, has_apps)) => (Some(icons), has_apps),
+            None => (None, false),
         };
-        let has_app_icons = app_icons.is_some();
+        let has_trailing_strip = app_icons.is_some();
         let offset = self.project_rail_project_offset(&path);
         let card_top = if tree && card_gap {
             project_rail_tree::CARD_GAP
@@ -1663,17 +1667,19 @@ impl Shell {
                                 .truncate()
                                 // The options button always takes the row's
                                 // last 24px: the label gives them up unless the
-                                // app icons or the moon come after it.
-                                .when(!reordering && !has_app_icons && !asleep, |d| d.pr(px(24.)))
+                                // trailing icon strip or the moon come after it.
+                                .when(!reordering && !has_trailing_strip && !asleep, |d| {
+                                    d.pr(px(24.))
+                                })
                                 .child(label),
                         )
-                        .when(asleep && !has_app_icons, |d| {
+                        .when(asleep && !has_real_apps, |d| {
                             d.child(
                                 div()
                                     .id(("rail-project-asleep", ix))
                                     .debug_selector(move || format!("rail-project-asleep-{ix}"))
                                     .flex_shrink_0()
-                                    .when(!reordering, |d| d.mr(px(24.)))
+                                    .when(!reordering && !has_trailing_strip, |d| d.mr(px(24.)))
                                     .child(icon("moon", 12.).text_color(content(0.5))),
                             )
                         })
@@ -1811,10 +1817,14 @@ impl Shell {
             row
         }
     }
-    /// A double click on a project row: a new chat tab in that project's
-    /// scope, placed by the router in its focused group (an open view or
-    /// Mono stays a tab beside it).
-    fn new_chat_from_rail(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new chat tab in `path`'s main checkout, placed by the router in its
+    /// focused group (an open view or Mono stays a tab beside it).
+    pub(super) fn new_chat_from_rail(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.workspace.project != path {
             self.select_project(path.to_owned(), window, cx);
         }
@@ -1830,6 +1840,9 @@ impl Shell {
         {
             return;
         }
+        // The project row always targets the main checkout, even when a focused
+        // worktree has nothing open and shows the empty workspace.
+        self.worktree_focus.remove(path);
         self.new_chat(cx);
     }
     pub(super) fn reveal_active_project_rail(&self) {

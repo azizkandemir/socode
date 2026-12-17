@@ -20,7 +20,7 @@ use socode_core::{
     search::{
         self as core_search, Hit, Target,
         fast::{self, FileIndex},
-        project::SearchOptions,
+        project::{SearchMatch, SearchOptions},
     },
     store::Session,
     transcript::Row as TranscriptRow,
@@ -29,7 +29,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -39,6 +39,13 @@ use std::{
 const INDEX_FRESH_MS: u64 = 15_000;
 const FILE_ROWS: usize = 120;
 const CONTENT_ROWS: usize = 200;
+/// The pause after a keystroke before the files are searched. Short, since
+/// a project searched once is searched from memory.
+const CONTENT_DEBOUNCE_MS: u64 = 80;
+/// How often matches found so far are shown while a search runs.
+const STREAM_FRAME_MS: u64 = 50;
+/// The most matches kept for that.
+const STREAMED_MATCHES: usize = 500;
 /// How many rows of each kind the All tab shows.
 const ALL_LIMITS: Limits = Limits {
     files: 6,
@@ -493,8 +500,28 @@ impl Everywhere {
             _subscriptions: subscriptions,
         };
         this.load_index(cx);
+        this.warm_content(cx);
         this.refresh(cx);
         this
+    }
+
+    /// Reads the project's files into memory while the query is typed, so
+    /// even the first content search does not open them one by one.
+    fn warm_content(&self, cx: &mut Context<Self>) {
+        let root = self.cwd.clone();
+        let include_ignored = self.include_ignored;
+        if root.is_empty() || root == "~" {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async move {
+                core_search::project::warm_project(
+                    std::path::Path::new(&root),
+                    include_ignored,
+                    &AtomicBool::new(false),
+                );
+            })
+            .detach();
     }
 
     /// Lists the project behind the cached index when that is missing or old.
@@ -818,22 +845,33 @@ impl Everywhere {
         };
         let limit = CONTENT_ROWS;
         self.content.loading = true;
+        let shown_query = options.query.clone();
         self.tasks.push(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(140))
+                .timer(Duration::from_millis(CONTENT_DEBOUNCE_MS))
                 .await;
             if cancel.load(Ordering::Acquire) {
                 return;
             }
             let flag = cancel.clone();
-            let found = cx
-                .background_executor()
-                .spawn(async move {
+            // This project's matches as its files are searched, shown before
+            // the search ends; the final list replaces them.
+            let streamed: Arc<Mutex<Vec<SearchMatch>>> = Arc::default();
+            let done = Arc::new(AtomicBool::new(false));
+            let (sink, finished) = (streamed.clone(), done.clone());
+            let work = cx.background_executor().spawn(async move {
+                let found = {
                     let started = Instant::now();
-                    let result = fast::content_searcher().search(
+                    let result = fast::content_searcher().search_streaming(
                         std::path::Path::new(&root),
                         &options,
                         &flag,
+                        &|file: &[SearchMatch]| {
+                            let mut sink = sink.lock().unwrap_or_else(|p| p.into_inner());
+                            if sink.len() < STREAMED_MATCHES {
+                                sink.extend(file.iter().cloned());
+                            }
+                        },
                     );
                     result.map(|result| {
                         let mut rows: Vec<Row> = result
@@ -871,8 +909,43 @@ impl Everywhere {
                         }
                         (rows, truncated, started.elapsed())
                     })
-                })
-                .await;
+                };
+                finished.store(true, Ordering::Release);
+                found
+            });
+            let mut shown = 0;
+            while !done.load(Ordering::Acquire) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(STREAM_FRAME_MS))
+                    .await;
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                let mut partial = streamed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if partial.len() == shown || done.load(Ordering::Acquire) {
+                    continue;
+                }
+                shown = partial.len();
+                partial.sort_by(|a, b| a.relative.cmp(&b.relative).then(a.line.cmp(&b.line)));
+                let rows: Vec<Row> = partial
+                    .into_iter()
+                    .take(limit)
+                    .map(|m| content_row(m, &shown_query, flags))
+                    .collect();
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
+                    this.content_error = None;
+                    this.content = Found {
+                        rows,
+                        loading: true,
+                        elapsed: None,
+                    };
+                    this.rebuild(cx);
+                });
+            }
+            let found = work.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;

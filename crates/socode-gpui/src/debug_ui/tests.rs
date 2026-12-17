@@ -819,8 +819,11 @@ fn a_program_that_is_not_python_gets_a_plain_notice(cx: &mut TestAppContext) {
         ..Spawn::default()
     };
     // The run feature's Debug action reaches the launcher installed here.
-    assert!(visual.update(|window, cx| launch::debug(spawn, checkout, window, cx)));
+    let outcome = visual
+        .update(|window, cx| launch::debug(spawn, checkout, window, cx))
+        .expect("a debugger is installed");
     visual.run_until_parked();
+    assert!(outcome.try_recv().is_ok_and(|result| result.is_err()));
     assert!(visual.debug_bounds("debug-start-notice").is_some());
     assert!(visual.debug_bounds("debug-copy-command").is_none());
     let tab = visual.update(|_, cx| dock::find_tab(PROJECT, "debug-notice", cx));
@@ -5027,4 +5030,29 @@ fn watch_remove_and_readd_within_stop_ignores_older_in_flight_answer(cx: &mut Te
         watches::persist_now(cx);
     });
     finish(&session, script);
+}
+
+#[test]
+fn explain_extracts_install_command_for_action_venv_and_surfaces_interpreter_errors() {
+    use socode_core::code::dap::DapError;
+
+    let missing_debugpy = DapError::ToolMissing {
+        tool: "debugpy".into(),
+        hint: "Install it in the action's environment: '/work/my project/venv3.14/bin/python' -m pip install debugpy".into(),
+    };
+    let (message, command) = super::launch::explain(&missing_debugpy);
+    assert!(message.contains("debugpy was not found"), "{message}");
+    assert!(message.contains("action's environment"), "{message}");
+    assert_eq!(
+        command.as_deref(),
+        Some("'/work/my project/venv3.14/bin/python' -m pip install debugpy")
+    );
+
+    let missing_interpreter = DapError::Start(
+        "The Python interpreter /work/project/venv3.14/bin/python was not found.".into(),
+    );
+    let (message, command) = super::launch::explain(&missing_interpreter);
+    assert!(message.contains("venv3.14/bin/python"), "{message}");
+    assert!(message.contains("not found"), "{message}");
+    assert_eq!(command, None);
 }

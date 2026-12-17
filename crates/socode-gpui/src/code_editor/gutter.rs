@@ -219,6 +219,14 @@ pub(crate) struct RowBand {
     pub color: gpui::Hsla,
 }
 
+/// A stretch of text tinted from outside, in bytes: the part of a row band
+/// that differs, for one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpanTint {
+    pub range: Range<usize>,
+    pub color: gpui::Hsla,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteTone {
     Dim,
@@ -304,6 +312,8 @@ pub(crate) struct Decor {
     pub lines: Vec<LineDecoration>,
     /// Tinted stretches of rows, in no order.
     pub bands: Vec<RowBand>,
+    /// Tinted stretches of text, sorted by start and apart from each other.
+    pub spans: Vec<SpanTint>,
     pub notes: Vec<InlineNote>,
     /// The identifier underlined as a link while the modifier is held.
     pub link: Option<Range<usize>>,
@@ -369,6 +379,7 @@ impl Decor {
             && !self.slots.iter().any(|on| *on)
             && self.lines.is_empty()
             && self.bands.is_empty()
+            && self.spans.is_empty()
             && self.notes.is_empty()
             && self.link.is_none()
             && self.annotations.is_none()
@@ -377,6 +388,8 @@ impl Decor {
     /// mark change rows, so their providers can be told.
     pub(crate) fn remap(&mut self, edit: Edit, rows: RowShift) -> [bool; 2] {
         super::diagnostics::remap(&mut self.diagnostics, edit);
+        // Whoever tinted the text tints it again for what it reads now.
+        self.spans.clear();
         self.link = None;
         self.hover = None;
         let mut moved = [false; 2];

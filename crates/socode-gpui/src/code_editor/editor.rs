@@ -320,6 +320,20 @@ impl Input {
             cx.notify();
         }
     }
+    /// Tints stretches of text; see [`SpanTint`](crate::code_editor::SpanTint).
+    pub(crate) fn set_span_tints(
+        &mut self,
+        mut spans: Vec<crate::code_editor::SpanTint>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(code) = &mut self.code
+            && (code.decor.is_some() || !spans.is_empty())
+        {
+            spans.sort_by_key(|span| span.range.start);
+            code.decor_mut().spans = spans;
+            cx.notify();
+        }
+    }
     /// How far the text is scrolled down, in pixels.
     pub(crate) fn scroll_top(&self) -> f32 {
         self.scroll_y.as_f32()

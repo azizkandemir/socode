@@ -175,7 +175,7 @@ fn list(scope: &Scope, cx: &App) -> Vec<Command> {
     }
     for info in services().runs().list() {
         if !info.state.is_running()
-            || grouped.contains(&info.id)
+            || grouped.contains(&start::Handle::Run(info.id))
             || path_key(&chip::checkout_of(&info, cx).project) != project
         {
             continue;

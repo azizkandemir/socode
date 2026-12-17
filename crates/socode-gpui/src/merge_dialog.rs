@@ -311,15 +311,14 @@ impl MergeDialog {
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let base = div().id(("merge-row", ix)).h(px(ROW));
-        let Some((info, branch)) = self.info.as_ref().and_then(|info| {
-            let branch = info.branches.get(*self.matches.get(ix)?)?;
-            Some((info, branch))
-        }) else {
+        let Some(branch) = self
+            .info
+            .as_ref()
+            .and_then(|info| info.branches.get(*self.matches.get(ix)?))
+        else {
             return base.into_any_element();
         };
         let active = ix == self.active;
-        let is_default =
-            branch.remote.is_none() && info.default_branch.as_deref() == Some(branch.name.as_str());
         base.debug_selector(move || format!("merge-row-{ix}"))
             .mx(px(6.))
             .px(px(8.))
@@ -332,7 +331,7 @@ impl MergeDialog {
             .cursor_pointer()
             .when(active, |d| d.bg(content(0.1)))
             .when(!active, |d| d.hover(|s| s.bg(content(0.05))))
-            .child(if is_default {
+            .child(if branch.starred {
                 icon("star-filled", 14.).text_color(rgb(0xfbbf24))
             } else {
                 icon("git-branch", 14.).text_color(content(0.55))

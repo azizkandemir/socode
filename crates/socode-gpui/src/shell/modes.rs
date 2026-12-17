@@ -2241,4 +2241,49 @@ mod tests {
         assert!(visual.debug_bounds("browse-sidebar").is_some());
         assert!(visual.debug_bounds("mode-bar").is_some());
     }
+
+    #[gpui::test]
+    fn a_swipe_over_the_rail_does_nothing_under_a_dialog(cx: &mut TestAppContext) {
+        let (window, _) = browse_window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let at = visual.debug_bounds("mode-bar").unwrap().center();
+        let swipe = |visual: &mut VisualTestContext, dx: f32| {
+            let wheel = |dx: f32, phase: TouchPhase| ScrollWheelEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: phase,
+            };
+            visual.simulate_mouse_move(at, None, gpui::Modifiers::default());
+            visual.simulate_event(wheel(0., TouchPhase::Started));
+            for _ in 0..8 {
+                visual.simulate_event(wheel(dx, TouchPhase::Moved));
+            }
+            visual.simulate_event(wheel(0., TouchPhase::Ended));
+            visual.run_until_parked();
+        };
+        let mode = |visual: &mut VisualTestContext| {
+            window
+                .update(visual, |shell, _, _| shell.workspace.mode)
+                .unwrap()
+        };
+        // Through the window's own events the swipe switches, both ways.
+        swipe(visual, -20.);
+        assert_eq!(mode(visual), AppMode::Browser);
+        swipe(visual, 20.);
+        assert_eq!(mode(visual), AppMode::Dev);
+        // A dialog covers the rail: the same swipe is not the rail's.
+        window
+            .update(visual, |shell, window, cx| {
+                shell.open_clone_dialog(window, cx)
+            })
+            .unwrap();
+        visual.run_until_parked();
+        swipe(visual, -20.);
+        assert_eq!(mode(visual), AppMode::Dev);
+        window
+            .update(visual, |shell, _, _| assert!(shell.mode_swipe.is_none()))
+            .unwrap();
+    }
 }

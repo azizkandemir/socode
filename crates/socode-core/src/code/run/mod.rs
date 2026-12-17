@@ -17,12 +17,17 @@ mod variables;
 
 pub use config::{ProjectRuns, RunConfig, TestRunner, BUILTIN_PREFIX};
 pub use group::{
-    GroupMember, OnFailedStart, OnMemberExit, RunGroup, StartOrder, Wait, DEFAULT_WAIT_TIMEOUT,
+    GroupMember, MemberMode, OnFailedStart, OnMemberExit, RunGroup, StartOrder, Wait,
+    DEFAULT_WAIT_TIMEOUT,
 };
 pub use output::RunOutput;
 pub use ports::{first_local_url, local_urls, machine_ips};
 pub use registry::{registry, Registry, RunEvent, RunId, RunInfo, RunState, StartedBy};
-pub use resolve::{resolve, variables_used, Unresolved};
+pub(crate) use resolve::{command_file_name, is_python_runner};
+pub use resolve::{
+    debuggable_python, is_python_command, resolve, resolve_interpreter_path, variables_used,
+    Unresolved,
+};
 pub use sequence::{port_open, Action as GroupAction, Event as GroupEvent, Phase, Sequence};
 pub use tasks::{
     builtin_tasks, is_go_test_file, is_js_test_file, is_python_test_file, runnable_tasks,

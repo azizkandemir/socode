@@ -48,6 +48,138 @@ pub fn interpreter(folder: &Path) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
+/// The virtual environment folder that owns `python` (for example,
+/// `<env>/bin/python` or `<env>\Scripts\python.exe`), if `python` sits inside
+/// a virtual environment.
+pub fn environment_of_interpreter(python: &Path) -> Option<PathBuf> {
+    let bin = python.parent()?;
+    let bin_name = bin.file_name()?.to_str()?;
+    let is_bin = bin_name == "bin" || bin_name.eq_ignore_ascii_case("scripts");
+    if !is_bin {
+        return None;
+    }
+    let folder = bin.parent()?;
+    is_environment(folder).then(|| folder.to_path_buf())
+}
+
+fn has_env_key(env: &[(String, String)], key: &str) -> bool {
+    env.iter().any(|(existing, _)| {
+        if cfg!(windows) {
+            existing.eq_ignore_ascii_case(key)
+        } else {
+            existing == key
+        }
+    })
+}
+
+fn venv_path_value(venv_bin: &Path, base_path: &str, exclude_venv: Option<&Path>) -> String {
+    let excluded_bin = exclude_venv.map(|venv| venv.join(bin_folder()));
+    let mut parts = vec![venv_bin.to_path_buf()];
+    for entry in std::env::split_paths(base_path) {
+        if entry == venv_bin {
+            continue;
+        }
+        if excluded_bin.as_deref() == Some(entry.as_path()) {
+            continue;
+        }
+        parts.push(entry);
+    }
+    std::env::join_paths(parts).map_or_else(
+        |_| {
+            let separator = if cfg!(windows) { ";" } else { ":" };
+            if base_path.is_empty() {
+                venv_bin.to_string_lossy().into_owned()
+            } else {
+                format!("{}{separator}{base_path}", venv_bin.to_string_lossy())
+            }
+        },
+        |joined| joined.to_string_lossy().into_owned(),
+    )
+}
+
+/// Adds `VIRTUAL_ENV` and a `PATH` with `python`'s bin folder first when
+/// `python` belongs to a virtual environment. Never overrides variables already
+/// present in `env` and never mutates the current process or `toolchain`.
+pub fn apply_interpreter_environment(
+    python: &Path,
+    env: &mut Vec<(String, String)>,
+    toolchain: &Toolchain,
+) {
+    let Some(venv) = environment_of_interpreter(python) else {
+        return;
+    };
+    let Some(venv_bin) = python.parent() else {
+        return;
+    };
+    if !has_env_key(env, "VIRTUAL_ENV") {
+        env.push(("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned()));
+    }
+    if !has_env_key(env, "PATH") {
+        let base_path = if !toolchain.search_path.is_empty() {
+            toolchain.search_path.clone()
+        } else {
+            std::env::var("PATH").unwrap_or_default()
+        };
+        let exclude = toolchain
+            .venv
+            .as_deref()
+            .filter(|other| *other != venv.as_path());
+        let path = venv_path_value(venv_bin, &base_path, exclude);
+        env.push(("PATH".into(), path));
+    }
+}
+
+/// Returns a copy of `toolchain.environment` adjusted so `VIRTUAL_ENV` and
+/// `PATH` reflect `python`'s virtual environment when `python` belongs to one.
+pub fn toolchain_environment_for_interpreter(
+    python: &Path,
+    toolchain: &Toolchain,
+) -> Vec<(String, String)> {
+    let Some(venv) = environment_of_interpreter(python) else {
+        return toolchain.environment.clone();
+    };
+    let Some(venv_bin) = python.parent() else {
+        return toolchain.environment.clone();
+    };
+    let mut env = toolchain.environment.clone();
+    let base_path = env
+        .iter()
+        .rev()
+        .find(|(key, _)| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case("PATH")
+            } else {
+                key == "PATH"
+            }
+        })
+        .map(|(_, value)| value.clone())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            if !toolchain.search_path.is_empty() {
+                toolchain.search_path.clone()
+            } else {
+                std::env::var("PATH").unwrap_or_default()
+            }
+        });
+    env.retain(|(key, _)| {
+        if cfg!(windows) {
+            !key.eq_ignore_ascii_case("VIRTUAL_ENV") && !key.eq_ignore_ascii_case("PATH")
+        } else {
+            key != "VIRTUAL_ENV" && key != "PATH"
+        }
+    });
+    let exclude = toolchain
+        .venv
+        .as_deref()
+        .filter(|other| *other != venv.as_path());
+    env.push(("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned()));
+    env.push((
+        "PATH".into(),
+        venv_path_value(venv_bin, &base_path, exclude),
+    ));
+    env
+}
+
 /// One virtual environment, as its `pyvenv.cfg` describes it. The
 /// interpreter is not run to learn any of this.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -672,5 +804,72 @@ mod tests {
             assert!(!project.join("venv").exists());
             assert!(outside.join("pyvenv.cfg").exists());
         }
+    }
+
+    #[test]
+    fn interpreter_environment_detection_and_env_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let custom = root.join("venv3.14");
+        touch(&custom.join("pyvenv.cfg"));
+        touch(&custom.join("bin/python"));
+
+        let win_venv = root.join("win-venv");
+        touch(&win_venv.join("pyvenv.cfg"));
+        touch(&win_venv.join("Scripts/python.exe"));
+
+        let project_venv = root.join(".venv");
+        touch(&project_venv.join("pyvenv.cfg"));
+        touch(&project_venv.join("bin/python"));
+
+        let system_py = root.join("usr/bin/python3");
+        touch(&system_py);
+
+        assert_eq!(
+            environment_of_interpreter(&custom.join("bin/python")),
+            Some(custom.clone())
+        );
+        assert_eq!(
+            environment_of_interpreter(&win_venv.join("Scripts/python.exe")),
+            Some(win_venv.clone())
+        );
+        assert_eq!(environment_of_interpreter(&system_py), None);
+
+        let search_path =
+            std::env::join_paths([project_venv.join("bin"), PathBuf::from("/usr/bin")])
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+        let tools = Toolchain {
+            venv: Some(project_venv.clone()),
+            search_path: search_path.clone(),
+            environment: vec![
+                (
+                    "VIRTUAL_ENV".into(),
+                    project_venv.to_string_lossy().into_owned(),
+                ),
+                ("PATH".into(), search_path),
+                ("KEEP_ME".into(), "yes".into()),
+            ],
+        };
+
+        let mut env = vec![("FLASK_APP".into(), "app.py".into())];
+        apply_interpreter_environment(&custom.join("bin/python"), &mut env, &tools);
+        let map: std::collections::HashMap<_, _> = env.into_iter().collect();
+        assert_eq!(map["FLASK_APP"], "app.py");
+        assert_eq!(PathBuf::from(&map["VIRTUAL_ENV"]), custom);
+        let entries: Vec<PathBuf> = std::env::split_paths(&map["PATH"]).collect();
+        assert_eq!(entries.first(), Some(&custom.join("bin")));
+        assert!(!entries.contains(&project_venv.join("bin")));
+
+        let tc_env: std::collections::HashMap<_, _> =
+            toolchain_environment_for_interpreter(&custom.join("bin/python"), &tools)
+                .into_iter()
+                .collect();
+        assert_eq!(tc_env["KEEP_ME"], "yes");
+        assert_eq!(PathBuf::from(&tc_env["VIRTUAL_ENV"]), custom);
+        let tc_entries: Vec<PathBuf> = std::env::split_paths(&tc_env["PATH"]).collect();
+        assert_eq!(tc_entries.first(), Some(&custom.join("bin")));
+        assert!(!tc_entries.contains(&project_venv.join("bin")));
     }
 }

@@ -12,7 +12,7 @@ use crate::run_ui::{
 };
 use gpui::Entity;
 use socode_core::{
-    code::run::{OnMemberExit, ProjectRuns, RunGroup, StartOrder, Wait},
+    code::run::{MemberMode, OnMemberExit, ProjectRuns, RunGroup, StartOrder, Wait},
     project_scan::Scan,
 };
 
@@ -400,5 +400,102 @@ fn find_actions_adds_the_ticked_suggestions_and_their_group(cx: &mut TestAppCont
     assert_eq!(
         members,
         [("API", Wait::Port(5001)), ("Frontend", Wait::Port(5173))]
+    );
+}
+
+#[gpui::test]
+fn the_group_editor_switches_debuggable_members_and_reloads_saved_modes(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(Scan::default(), true);
+    let project = fx.project.clone();
+    let ids = fx.feature(move |window, cx| {
+        let mut runs = settings::runs(&project, cx);
+        let ids: Vec<String> = [
+            ("API", "$PYTHON -m flask --app app run", Wait::Port(5001)),
+            ("Worker", "python worker.py", Wait::None),
+            ("Frontend", "bun run dev", Wait::Port(5173)),
+        ]
+        .into_iter()
+        .map(|(name, command, ready)| {
+            runs.add(RunConfig {
+                name: name.into(),
+                command: command.into(),
+                shell: true,
+                ready,
+                ..RunConfig::default()
+            })
+        })
+        .collect();
+        settings::save_runs(&project, runs, window, cx);
+        ids
+    });
+
+    let dialog = fx.open_dialog(Opening::Group(None));
+    fx.click("group-member-0");
+    fx.click("group-member-1");
+    fx.click("group-member-2");
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert!(dialog.row_debuggable(0, cx));
+        assert!(dialog.row_debuggable(1, cx));
+        assert!(!dialog.row_debuggable(2, cx));
+        assert!(dialog.rows.iter().all(|row| row.mode == MemberMode::Run));
+    });
+    assert!(fx.visual.debug_bounds("group-mode-0").is_some());
+    assert!(fx.visual.debug_bounds("group-mode-1").is_some());
+    assert!(fx.visual.debug_bounds("group-mode-2").is_some());
+
+    // Clicking mode on a Python action switches to Debug without unticking it.
+    fx.click("group-mode-0");
+    // Clicking mode on a non-debuggable action does nothing and keeps it Run.
+    fx.click("group-mode-2");
+    dialog.read_with(&fx.visual, |dialog, _| {
+        assert!(dialog.rows.iter().all(|row| row.ticked));
+        assert_eq!(dialog.rows[0].mode, MemberMode::Debug);
+        assert_eq!(dialog.rows[1].mode, MemberMode::Run);
+        assert_eq!(dialog.rows[2].mode, MemberMode::Run);
+    });
+
+    fx.edit_dialog(&dialog, |dialog, window, cx| {
+        dialog.type_into(Field::GroupName, "Dev", cx);
+        dialog.save_group(window, cx);
+    });
+    assert!(fx.dialog().is_none());
+
+    let runs = fx.saved_runs();
+    let group = &runs.groups[0];
+    let saved_modes: Vec<(&str, MemberMode)> = (group.members.iter())
+        .map(|member| (member.config.as_str(), member.mode))
+        .collect();
+    assert_eq!(
+        saved_modes,
+        [
+            (ids[0].as_str(), MemberMode::Debug),
+            (ids[1].as_str(), MemberMode::Run),
+            (ids[2].as_str(), MemberMode::Run),
+        ]
+    );
+
+    // Reopening the group reloads each member's saved mode, and the mode
+    // control remains available in parallel order too.
+    let dialog = fx.open_dialog(Opening::Group(Some(group.id.clone())));
+    dialog.read_with(&fx.visual, |dialog, _| {
+        assert_eq!(dialog.rows[0].mode, MemberMode::Debug);
+        assert_eq!(dialog.rows[1].mode, MemberMode::Run);
+        assert_eq!(dialog.rows[2].mode, MemberMode::Run);
+    });
+    fx.click("group-order-1");
+    assert!(fx.visual.debug_bounds("group-wait-0").is_none());
+    assert!(fx.visual.debug_bounds("group-mode-0").is_some());
+    fx.click("group-mode-0");
+    fx.click("group-mode-1");
+    fx.click("action-save");
+
+    let runs = fx.saved_runs();
+    let updated: Vec<MemberMode> = (runs.groups[0].members.iter())
+        .map(|member| member.mode)
+        .collect();
+    assert_eq!(
+        updated,
+        [MemberMode::Run, MemberMode::Debug, MemberMode::Run]
     );
 }

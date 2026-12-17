@@ -2,7 +2,7 @@
 //! user sees in the debug tab, with the same breakpoints. Whoever is the
 //! session's driver steers it: once the user has taken a session over, the
 //! agent can still read it and is told why it cannot steer.
-use super::run::target;
+use super::run::debug_target;
 use super::tools::{head, one_line, tail, untrusted, Call};
 use crate::code::dap::{
     Actor, Breakpoint, BreakpointStatus, Console, DapError, EvaluateContext, FrameLocals,
@@ -357,7 +357,7 @@ pub(super) fn start(call: &Call) -> Result<String, String> {
         }
         wanted.push((call.file(file)?, breakpoint));
     }
-    let (spawn, toolchain) = target(call)?;
+    let (spawn, toolchain) = debug_target(call)?;
     let store = call.services.breakpoints();
     for (file, breakpoint) in wanted {
         store.set(&file, breakpoint);

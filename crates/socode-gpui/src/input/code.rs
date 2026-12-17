@@ -2430,6 +2430,24 @@ impl Element for CodeElement {
                             crate::theme::content(0.1),
                         ));
                     }
+                    if let Some(decor) = &code.decor {
+                        let first = decor.spans.partition_point(|s| s.range.end <= start);
+                        for span in &decor.spans[first..] {
+                            if span.range.start > row_end {
+                                break;
+                            }
+                            paint_span(
+                                code,
+                                line,
+                                *row,
+                                span.range.clone(),
+                                point(x, y),
+                                lh,
+                                span.color,
+                                w,
+                            );
+                        }
+                    }
                     // The matches are in order: the ones that end before
                     // this row are skipped at once, and the first that
                     // starts after it ends the row.

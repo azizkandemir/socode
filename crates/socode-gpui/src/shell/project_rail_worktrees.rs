@@ -351,9 +351,12 @@ impl Shell {
         if self.workspace.project != project {
             return;
         }
-        // Selecting may already have brought up (or be creating) a blank chat there.
+        // Selecting may already have brought up a blank chat there, or (on a
+        // first launch) started creating one in `pending_project_blanks`.
         let blank_here = match self.workspace.active {
-            None => true,
+            None => self
+                .pending_project_blanks
+                .contains(&Self::pending_blank_key(&project, Some(&path))),
             Some(id) => {
                 let id = self.workspace.session_for_pane(id);
                 self.session_summaries.contains_key(&id)
@@ -1202,6 +1205,147 @@ mod tests {
                 assert!(shell.session_summaries.len() > before);
                 assert_ne!(id, f.in_worktree);
                 assert_eq!(shell.session_working_copy(id, cx), f.managed);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn new_session_here_opens_a_chat_in_a_worktree_with_no_open_chat(cx: &mut TestAppContext) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        expand(&f, visual, &[]);
+
+        // Select an empty worktree while the app already has other chats so
+        // selecting it leaves the empty workspace showing (`active == None`).
+        f.window
+            .update(visual, |shell, w, cx| {
+                assert!(!shell.order.is_empty());
+                shell.select_rail_worktree(f.main.clone(), f.legacy.clone(), w, cx);
+                assert_eq!(shell.worktree_focus[&f.main].path, f.legacy);
+                assert!(shell.workspace.active.is_none());
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let before = f
+            .window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.run_rail_worktree_menu(
+                    f.main.clone(),
+                    f.legacy.clone(),
+                    "worktree-new-session",
+                    w,
+                    cx,
+                )
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let created = f
+            .window
+            .update(visual, |shell, _, cx| {
+                let id = shell
+                    .workspace
+                    .active
+                    .expect("a new chat comes to the front");
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                assert_eq!(shell.session_working_copy(id, cx), f.legacy);
+                id
+            })
+            .unwrap();
+
+        // Running it again without typing reuses that blank chat.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.run_rail_worktree_menu(
+                    f.main.clone(),
+                    f.legacy.clone(),
+                    "worktree-new-session",
+                    w,
+                    cx,
+                )
+            })
+            .unwrap();
+        visual.run_until_parked();
+        f.window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.active, Some(created));
+                assert_eq!(shell.session_summaries.len(), before + 1);
+            })
+            .unwrap();
+
+        // Also works when the empty worktree was not yet selected.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.run_rail_worktree_menu(
+                    f.main.clone(),
+                    f.external.clone(),
+                    "worktree-new-session",
+                    w,
+                    cx,
+                )
+            })
+            .unwrap();
+        visual.run_until_parked();
+        f.window
+            .update(visual, |shell, _, cx| {
+                let id = shell
+                    .workspace
+                    .active
+                    .expect("a new chat comes to the front");
+                assert_eq!(shell.session_summaries.len(), before + 2);
+                assert_eq!(shell.session_working_copy(id, cx), f.external);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn new_session_here_does_not_duplicate_a_pending_first_launch_blank(cx: &mut TestAppContext) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        expand(&f, visual, &[]);
+
+        // Simulate a first launch with no chats anywhere so `select_worktree`
+        // triggers `ensure_project_session` to create a pending blank.
+        f.window
+            .update(visual, |shell, _, _| {
+                shell.order.clear();
+                shell.session_summaries.clear();
+                shell.sessions.clear();
+                shell.workspace.tabs.clear();
+                shell.workspace.active = None;
+                shell.workspace.project = f.main.clone();
+            })
+            .unwrap();
+
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.run_rail_worktree_menu(
+                    f.main.clone(),
+                    f.legacy.clone(),
+                    "worktree-new-session",
+                    w,
+                    cx,
+                )
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, cx| {
+                let id = shell
+                    .workspace
+                    .active
+                    .expect("the pending blank comes to the front");
+                assert_eq!(
+                    shell.session_summaries.len(),
+                    1,
+                    "a single click never creates two chats"
+                );
+                assert_eq!(shell.session_working_copy(id, cx), f.legacy);
             })
             .unwrap();
     }

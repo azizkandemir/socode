@@ -873,3 +873,50 @@ fn debug_evaluate_preserves_text_format_for_structured_results() {
     drop(session);
     let _ = adapter.join();
 }
+
+#[cfg(unix)]
+#[test]
+fn debug_start_unwraps_shell_python_action_and_uses_its_interpreter() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stage = Stage::new(&[("hydra_aziz.py", "print('ok')\n")], |context| {
+        let venv = context.checkout.join("venv3.14");
+        let bin = venv.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "version = 3.14.0\n").unwrap();
+        let python = bin.join("python");
+        // Fake interpreter that has pip but not debugpy, proving debug_start
+        // unwrapped the shell action and probed venv3.14 instead of failing on
+        // the shell or falling back to system Python.
+        std::fs::write(
+            &python,
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"-c\" ]; then\n\
+               case \"$2\" in\n\
+                 *debugpy*) exit 3 ;;\n\
+                 *pip*) exit 0 ;;\n\
+               esac\n\
+             fi\n\
+             exit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut runs = ProjectRuns::default();
+        runs.add(RunConfig {
+            name: "Flask".into(),
+            command: "./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000".into(),
+            env: "FLASK_APP=hydra_aziz.py\nFLASK_ENV=development\nFLASK_DEBUG=0".into(),
+            shell: true,
+            ..RunConfig::default()
+        });
+        context.runs = runs;
+    });
+
+    let err = stage.refused("debug_start", json!({"name": "Flask"}));
+    let expected = stage.root.join("venv3.14/bin/python");
+    assert!(
+        err.contains("debugpy") && err.contains(&expected.display().to_string()),
+        "debug_start should probe the saved shell action's venv3.14 interpreter: {err}"
+    );
+}

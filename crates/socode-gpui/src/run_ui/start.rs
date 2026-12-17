@@ -17,6 +17,7 @@ use crate::{
 };
 use gpui::{App, Entity, Global, SharedString, Subscription, Window};
 use socode_core::code::{
+    dap::SessionId,
     run::{self, RunConfig, RunContext, RunEvent, RunId, StartedBy},
     services::services,
     spawn::Spawn,
@@ -55,9 +56,56 @@ pub(super) struct GroupTab {
     pub reveal: bool,
 }
 
+/// One live process a start produced: a run in the registry, or a debug session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Handle {
+    Run(RunId),
+    Debug(SessionId),
+}
+
+impl Handle {
+    pub(super) fn is_running(self) -> bool {
+        match self {
+            Self::Run(id) => running(id),
+            Self::Debug(id) => debug_running(id),
+        }
+    }
+
+    pub(super) fn stop(self) {
+        match self {
+            Self::Run(id) => stop(id),
+            Self::Debug(id) => launch::stop_debug(id),
+        }
+    }
+
+    pub(super) fn reveal(self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Run(id) => reveal(id, window, cx),
+            Self::Debug(id) => launch::reveal(id, cx),
+        }
+    }
+}
+
 /// How a start ended: the run's id in the registry, or the sentence the
 /// user was shown. A debug start that worked sends nothing and closes.
 pub(crate) type Outcome = async_channel::Receiver<Result<RunId, String>>;
+
+/// How a member start ended: the live run or debug session, or why it failed.
+pub(super) type MemberOutcome = async_channel::Receiver<Result<Handle, String>>;
+
+/// What `started` handed back immediately on the UI thread.
+enum StartedNow {
+    Run(RunId),
+    Debug(launch::DebugOutcome),
+}
+
+/// A debug session started from a saved configuration.
+struct LiveDebug {
+    id: SessionId,
+    config: Option<String>,
+    checkout: Checkout,
+    by: StartedBy,
+}
 
 /// A run that has a dock tab.
 struct Live {
@@ -86,6 +134,7 @@ struct Last {
 #[derive(Default)]
 pub(super) struct State {
     live: Vec<Live>,
+    debug_live: Vec<LiveDebug>,
     last: Option<Last>,
     /// The last sentence shown to the user.
     notice: Option<String>,
@@ -205,7 +254,7 @@ pub(crate) fn start_for_plugin(
     reveal: bool,
     cx: &mut App,
 ) -> Outcome {
-    begin_in(
+    let outcome = begin_in(
         Request {
             target: Target::Config { config, context },
             checkout,
@@ -218,7 +267,8 @@ pub(crate) fn start_for_plugin(
             reveal,
         }),
         cx,
-    )
+    );
+    run_outcome(outcome, cx)
 }
 
 /// Starts the last thing the user ran again, in its tab if that is still
@@ -250,24 +300,45 @@ pub(crate) fn stop(id: RunId) {
     services().runs().stop(id);
 }
 
-/// The run of a configuration that is running in this checkout's tab, as the
-/// user started it: what a group counts as started already.
-pub(super) fn running_config(config: &str, folder: &str, cx: &App) -> Option<RunId> {
+/// The run or debug session of a configuration that is running in this
+/// checkout, as the user started it: what a group counts as started already.
+pub(super) fn running_config(config: &str, folder: &str, cx: &App) -> Option<Handle> {
     let state = cx.try_global::<State>()?;
-    (state.live.iter())
+    if let Some(live) = state.live.iter().find(|live| {
+        live.config.as_deref() == Some(config)
+            && live.by == StartedBy::User
+            && live.checkout.folder == folder
+            && services()
+                .runs()
+                .get(live.id)
+                .is_some_and(|info| info.state.is_running() && !info.stop_requested)
+    }) {
+        return Some(Handle::Run(live.id));
+    }
+    (state.debug_live.iter().rev())
         .find(|live| {
             live.config.as_deref() == Some(config)
                 && live.by == StartedBy::User
                 && live.checkout.folder == folder
-                && running(live.id)
+                && services().dap().get(live.id).is_some_and(|session| {
+                    !session.state().is_terminated() && !session.stop_requested()
+                })
         })
-        .map(|live| live.id)
+        .map(|live| Handle::Debug(live.id))
 }
 
 /// The configuration a run in a tab was started from, by id.
 pub(super) fn config_of(id: RunId, cx: &App) -> Option<String> {
     let state = cx.try_global::<State>()?;
     (state.live.iter())
+        .find(|live| live.id == id)
+        .and_then(|live| live.config.clone())
+}
+
+/// The configuration a debug session was started from, by id.
+pub(super) fn config_of_debug(id: SessionId, cx: &App) -> Option<String> {
+    let state = cx.try_global::<State>()?;
+    (state.debug_live.iter().rev())
         .find(|live| live.id == id)
         .and_then(|live| live.config.clone())
 }
@@ -332,14 +403,50 @@ fn save_focused(cx: &mut App) -> Option<(async_channel::Receiver<()>, Subscripti
     Some((saved, watch))
 }
 
+/// Turns a `MemberOutcome` into the public `Outcome` (`RunId` only; a debug
+/// start that worked closes without sending).
+fn run_outcome(member: MemberOutcome, cx: &mut App) -> Outcome {
+    let (report, outcome) = async_channel::bounded(1);
+    cx.spawn(async move |_| match member.recv().await {
+        Ok(Ok(Handle::Run(id))) => {
+            let _ = report.try_send(Ok(id));
+        }
+        Ok(Ok(Handle::Debug(_))) => {}
+        Ok(Err(sentence)) => {
+            let _ = report.try_send(Err(sentence));
+        }
+        Err(_) => {}
+    })
+    .detach();
+    outcome
+}
+
+fn record_debug(
+    id: SessionId,
+    config: Option<String>,
+    checkout: Checkout,
+    by: StartedBy,
+    cx: &mut App,
+) {
+    let list = &mut cx.global_mut::<State>().debug_live;
+    list.retain(|live| debug_running(live.id));
+    list.push(LiveDebug {
+        id,
+        config,
+        checkout,
+        by,
+    });
+}
+
 /// Starts `request`. Returns at once; the work continues on the UI thread
 /// once the file is saved and the configuration resolved.
 pub(crate) fn begin(request: Request, cx: &mut App) -> Outcome {
-    begin_in(request, None, cx)
+    let outcome = begin_in(request, None, cx);
+    run_outcome(outcome, cx)
 }
 
 /// `begin`, for a member of a group when `tab` says so.
-pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) -> Outcome {
+pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) -> MemberOutcome {
     let (report, outcome) = async_channel::bounded(1);
     cx.spawn(async move |cx| {
         // Not read here, before the spawn: a gutter menu's click runs inside
@@ -360,11 +467,12 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
         let (resolved, config) = match target {
             Target::Spawn(spawn) => (Ok(spawn), None),
             Target::Config { config, context } => {
-                let (asked, folder, project) = (
-                    config.clone(),
-                    checkout.folder.clone(),
-                    checkout.project.clone(),
-                );
+                let asked = if debug && config.shell {
+                    run::debuggable_python(&config).unwrap_or_else(|| config.clone())
+                } else {
+                    config.clone()
+                };
+                let (folder, project) = (checkout.folder.clone(), checkout.project.clone());
                 // Finding the interpreter reads the disk.
                 let resolved = cx
                     .background_executor()
@@ -377,7 +485,10 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
                 (resolved, Some(config))
             }
         };
-        cx.update(|cx| {
+        let config_id = config.as_ref().map(|config| config.id.clone());
+        let checkout_for_debug = checkout.clone();
+        let pending = cx.update(|cx| {
+            let mut pending = None;
             code_shell::in_window(cx, |window, cx| {
                 let result = match resolved {
                     Ok(spawn) => started(
@@ -395,17 +506,36 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
                     }
                 };
                 match result {
-                    Ok(Some(id)) => {
-                        let _ = report.try_send(Ok(id));
+                    Ok(StartedNow::Run(id)) => {
+                        let _ = report.try_send(Ok(Handle::Run(id)));
                     }
-                    Ok(None) => {}
+                    Ok(StartedNow::Debug(debug_outcome)) => {
+                        pending = Some(debug_outcome);
+                    }
                     Err(sentence) => {
                         notice(sentence.clone(), window, cx);
                         let _ = report.try_send(Err(sentence));
                     }
                 }
             });
+            pending
         });
+        if let Some(debug_outcome) = pending {
+            let result = (debug_outcome.recv().await)
+                .unwrap_or_else(|_| Err("The debug session could not be started.".to_owned()));
+            match result {
+                Ok(id) => {
+                    cx.update(|cx| {
+                        record_debug(id, config_id, checkout_for_debug, by, cx);
+                        code_shell::refresh(cx);
+                    });
+                    let _ = report.try_send(Ok(Handle::Debug(id)));
+                }
+                Err(sentence) => {
+                    let _ = report.try_send(Err(sentence));
+                }
+            }
+        }
     })
     .detach();
     outcome
@@ -421,19 +551,19 @@ fn started(
     tab: Option<&GroupTab>,
     window: &mut Window,
     cx: &mut App,
-) -> Result<Option<RunId>, String> {
+) -> Result<StartedNow, String> {
     if let Some(tab) = tab {
         spawn.label = format!("{}: {}", tab.group, spawn.label);
     }
     let reveal = reveal && tab.is_none_or(|tab| tab.reveal);
-    let id = if debug {
-        if !launch::debug(spawn.clone(), checkout.clone(), window, cx) {
+    let result = if debug {
+        let Some(outcome) = launch::debug(spawn.clone(), checkout.clone(), window, cx) else {
             return Err("No debugger is installed.".into());
-        }
-        None
+        };
+        StartedNow::Debug(outcome)
     } else {
         let config = config.as_ref().map(|config| config.id.as_str());
-        Some(launch(
+        StartedNow::Run(launch(
             spawn.clone(),
             &checkout,
             by,
@@ -444,7 +574,7 @@ fn started(
         )?)
     };
     if by != StartedBy::User || tab.is_some() {
-        return Ok(id);
+        return Ok(result);
     }
     if !debug {
         cx.global_mut::<State>().last = Some(Last {
@@ -459,7 +589,7 @@ fn started(
             settings::save_runs(&checkout.project, runs, window, cx);
         }
     }
-    Ok(id)
+    Ok(result)
 }
 
 fn agent_label(session: i64, cx: &mut App) -> SharedString {
@@ -605,6 +735,10 @@ fn finish(id: RunId, exit: &RunExit) {
 
 fn running(id: RunId) -> bool {
     (services().runs().get(id)).is_some_and(|info| info.state.is_running())
+}
+
+fn debug_running(id: SessionId) -> bool {
+    (services().dap().get(id)).is_some_and(|session| !session.state().is_terminated())
 }
 
 /// What a run's tab reports goes into the registry.

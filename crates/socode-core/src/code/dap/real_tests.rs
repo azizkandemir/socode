@@ -636,3 +636,169 @@ fn structured_python_objects_and_multiline_expressions_evaluate_cleanly() {
     let state = session.continue_and_wait(PATIENCE).unwrap();
     assert_eq!(state, SessionState::Terminated { exit_code: Some(0) });
 }
+
+#[cfg(unix)]
+#[test]
+fn custom_venv_action_runs_module_hits_breakpoint_and_preserves_env() {
+    let Some(base_python) = std::env::var_os("SOCODE_TEST_PYTHON").map(PathBuf::from) else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let venv = root.join("venv3.14");
+
+    // Create a real isolated virtual environment with a non-standard name inside tempdir.
+    let status = std::process::Command::new(&base_python)
+        .args(["-m", "venv", "--without-pip"])
+        .arg(&venv)
+        .status()
+        .unwrap();
+    assert!(status.success(), "creating temp venv3.14 failed: {status}");
+
+    // Locate the temp venv's site-packages and the base interpreter's debugpy folder
+    // (read-only) so nothing is installed into any real Python environment.
+    let venv_python = venv.join("bin/python");
+    let site_out = std::process::Command::new(&venv_python)
+        .args([
+            "-c",
+            "import sysconfig; print(sysconfig.get_path('purelib'))",
+        ])
+        .output()
+        .unwrap();
+    assert!(site_out.status.success());
+    let site_packages = PathBuf::from(String::from_utf8(site_out.stdout).unwrap().trim());
+
+    let debugpy_out = std::process::Command::new(&base_python)
+        .args([
+            "-c",
+            "import debugpy, pathlib; print(pathlib.Path(debugpy.__file__).resolve().parent.parent)",
+        ])
+        .output()
+        .unwrap();
+    assert!(debugpy_out.status.success());
+    let debugpy_parent = String::from_utf8(debugpy_out.stdout).unwrap();
+    std::fs::write(
+        site_packages.join("socode_test_debugpy.pth"),
+        format!("{}\n", debugpy_parent.trim()),
+    )
+    .unwrap();
+
+    // Install a minimal flask module ONLY inside the temporary venv3.14 so running
+    // under the system Python would fail with "No module named flask".
+    let flask_pkg = site_packages.join("flask");
+    std::fs::create_dir_all(&flask_pkg).unwrap();
+    std::fs::write(flask_pkg.join("__init__.py"), "").unwrap();
+    std::fs::write(
+        flask_pkg.join("__main__.py"),
+        "\
+import importlib.util
+import os
+import sys
+
+app_path = os.path.abspath(os.environ['FLASK_APP'])
+spec = importlib.util.spec_from_file_location('hydra_aziz', app_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.start_server(sys.argv[1:])
+",
+    )
+    .unwrap();
+
+    let app_file = root.join("hydra_aziz.py");
+    std::fs::write(
+        &app_file,
+        "\
+import os
+import sys
+
+
+def start_server(cli_args):
+    flask_app = os.environ.get('FLASK_APP')
+    flask_env = os.environ.get('FLASK_ENV')
+    flask_debug = os.environ.get('FLASK_DEBUG')
+    virtual_env = os.environ.get('VIRTUAL_ENV')
+    prefix = sys.prefix
+    result = f'{flask_app}|{flask_env}|{flask_debug}|{virtual_env}|{prefix}|{\" \".join(cli_args)}'
+    print(result)
+    return result
+",
+    )
+    .unwrap();
+
+    // Resolve the saved shell Action through the exact same Run/Debug pipeline,
+    // with a Toolchain that has NO project venv (simulating auto-discovery missing venv3.14).
+    let config = crate::code::run::RunConfig {
+        name: "Flask".into(),
+        command: "./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000".into(),
+        env: "FLASK_APP=hydra_aziz.py\nFLASK_ENV=development\nFLASK_DEBUG=0".into(),
+        shell: true,
+        ..crate::code::run::RunConfig::default()
+    };
+    let plain = crate::code::run::debuggable_python(&config).unwrap();
+    let toolchain = Toolchain {
+        venv: None,
+        search_path: std::env::var("PATH").unwrap_or_default(),
+        environment: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+    };
+    let spawn = crate::code::run::resolve(
+        &plain,
+        &crate::code::run::RunContext::new(&root, &root),
+        &toolchain,
+    )
+    .unwrap();
+    assert_eq!(PathBuf::from(&spawn.command), venv_python);
+
+    let manager = Manager::new(BreakpointStore::new());
+    manager.breakpoints().toggle(&app_file, 11);
+    let options = LaunchOptions {
+        console: Console::InternalConsole,
+        ..LaunchOptions::default()
+    };
+    let session = manager
+        .start(&spawn, &toolchain, &options, Actor::User)
+        .unwrap();
+
+    // Breakpoint in hydra_aziz.py line 11 is hit.
+    let stop = stop_of(&session);
+    assert_eq!(stop.reason, "breakpoint");
+    assert_eq!(
+        (stop.path.as_deref(), stop.line),
+        (Some(app_file.as_path()), Some(11))
+    );
+
+    // Inspect local variables at the breakpoint.
+    let frame_id = stop.frame_id.unwrap();
+    let scopes = session.scopes(frame_id).unwrap();
+    let locals = scopes.iter().find(|s| s.locals).unwrap();
+    let vars = session.variables(locals.variables_reference, None).unwrap();
+    let var = |name: &str| {
+        vars.iter()
+            .find(|v| v.name == name)
+            .map(|v| v.value.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(var("flask_app"), "'hydra_aziz.py'");
+    assert_eq!(var("flask_env"), "'development'");
+    assert_eq!(var("flask_debug"), "'0'");
+    assert_eq!(var("virtual_env"), format!("'{}'", venv.display()));
+    assert_eq!(var("prefix"), format!("'{}'", venv.display()));
+
+    // Step over advances to line 12, then continue terminates cleanly.
+    let stepped = session.step_and_wait(StepKind::Over, PATIENCE).unwrap();
+    match stepped {
+        SessionState::Stopped(after) => assert_eq!(after.line, Some(12)),
+        other => panic!("expected stop on line 12 after step over, got {other:?}"),
+    }
+    let ended = session.continue_and_wait(PATIENCE).unwrap();
+    assert!(ended.is_terminated(), "{ended:?}");
+    let out = printed(&session);
+    assert!(
+        out.contains(&format!(
+            "hydra_aziz.py|development|0|{}|{}|run --host=0.0.0.0 --port=5000",
+            venv.display(),
+            venv.display()
+        )),
+        "unexpected output: {out}"
+    );
+}

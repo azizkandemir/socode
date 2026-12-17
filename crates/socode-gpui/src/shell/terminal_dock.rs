@@ -1174,6 +1174,53 @@ mod tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    fn new_terminal_in_opens_in_given_directory_while_new_terminal_keeps_worktree_cwd(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, active) = crate::shell::tests::window(cx);
+        cx.update(|cx| {
+            crate::terminal::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let worktree = "/work/monocode-worktrees/feature".to_owned();
+        window
+            .update(cx, |shell, window, cx| {
+                let project = shell.workspace.project.clone();
+                shell.open(active, window, cx);
+                shell.sessions[&active].update(cx, |session, _| {
+                    session.settings.worktree_cwd = Some(worktree.clone());
+                });
+                shell
+                    .session_worktrees
+                    .insert(active, Some(worktree.clone()));
+                shell.worktree_focus.insert(
+                    project.clone(),
+                    crate::worktree_switcher::WorktreeFocus {
+                        path: worktree.clone(),
+                        branch: Some("feature".into()),
+                    },
+                );
+                shell.terminals_in_dock = true;
+                shell.new_terminal_in(project.clone(), window, cx);
+                let dock = &shell.workspace.docks[&project];
+                assert!(dock.open);
+                assert_eq!(dock.terminals, vec![project.clone()]);
+                assert_eq!(shell.terminals[&project][0].read(cx).cwd, project);
+                assert_eq!(shell.dock_focused(window, cx), Some(0));
+                assert_eq!(shell.workspace.active, Some(active));
+                assert_eq!(shell.worktree_focus[&project].path, worktree);
+
+                // "Terminal: New" keeps opening in the active worktree.
+                shell.new_terminal(window, cx);
+                let dock = &shell.workspace.docks[&project];
+                assert_eq!(dock.terminals, vec![project.clone(), worktree.clone()]);
+                assert_eq!(shell.terminals[&project][1].read(cx).cwd, worktree);
+                assert_eq!(shell.dock_focused(window, cx), Some(1));
+            })
+            .unwrap();
+    }
+
     #[test]
     fn chip_labels_count_repeated_processes_in_order() {
         assert_eq!(chip_label(["vite"]), "vite");

@@ -98,6 +98,10 @@ pub(crate) struct ProjectSearch {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
+    /// Search the files `.gitignore` hides too. Off by default and apart
+    /// from the Explorer's "show excluded files": a virtual environment or a
+    /// log folder can be most of a checkout's bytes.
+    include_ignored: bool,
     loading: bool,
     error: Option<String>,
     groups: Vec<Group>,
@@ -171,6 +175,7 @@ impl ProjectSearch {
             case_sensitive: false,
             whole_word: false,
             regex: false,
+            include_ignored: false,
             loading: false,
             error: None,
             groups: Vec::new(),
@@ -246,7 +251,7 @@ impl ProjectSearch {
             include: filter(&self.include),
             exclude: filter(&self.exclude),
             search_id: String::new(),
-            include_ignored: crate::settings::show_excluded_files(cx),
+            include_ignored: self.include_ignored,
         }
     }
 
@@ -396,24 +401,31 @@ impl ProjectSearch {
             let mut by_path = HashMap::new();
             let mut count = 0;
             let mut truncated = false;
-            for root in roots {
+            // The projects side by side, so several take about as long as
+            // the slowest, not the sum; they share one search's threads.
+            // Results are merged afterwards, in the projects' order.
+            let searches: Vec<SearchOptions> = roots
+                .iter()
+                .map(|root| SearchOptions {
+                    cwd: root.clone(),
+                    ..options.clone()
+                })
+                .collect();
+            let searched = project::search_projects(&searches, &flag);
+            let searched = searches.into_iter().zip(searched);
+            for (root, (options, result)) in roots.into_iter().zip(searched) {
                 if flag.load(Ordering::Acquire) {
                     break;
                 }
-                let options = SearchOptions {
-                    cwd: root.clone(),
-                    ..options.clone()
+                let result = match result {
+                    Ok(result) => result,
+                    // One project failing (moved, unreadable) leaves the others' results.
+                    Err(error) if several => {
+                        log::debug!("search in {root} failed: {error}");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
                 };
-                let result =
-                    match project::search_project(std::path::Path::new(&root), &options, &flag) {
-                        Ok(result) => result,
-                        // One project failing (moved, unreadable) leaves the others' results.
-                        Err(error) if several => {
-                            log::debug!("search in {root} failed: {error}");
-                            continue;
-                        }
-                        Err(error) => return Err(error),
-                    };
                 let ranges = project::preview_ranges(&result.matches, &options);
                 count += result.matches.len();
                 truncated |= result.truncated;
@@ -492,6 +504,7 @@ impl ProjectSearch {
             .role(Role::Button)
             .aria_label(label)
             .aria_selected(active)
+            .tooltip(tip(label))
             .size(px(24.))
             .flex_shrink_0()
             .flex()
@@ -791,6 +804,17 @@ impl Render for ProjectSearch {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.regex = !this.regex;
+                    this.refresh(cx);
+                }))
+                .into_any_element(),
+                Self::toggle(
+                    "project-search-ignored",
+                    "Include ignored files",
+                    "eye",
+                    self.include_ignored,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.include_ignored = !this.include_ignored;
                     this.refresh(cx);
                 }))
                 .into_any_element(),

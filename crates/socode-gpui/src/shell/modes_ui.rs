@@ -383,14 +383,19 @@ impl Shell {
 
     /// Catches two-finger swipes over the rail before the lists under it
     /// see them (the capture phase), so a sideways one moves between modes
-    /// and a vertical one still scrolls.
+    /// and a vertical one still scrolls. Under a dialog it catches nothing:
+    /// the capture phase reaches it there too, so it asks its own hitbox
+    /// whether something covers the rail.
     pub(super) fn mode_swipe_catcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.weak_entity();
         canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
+                    if phase != DispatchPhase::Capture
+                        || !bounds.contains(&event.position)
+                        || !hitbox.should_handle_scroll(window)
+                    {
                         return;
                     }
                     let width = bounds.size.width.as_f32();

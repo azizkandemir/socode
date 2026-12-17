@@ -479,6 +479,10 @@ pub(crate) enum MenuTarget {
         path: String,
         rail: bool,
     },
+    /// The rail project row's `+` menu.
+    ProjectNew {
+        path: String,
+    },
     /// A worktree row of the rail tree: `path` is a worktree of `project`.
     RailWorktree {
         project: String,
@@ -2076,8 +2080,12 @@ impl Shell {
             if view.summary.archived || !view.responding() {
                 return None;
             }
-            crate::changes::checkouts_overlap(project, &view.summary.cwd)
-                .then(|| view.display_title())
+            let cwd = view
+                .settings
+                .worktree_cwd
+                .as_deref()
+                .unwrap_or(&view.summary.cwd);
+            crate::changes::checkouts_overlap(project, cwd).then(|| view.display_title())
         })
     }
     /// Checks a pull request's branch out in its project, unless an agent is
@@ -3339,13 +3347,22 @@ impl Shell {
     /// Terminal: New (cmd-`): another terminal in the project's dock, which
     /// opens if it was hidden.
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_terminal_in_removed_worktree(&self.terminal_cwd(cx), cx) {
+        let cwd = self.terminal_cwd(cx);
+        self.new_terminal_in(cwd, window, cx);
+    }
+    /// Another terminal in the current project's dock starting in `cwd`, which
+    /// opens the dock if it was hidden.
+    pub(super) fn new_terminal_in(
+        &mut self,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_terminal_in_removed_worktree(&cwd, cx) {
             return;
         }
         let project = self.workspace.project.clone();
         self.wake_project(&project, cx);
-        let project = self.workspace.project.clone();
-        let cwd = self.terminal_cwd(cx);
         let was_open = self
             .workspace
             .docks
@@ -3366,6 +3383,37 @@ impl Shell {
         self.fit_sidebar(cx);
         self.persist(cx);
         cx.notify();
+    }
+    /// Open a new terminal in `path`'s dock starting at `path` (its main
+    /// checkout), selecting the project first if needed.
+    pub(super) fn new_terminal_in_project(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.project != path {
+            self.select_project(path.to_owned(), window, cx);
+        }
+        if self.workspace.project != path {
+            return;
+        }
+        self.new_terminal_in(path.to_owned(), window, cx);
+    }
+    /// Open a new browser pane in `path`, selecting the project first if needed.
+    pub(super) fn new_browser_in_project(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.project != path {
+            self.select_project(path.to_owned(), window, cx);
+        }
+        if self.workspace.project != path {
+            return;
+        }
+        self.new_browser_pane(None, window, cx);
     }
     /// Terminal: Toggle (cmd-j).
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4119,7 +4167,12 @@ impl Shell {
     /// The target's current size, the range it rests in, and pixels per unit.
     fn resize_extent(&self, target: &ResizeTarget) -> Option<(f32, f32, f32, f32)> {
         Some(match target {
-            ResizeTarget::Projects => (self.workspace.project_rail_width, 176., 360., 1.),
+            ResizeTarget::Projects => (
+                self.workspace.project_rail_width,
+                crate::workspace::PROJECT_RAIL_MIN_WIDTH,
+                crate::workspace::PROJECT_RAIL_MAX_WIDTH,
+                1.,
+            ),
             ResizeTarget::Sidebar => {
                 let max = (self.viewport_width * 0.5).clamp(200., 560.);
                 (self.workspace.sidebar_width, 200., max, 1.)
@@ -4938,6 +4991,9 @@ impl Shell {
     fn create_in_folder(&mut self, folder: String, cx: &mut Context<Self>) {
         self.create_session_target(self.default_choice(), false, Some(folder), false, cx);
     }
+    pub(super) fn pending_blank_key(project: &str, focus_path: Option<&str>) -> String {
+        format!("{project}\0{}", focus_path.unwrap_or(""))
+    }
     fn create_session_target(
         &mut self,
         choice: new_chat_choice::NewChatChoice,
@@ -4961,7 +5017,7 @@ impl Shell {
         let copy = focus.clone().filter(|f| {
             socode_core::files::path_key(&f.path) != socode_core::files::path_key(&cwd)
         });
-        let blank_key = format!("{cwd}\0{}", focus.as_ref().map_or("", |f| f.path.as_str()));
+        let blank_key = Self::pending_blank_key(&cwd, focus.as_ref().map(|f| f.path.as_str()));
         if only_if_empty && !self.pending_project_blanks.insert(blank_key.clone()) {
             return;
         }
@@ -6152,10 +6208,47 @@ impl Shell {
                 260.,
                 MenuStyle::Group,
             ),
+            MenuTarget::ProjectNew { path } => {
+                let row = |id: &'static str,
+                           label: &'static str,
+                           icon: &'static str,
+                           action: &dyn gpui::Action| {
+                    let item = MenuAction::new(id, label).icon(icon);
+                    match empty_workspace::bound_shortcut(action, cx) {
+                        Some(keys) => item.shortcut(keys),
+                        None => item,
+                    }
+                };
+                (
+                    format!("New in {}", project_name(path)).into(),
+                    vec![
+                        row("new-session", "New Session", "plus", &NewCodex).into(),
+                        row("new-terminal", "New Terminal", "terminal", &NewTerminal).into(),
+                        row("new-browser", "New Browser", "globe", &NewBrowser).into(),
+                    ],
+                    220.,
+                    MenuStyle::Explorer,
+                )
+            }
             // TabGroupMenu's appearance controls and project actions.
             MenuTarget::Project { path, rail } => {
                 let controls = self.project_appearance_controls(path, events, window, cx);
-                let mut items: Vec<MenuItem> = vec![
+                let mut items: Vec<MenuItem> = Vec::new();
+                if *rail {
+                    items.extend([
+                        MenuAction::new("new-session", "New session")
+                            .icon("plus")
+                            .into(),
+                        MenuAction::new("new-terminal", "New terminal")
+                            .icon("terminal")
+                            .into(),
+                        MenuAction::new("new-browser", "New browser")
+                            .icon("globe")
+                            .into(),
+                        MenuItem::Separator,
+                    ]);
+                }
+                items.extend([
                     MenuItem::Custom(controls.clone().into(), controls.read(cx).focus(cx)),
                     MenuItem::Separator,
                     MenuAction::new("project-theme", "Theme colors")
@@ -6167,7 +6260,7 @@ impl Shell {
                     MenuAction::new("terminal-setup", "Terminal setup…")
                         .icon("terminal")
                         .into(),
-                ];
+                ]);
                 items.extend(self.code_settings_menu_items(path, cx));
                 if *rail {
                     let mut groups = vec![MenuAction::new("project-group:new", "New group…")];
@@ -6354,8 +6447,25 @@ impl Shell {
                     self.open_menu(target, Anchor::Point(at), window, cx);
                 }
             }
+            MenuTarget::ProjectNew { path } => {
+                if self.workspace.is_chats(&path) {
+                    return;
+                }
+                match action {
+                    "new-session" => self.new_chat_from_rail(&path, window, cx),
+                    "new-terminal" => self.new_terminal_in_project(&path, window, cx),
+                    "new-browser" => self.new_browser_in_project(&path, window, cx),
+                    _ => {}
+                }
+            }
             MenuTarget::Project { path, .. } => {
                 if self.run_project_sleep_menu(&path, action, window, cx) {
+                } else if action == "new-session" && !self.workspace.is_chats(&path) {
+                    self.new_chat_from_rail(&path, window, cx);
+                } else if action == "new-terminal" && !self.workspace.is_chats(&path) {
+                    self.new_terminal_in_project(&path, window, cx);
+                } else if action == "new-browser" && !self.workspace.is_chats(&path) {
+                    self.new_browser_in_project(&path, window, cx);
                 } else if action == "pin" {
                     self.toggle_project_rail_pin(&path, cx);
                 } else if action == "project-group:new" {
@@ -8977,6 +9087,23 @@ mod tests {
                 let bounds = restored.window.bounds(cx);
                 assert!(matches!(bounds, gpui::WindowBounds::Fullscreen(_)));
                 assert_eq!(bounds.get_bounds().size, normal_size);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn an_agent_in_its_own_worktree_does_not_block_git_in_the_project_checkout(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, b) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&b].update(cx, |session, _| session.busy = true);
+                assert!(shell.agent_working_in("/work/monocode", cx).is_some());
+                shell.sessions[&b].update(cx, |session, _| {
+                    session.settings.worktree_cwd = Some("/worktrees/feature".into());
+                });
+                assert_eq!(shell.agent_working_in("/work/monocode", cx), None);
+                assert!(shell.agent_working_in("/worktrees/feature", cx).is_some());
             })
             .unwrap();
     }

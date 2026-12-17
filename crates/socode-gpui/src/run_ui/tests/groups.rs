@@ -6,10 +6,14 @@ use super::{
     footer::{shape, value_of},
     *,
 };
-use socode_core::code::run::{
-    GroupMember, OnFailedStart, OnMemberExit, RunEvent, RunGroup, StartOrder, Wait,
+use serde_json::{Value, json};
+use socode_core::code::{
+    dap::{Actor, Console, LaunchOptions, Session, SessionId, SessionState, derive, fake::Peer},
+    run::{
+        GroupMember, MemberMode, OnFailedStart, OnMemberExit, RunEvent, RunGroup, StartOrder, Wait,
+    },
 };
-use std::net::TcpListener;
+use std::{net::TcpListener, thread::JoinHandle};
 
 const GROUP: &str = "Dev environment";
 
@@ -126,6 +130,160 @@ impl Fixture {
         self.wait_for("every run to end", |fx| {
             fx.runs().iter().all(|info| !info.state.is_running())
         });
+        for session in services().dap().sessions() {
+            services().dap().remove(session.id());
+        }
+    }
+}
+
+/// How the scripted debug adapter behaves for a group test.
+#[derive(Clone, Copy, Default)]
+struct DebugScript {
+    /// Pause at a breakpoint right after configuration.
+    pause_at_start: bool,
+    /// Exit code sent when the session is resumed.
+    exit_code: i32,
+    /// If set, refuse `initialize` with this sentence so the start fails.
+    fail_initialize: Option<&'static str>,
+}
+
+fn run_script(peer: &mut Peer, script: DebugScript) {
+    let mut launch_req: Option<Value> = None;
+    while let Some(message) = peer.next() {
+        if message["type"] != json!("request") {
+            continue;
+        }
+        match message["command"].as_str().unwrap_or_default() {
+            "initialize" => {
+                if let Some(reason) = script.fail_initialize {
+                    peer.refuse(&message, reason);
+                    return;
+                }
+                peer.respond(
+                    &message,
+                    json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportsTerminateRequest": true,
+                    }),
+                );
+            }
+            "launch" => {
+                launch_req = Some(message.clone());
+                peer.event("initialized", json!({}));
+            }
+            "configurationDone" => {
+                peer.respond(&message, json!({}));
+                if let Some(req) = launch_req.take() {
+                    peer.respond(&req, json!({}));
+                }
+                if script.pause_at_start {
+                    peer.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+                }
+            }
+            "threads" => peer.respond(
+                &message,
+                json!({ "threads": [{ "id": 1, "name": "MainThread" }] }),
+            ),
+            "stackTrace" => peer.respond(
+                &message,
+                json!({ "stackFrames": [
+                    { "id": 1, "name": "main", "line": 1, "column": 1 }
+                ] }),
+            ),
+            "continue" => {
+                peer.respond(&message, json!({}));
+                peer.event("exited", json!({ "exitCode": script.exit_code }));
+                peer.event("terminated", json!({}));
+                return;
+            }
+            "terminate" => {
+                peer.respond(&message, json!({}));
+                peer.event("terminated", json!({}));
+                return;
+            }
+            "disconnect" => {
+                peer.respond(&message, json!({}));
+                return;
+            }
+            _ => peer.respond(&message, json!({})),
+        }
+    }
+}
+
+/// What was started under the debugger, with how each start ended.
+type Launches = Rc<RefCell<Vec<(Spawn, Result<SessionId, String>)>>>;
+
+struct ScriptedDebugger {
+    launches: Launches,
+    threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl ScriptedDebugger {
+    fn install(fx: &mut Fixture, script: DebugScript) -> Self {
+        let launches: Launches = Rc::default();
+        let threads: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
+        let recorded = launches.clone();
+        let handles = threads.clone();
+        fx.visual.update(|_, cx| {
+            launch::set_debugger(
+                Rc::new(move |spawn, _checkout, _window, _cx| {
+                    let options = LaunchOptions {
+                        console: Console::InternalConsole,
+                        ..LaunchOptions::default()
+                    };
+                    let request = match derive(&spawn, &options) {
+                        Some(request) => request,
+                        None => {
+                            let err = format!("\"{}\" cannot be debugged.", spawn.label);
+                            recorded.borrow_mut().push((spawn, Err(err.clone())));
+                            return launch::resolved(Err(err));
+                        }
+                    };
+                    let result =
+                        services()
+                            .dap()
+                            .start_scripted(request, Actor::User, move |peer| {
+                                run_script(peer, script)
+                            });
+                    let outcome = match result {
+                        Ok((session, thread)) => {
+                            handles.lock().unwrap().push(thread);
+                            Ok(session.id())
+                        }
+                        Err(error) => Err(error.to_string()),
+                    };
+                    recorded.borrow_mut().push((spawn, outcome.clone()));
+                    launch::resolved(outcome)
+                }),
+                cx,
+            );
+        });
+        Self { launches, threads }
+    }
+
+    fn session(&self, index: usize) -> Arc<Session> {
+        let id = self.launches.borrow()[index]
+            .1
+            .clone()
+            .expect("the scripted session started");
+        services().dap().get(id).expect("session in manager")
+    }
+
+    fn finish(self, fx: &mut Fixture) {
+        fx.end_all();
+        for thread in std::mem::take(&mut *self.threads.lock().unwrap()) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn debug_member(config: &str, label: &str, wait: Wait) -> GroupMember {
+    GroupMember {
+        config: config.into(),
+        label: label.into(),
+        mode: MemberMode::Debug,
+        wait,
+        ..GroupMember::default()
     }
 }
 
@@ -544,5 +702,329 @@ fn quick_open_has_a_run_and_a_stop_command_for_a_group(cx: &mut TestAppContext) 
     fx.feature(|window, cx| (stop.run)(window, cx));
     fx.wait_for("every member to stop", |fx| fx.running_labels().is_empty());
     let _ = group;
+    fx.end_all();
+}
+
+#[gpui::test]
+fn a_group_with_debug_and_run_members_starts_both_and_stops_both(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("app.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(
+        &mut fx,
+        DebugScript {
+            pause_at_start: true,
+            ..DebugScript::default()
+        },
+    );
+    let ids = fx.configure(&[
+        ("API", "$PYTHON app.py"),
+        ("Worker", "sh -c 'echo worker; sleep 30'"),
+    ]);
+    let mut spec = RunGroup::named("Dev");
+    spec.members = vec![
+        debug_member(&ids[0], "API", Wait::None),
+        member(&ids[1], "Worker", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("both members to start", |fx| {
+        debugger.launches.borrow().len() == 1 && fx.running_labels() == ["Dev: Worker"]
+    });
+    let session = debugger.session(0);
+    fx.wait_for("the debug member to pause at its breakpoint", |_| {
+        matches!(session.state(), SessionState::Stopped(_))
+    });
+    assert_eq!(session.label(), "Dev: API");
+    assert_eq!(fx.labels(), ["Dev: Worker"], "API went to the debugger");
+
+    // The footer lists the running group with the debugged member under it,
+    // marked as debugging (paused at its breakpoint), and does not duplicate
+    // it as a standalone debug session row.
+    let revealed: Rc<RefCell<Vec<SessionId>>> = Rc::default();
+    let seen = revealed.clone();
+    fx.visual.update(|_, cx| {
+        launch::set_debug_revealer(Rc::new(move |id, _| seen.borrow_mut().push(id)), cx);
+    });
+    let menu = fx.menu();
+    assert_eq!(
+        shape(&menu)[..4],
+        [
+            "[Running]",
+            "Dev > Show debugger, Restart, Stop",
+            "API > Show debugger, Stop",
+            "Worker > Show output, Stop",
+        ]
+    );
+    assert!(
+        !shape(&menu).iter().any(|row| row.starts_with("Debugging ")),
+        "grouped debug member must not appear twice: {:?}",
+        shape(&menu)
+    );
+    assert_eq!(value_of(&menu, "Dev").as_deref(), Some("2 of 2 running"));
+    assert_eq!(
+        value_of(&menu, "API").as_deref(),
+        Some("debugging \u{00b7} paused")
+    );
+    let api_icon = menu.iter().find_map(|item| match item {
+        MenuItem::Action(action) if action.label.as_ref() == "API" => action.icon,
+        _ => None,
+    });
+    assert_eq!(api_icon, Some("bug"));
+    let project = fx.project.clone();
+    assert_eq!(
+        fx.visual
+            .update(|_, cx| crate::run_ui::footer::running_count(&project, cx)),
+        2
+    );
+    fx.pick(&format!("debug-show:{}", session.id()));
+    assert_eq!(*revealed.borrow(), [session.id()]);
+
+    // Pressing the group again while API is paused at a breakpoint and Worker
+    // runs does not start a second copy of either member.
+    fx.press_group(&group);
+    fx.settle();
+    assert_eq!(debugger.launches.borrow().len(), 1);
+    assert_eq!(fx.runs().len(), 1);
+
+    // Stopping the group ends both the debug session and the run member.
+    fx.press(
+        &format!("group-show:{group}"),
+        &format!("group-stop:{group}"),
+    );
+    fx.wait_for("both members to stop", |fx| {
+        session.state().is_terminated() && fx.running_labels().is_empty()
+    });
+    assert_eq!(fx.state_of("Dev: Worker"), RunState::Stopped);
+    assert!(!shape(&fx.menu()).contains(&"[Running]".to_owned()));
+    assert_eq!(
+        fx.visual
+            .update(|_, cx| crate::run_ui::footer::running_count(&project, cx)),
+        0
+    );
+    drop(session);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn a_sequential_group_waits_for_a_debug_members_port_before_starting_the_next(
+    cx: &mut TestAppContext,
+) {
+    let mut fx = Fixture::new(&[("api.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(&mut fx, DebugScript::default());
+    let port = free_port();
+    let ids = fx.configure(&[
+        ("API", "$PYTHON api.py"),
+        ("Frontend", "sh -c 'echo frontend; sleep 30'"),
+    ]);
+    let mut spec = RunGroup::named("Dev");
+    spec.members = vec![
+        debug_member(&ids[0], "API", Wait::Port(port)),
+        member(&ids[1], "Frontend", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("the debug session to start", |_| {
+        debugger.launches.borrow().len() == 1
+    });
+    for _ in 0..8 {
+        fx.visual.run_until_parked();
+        fx.visual
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(fx.runs().is_empty(), "Frontend waits for API's port");
+
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
+    fx.wait_ticking("Frontend after port opens", |fx| {
+        fx.running_labels() == ["Dev: Frontend"]
+    });
+    drop(listener);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn a_debug_member_whose_adapter_fails_follows_on_failed_start_with_its_sentence(
+    cx: &mut TestAppContext,
+) {
+    let mut fx = Fixture::new(&[("api.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(
+        &mut fx,
+        DebugScript {
+            fail_initialize: Some("debugpy was not found in this environment."),
+            ..DebugScript::default()
+        },
+    );
+    let ids = fx.configure(&[
+        ("Tunnel", "sh -c 'sleep 30'"),
+        ("API", "$PYTHON api.py"),
+        ("Frontend", "sh -c 'sleep 30'"),
+    ]);
+    let mut spec = RunGroup::named("Dev");
+    spec.on_failed_start = OnFailedStart::StopGroup;
+    spec.members = vec![
+        member(&ids[0], "Tunnel", Wait::None),
+        debug_member(&ids[1], "API", Wait::None),
+        member(&ids[2], "Frontend", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("Tunnel to be stopped after adapter failure", |fx| {
+        fx.runs()
+            .iter()
+            .any(|info| info.label == "Dev: Tunnel" && info.state == RunState::Stopped)
+    });
+    fx.settle();
+    assert_eq!(fx.labels(), ["Dev: Tunnel"], "Frontend never started");
+    let notice = fx.notice();
+    assert!(
+        notice.contains("debugpy was not found in this environment."),
+        "expected adapter error in notice: {notice}"
+    );
+    assert!(
+        !notice.contains("The window is not ready yet."),
+        "unexpected fallback notice: {notice}"
+    );
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn a_debug_session_that_exits_stops_the_group_when_configured(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("api.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(
+        &mut fx,
+        DebugScript {
+            pause_at_start: true,
+            exit_code: 2,
+            ..DebugScript::default()
+        },
+    );
+    let ids = fx.configure(&[("API", "$PYTHON api.py"), ("Worker", "sh -c 'sleep 30'")]);
+    let mut spec = RunGroup::named("Dev");
+    spec.on_member_exit = OnMemberExit::StopGroup;
+    spec.members = vec![
+        debug_member(&ids[0], "API", Wait::None),
+        member(&ids[1], "Worker", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("both members", |fx| {
+        debugger.launches.borrow().len() == 1 && fx.running_labels() == ["Dev: Worker"]
+    });
+    let session = debugger.session(0);
+    fx.wait_for("API to pause", |_| {
+        matches!(session.state(), SessionState::Stopped(_))
+    });
+    // Continuing makes the scripted debuggee exit with code 2.
+    session.resume(None);
+    fx.wait_for("API to terminate", |_| session.state().is_terminated());
+    fx.wait_for("Worker to be stopped", |fx| fx.running_labels().is_empty());
+    assert_eq!(fx.state_of("Dev: Worker"), RunState::Stopped);
+    assert!(fx.notice().contains("API"), "{}", fx.notice());
+    drop(session);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn a_debug_session_that_exits_leaves_others_running_by_default(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("api.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(
+        &mut fx,
+        DebugScript {
+            pause_at_start: true,
+            exit_code: 2,
+            ..DebugScript::default()
+        },
+    );
+    let ids = fx.configure(&[("API", "$PYTHON api.py"), ("Worker", "sh -c 'sleep 30'")]);
+    let mut spec = RunGroup::named("Dev");
+    spec.on_member_exit = OnMemberExit::LeaveOthers;
+    spec.members = vec![
+        debug_member(&ids[0], "API", Wait::None),
+        member(&ids[1], "Worker", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("both members", |fx| {
+        debugger.launches.borrow().len() == 1 && fx.running_labels() == ["Dev: Worker"]
+    });
+    let session = debugger.session(0);
+    fx.wait_for("API to pause", |_| {
+        matches!(session.state(), SessionState::Stopped(_))
+    });
+    session.resume(None);
+    fx.wait_for("API to terminate", |_| session.state().is_terminated());
+    fx.settle();
+    assert_eq!(fx.running_labels(), ["Dev: Worker"]);
+    drop(session);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn a_debug_session_stopped_by_hand_never_stops_the_group(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("api.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(&mut fx, DebugScript::default());
+    let ids = fx.configure(&[("API", "$PYTHON api.py"), ("Worker", "sh -c 'sleep 30'")]);
+    let mut spec = RunGroup::named("Dev");
+    spec.on_member_exit = OnMemberExit::StopGroup;
+    spec.members = vec![
+        debug_member(&ids[0], "API", Wait::None),
+        member(&ids[1], "Worker", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("both members", |fx| {
+        debugger.launches.borrow().len() == 1 && fx.running_labels() == ["Dev: Worker"]
+    });
+    let session = debugger.session(0);
+    fx.wait_for("API to run", |_| session.state() == SessionState::Running);
+    launch::stop_debug(session.id());
+    fx.wait_for("API to stop", |_| session.state().is_terminated());
+    fx.settle();
+    assert_eq!(fx.running_labels(), ["Dev: Worker"]);
+    drop(session);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn a_debug_member_that_cannot_be_debugged_or_lacks_a_debugger_fails_without_running(
+    cx: &mut TestAppContext,
+) {
+    let mut fx = Fixture::new(&[("api.py", "print('api')\n")], cx);
+    let debugger = ScriptedDebugger::install(&mut fx, DebugScript::default());
+    let ids = fx.configure(&[("Frontend", "bun run dev"), ("API", "$PYTHON api.py")]);
+    let mut spec = RunGroup::named("Dev");
+    spec.members = vec![debug_member(&ids[0], "Frontend", Wait::None)];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.settle();
+    assert!(
+        fx.runs().is_empty(),
+        "must not silently run without debugger"
+    );
+    assert!(debugger.launches.borrow().is_empty());
+    assert!(
+        fx.notice().contains("cannot be debugged"),
+        "{}",
+        fx.notice()
+    );
+    debugger.finish(&mut fx);
+
+    // Without a debugger installed, a debuggable Python member also fails.
+    fx.visual.update(|_, cx| launch::clear_debugger(cx));
+    let mut py_spec = RunGroup::named("PyDev");
+    py_spec.members = vec![debug_member(&ids[1], "API", Wait::None)];
+    let py_group = fx.define(py_spec);
+    fx.press_group(&py_group);
+    fx.settle();
+    assert!(
+        fx.runs().is_empty(),
+        "must not silently run without debugger"
+    );
+    assert!(
+        fx.notice().contains("No debugger is installed."),
+        "{}",
+        fx.notice()
+    );
     fx.end_all();
 }
