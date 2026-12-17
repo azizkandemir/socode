@@ -107,7 +107,7 @@ impl Input {
         let links = ext.providers.links.clone();
         let word = self
             .text_offset_at(position)
-            .and_then(|at| Some((at, links::word_at(&self.content, at)?)));
+            .and_then(|at| Some((self.symbol_offset(at)?, links::word_at(&self.content, at)?)));
         match links.filter(|_| held) {
             Some(provider) => self.probe_link(word, provider, window, cx),
             None => {
@@ -223,6 +223,20 @@ impl Input {
             code.ext_mut().link_task = Some(task);
         }
     }
+    /// Byte offset inside the identifier around `at`, pulling `word.end` back
+    /// onto the word's last character so a click on its trailing half (or a
+    /// caret at its end) still asks the server about the identifier.
+    fn symbol_offset(&self, at: usize) -> Option<usize> {
+        let word = links::word_at(&self.content, at)?;
+        if at == word.end {
+            self.content[word.start..word.end]
+                .char_indices()
+                .next_back()
+                .map(|(offset, _)| word.start + offset)
+        } else {
+            Some(at)
+        }
+    }
     /// The modifier is held over a character: follow the link there.
     pub(in crate::input) fn code_link_down(
         &mut self,
@@ -235,7 +249,7 @@ impl Input {
         }
         let Some(at) = self
             .text_offset_at(e.position)
-            .filter(|at| links::word_at(&self.content, *at).is_some())
+            .and_then(|at| self.symbol_offset(at))
         else {
             return false;
         };
@@ -272,18 +286,33 @@ impl Input {
         cx: &mut Context<Self>,
     ) {
         if self.references_provider().is_some() {
-            self.usages_at(self.cursor(), window, cx);
+            self.usages_at(self.cursor(), false, window, cx);
         } else {
             cx.propagate();
         }
+    }
+    /// Whether every resolved definition target lies on the word at `at` in
+    /// this file, meaning Go to Definition was invoked on the declaration
+    /// itself.
+    fn on_definition(&self, at: usize, targets: &[ResolvedTarget]) -> bool {
+        let (Some(code), Some(word)) = (&self.code, links::word_at(&self.content, at)) else {
+            return false;
+        };
+        let path = &code.document().path;
+        !targets.is_empty()
+            && targets.iter().all(|target| {
+                target.location.path == *path
+                    && word.contains(&target.location.offset_in(&self.content))
+            })
     }
     fn definition_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(provider), Some(code)) = (self.link_provider(), &self.code) else {
             return;
         };
+        let ask_at = self.symbol_offset(at).unwrap_or(at);
         let open = (code.document().path.clone(), self.content.clone());
         let task = self.ask(
-            at,
+            ask_at,
             Duration::ZERO,
             window,
             cx,
@@ -293,10 +322,16 @@ impl Input {
                 cx.background_executor()
                     .spawn(async move { links::resolve(targets.await, open) })
             },
-            move |this, targets: Vec<ResolvedTarget>, window, cx| match targets.as_slice() {
-                [] => {}
-                [only] => this.jump(at, &only.location, window, cx),
-                _ => this.open_picker(at, "Definitions", targets, window, cx),
+            move |this, targets: Vec<ResolvedTarget>, window, cx| {
+                if this.on_definition(at, &targets) {
+                    this.usages_at(at, true, window, cx);
+                    return;
+                }
+                match targets.as_slice() {
+                    [] => {}
+                    [only] => this.jump(at, &only.location, window, cx),
+                    _ => this.open_picker(at, "Definitions", targets, window, cx),
+                }
             },
         );
         if let Some(code) = &mut self.code {
@@ -363,10 +398,17 @@ impl Input {
             code.ext_mut().navigation = Some(task);
         }
     }
-    fn usages_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn usages_at(
+        &mut self,
+        at: usize,
+        prefer_popup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(provider), Some(code)) = (self.references_provider(), &self.code) else {
             return;
         };
+        let ask_at = self.symbol_offset(at).unwrap_or(at);
         let path = code.document().path.clone();
         let open = (path.clone(), self.content.clone());
         let symbol = links::word_at(&self.content, at)
@@ -374,7 +416,7 @@ impl Input {
             .unwrap_or_default();
         let origin = Location::of(&path, &self.content, at);
         let task = self.ask(
-            at,
+            ask_at,
             Duration::ZERO,
             window,
             cx,
@@ -390,7 +432,7 @@ impl Input {
                     targets,
                 };
                 let handler = crate::code_editor::hub(cx).read(cx).references_handler();
-                if !handler.is_some_and(|handle| handle(&references, window, cx)) {
+                if prefer_popup || !handler.is_some_and(|handle| handle(&references, window, cx)) {
                     this.open_picker(at, "Usages", references.targets, window, cx);
                 }
             },

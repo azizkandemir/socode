@@ -742,6 +742,156 @@ fn links_underline_jump_list_several_targets_and_hand_usages_to_a_handler(cx: &m
         .unwrap();
 }
 
+#[gpui::test]
+fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let other = dir.path().join("lib.py");
+    std::fs::write(&other, "import os\ndef many():\n    pass\n").unwrap();
+    let text =
+        "def helper():\n    pass\n\ndef many():\n    pass\n\nprint(helper(), many(), helper)\n";
+    let window = editor(cx);
+    let provider = Rc::new(FakeLinks {
+        other: other.clone(),
+        current: current.clone(),
+    });
+    let handed: Rc<RefCell<Vec<References>>> = Rc::default();
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.into(), cx);
+            i.move_to(text.len(), cx);
+            let handed = handed.clone();
+            crate::code_editor::hub(cx).update(cx, |hub, _| {
+                hub.set_references_handler(Some(Rc::new(move |references, _, _| {
+                    handed.borrow_mut().push(references.clone());
+                    true
+                })));
+            });
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let def_helper = text.find("helper").unwrap();
+    let def_many = text.find("many").unwrap();
+    let call_helper = text.find("print(").unwrap() + 6;
+    let print_at = text.find("print").unwrap();
+    let (over_def, over_many_def, over_call, over_print) = window
+        .update(visual, |i, _, _| {
+            (
+                glyph(i, def_helper + 2),
+                glyph(i, def_many + 1),
+                glyph(i, call_helper + 2),
+                glyph(i, print_at + 1),
+            )
+        })
+        .unwrap();
+    let held = Modifiers::secondary_key();
+
+    // Cmd+click on the definition falls back to usages in the popup, not the handler.
+    visual.simulate_click(over_def, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert!(
+                handed.borrow().is_empty(),
+                "fallback must open the popup, not the handler"
+            );
+            let lines: Vec<_> = i
+                .picker_targets()
+                .expect("usages popup opens on the declaration")
+                .iter()
+                .map(|t| t.location.line)
+                .collect();
+            assert_eq!(lines, [1, 7, 7]);
+        })
+        .unwrap();
+    // Picking the second usage row jumps there and Back returns to the definition.
+    visual.simulate_keystrokes("down enter");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert!(i.picker_targets().is_none());
+            assert_eq!(i.cursor(), call_helper);
+            let hub = crate::code_editor::hub(cx);
+            let back = hub.update(cx, |hub, cx| hub.back(None, cx)).unwrap();
+            assert_eq!((back.path, back.line), (current.clone(), 1));
+        })
+        .unwrap();
+
+    // F12 on the declaration follows the same fallback.
+    window
+        .update(visual, |i, _, cx| i.move_to(def_helper + 3, cx))
+        .unwrap();
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(3));
+            assert!(handed.borrow().is_empty());
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // Cmd+click on a usage still jumps to the definition.
+    visual.simulate_click(over_call, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert!(i.picker_targets().is_none());
+            assert_eq!(i.cursor(), def_helper);
+        })
+        .unwrap();
+
+    // Several definition targets (one here, one in another file) still open Definitions.
+    visual.simulate_click(over_many_def, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            let paths: Vec<_> = i
+                .picker_targets()
+                .expect("several targets still open Definitions")
+                .iter()
+                .map(|t| t.location.path.clone())
+                .collect();
+            assert_eq!(paths, [current.clone(), other.clone()]);
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // No definition target still does nothing.
+    let before = window.update(visual, |i, _, _| i.cursor()).unwrap();
+    visual.simulate_click(over_print, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert!(i.picker_targets().is_none());
+            assert_eq!(i.cursor(), before);
+            crate::code_editor::hub(cx).update(cx, |hub, _| hub.set_references_handler(None));
+        })
+        .unwrap();
+
+    // With no references handler installed, Cmd+click on the declaration still opens usages.
+    visual.simulate_click(over_def, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(3));
+        })
+        .unwrap();
+}
+
 #[derive(Default)]
 struct FakeGutter {
     clicks: RefCell<Vec<GutterClick>>,
