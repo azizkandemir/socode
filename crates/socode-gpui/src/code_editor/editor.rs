@@ -46,6 +46,12 @@ pub(super) struct Ext {
     pub(super) link_probe: Option<Range<usize>>,
     pub(super) link_task: Option<Task<()>>,
     pub(super) navigation: Option<Task<()>>,
+    /// Delayed timer that opens a loading popup when definition/usages lookup
+    /// takes more than a moment.
+    pub(super) navigation_loading: Option<Task<()>>,
+    /// Caret and text when the in-flight navigation request started; a caret
+    /// move or edit cancels the request and closes any loading popup.
+    pub(super) navigation_origin: Option<(usize, SharedString)>,
     pub(super) picker: Option<popups::Picker>,
     pub(super) gutter_menu: Option<popups::GutterMenuState>,
     /// The code actions list (⌥↩), while it is open.
@@ -649,6 +655,18 @@ impl Input {
                     (ext.doc.clone()).unwrap_or_else(|| Rc::new(DocumentInfo::new(&code.path, "")));
                 // The provider may reach back into the editor's owner.
                 cx.defer(move |cx| provider.moved(&doc, &marks, cx));
+            }
+        }
+        // Cancel in-flight navigation and its loading popup on any caret move
+        // or edit, including same-length replacements.
+        if let Some((cursor, content)) = &ext.navigation_origin
+            && (*cursor != seen.0 || *content != self.content)
+        {
+            ext.navigation = None;
+            ext.navigation_loading = None;
+            ext.navigation_origin = None;
+            if ext.picker.as_ref().is_some_and(|picker| picker.loading) {
+                ext.picker = None;
             }
         }
         // The first draw has nothing older to compare with.

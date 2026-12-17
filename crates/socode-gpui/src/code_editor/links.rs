@@ -130,9 +130,11 @@ pub(crate) struct References {
     pub targets: Vec<ResolvedTarget>,
 }
 
-/// Takes a usages result off the editor's hands. Returning `false` leaves
-/// it to the editor's own list.
-pub(crate) type ReferencesHandler = Rc<dyn Fn(&References, &mut Window, &mut App) -> bool>;
+/// Takes a usages result off the editor's hands. When `force` is `false`
+/// ("Find Usages"), the handler may decline a small result and return `false`
+/// to leave it to the editor's own list. When `force` is `true` ("Open in
+/// Usages Tab"), the handler opens the result regardless of size.
+pub(crate) type ReferencesHandler = Rc<dyn Fn(&References, bool, &mut Window, &mut App) -> bool>;
 
 /// The identifier around `offset`, if it is on one.
 pub(crate) fn word_at(text: &str, offset: usize) -> Option<Range<usize>> {
@@ -154,18 +156,29 @@ pub(crate) fn word_at(text: &str, offset: usize) -> Option<Range<usize>> {
     (start < end).then_some(start..end)
 }
 
-/// Finds each target's line and its text. Reads the target files, so it runs
-/// on a background thread; `open` is the asking editor's own unsaved buffer.
+/// Normalizes `\r\n` and lone `\r` to `\n`, matching the LSP protocol's line
+/// breaks so `location.line` indexes the same line the server counted.
+fn normalize_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// Finds each target's line and its text. Reads target files that are not open
+/// in any editor, so it runs on a background thread; `open` holds every open
+/// editor's current buffer text.
 pub(crate) fn resolve(
     targets: Vec<LinkTarget>,
-    open: (PathBuf, SharedString),
+    open: HashMap<PathBuf, SharedString>,
 ) -> Vec<ResolvedTarget> {
     use socode_core::files::document::MAX_TEXT_BYTES;
     let mut files: HashMap<PathBuf, Option<String>> = HashMap::new();
     let mut resolved: Vec<ResolvedTarget> = Vec::with_capacity(targets.len());
     for target in targets {
-        let text: Option<&str> = if target.path == open.0 {
-            Some(open.1.as_ref())
+        let text: Option<std::borrow::Cow<'_, str>> = if let Some(buf) = open.get(&target.path) {
+            Some(normalize_lines(buf.as_ref()))
         } else {
             files
                 .entry(target.path.clone())
@@ -174,11 +187,12 @@ pub(crate) fn resolve(
                         .ok()
                         .filter(|meta| meta.len() <= MAX_TEXT_BYTES as u64)
                         .and_then(|_| std::fs::read_to_string(&target.path).ok())
-                        .map(|text| text.replace("\r\n", "\n"))
+                        .map(|text| normalize_lines(&text).into_owned())
                 })
                 .as_deref()
+                .map(std::borrow::Cow::Borrowed)
         };
-        let location = match (&target.position, text) {
+        let location = match (&target.position, text.as_deref()) {
             (TargetPosition::Range(range), Some(text)) => {
                 Location::of(&target.path, text, range.start)
             }
@@ -195,6 +209,7 @@ pub(crate) fn resolve(
             },
         };
         let line = text
+            .as_deref()
             .and_then(|text| text.split('\n').nth(location.line - 1))
             .unwrap_or("")
             .trim();
@@ -232,8 +247,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let other = dir.path().join("other.py");
         std::fs::write(&other, "import os\r\n\r\ndef helper():\r\n    pass\r\n").unwrap();
+        let edited = dir.path().join("edited.py");
+        std::fs::write(&edited, "a = 1\n}\n").unwrap();
+        let cr_only = dir.path().join("cr.py");
+        std::fs::write(&cr_only, "line1\rline2\rline3").unwrap();
         let open = dir.path().join("open.py");
         let buffer = "from other import helper\nhelper()\n";
+        let open_buffers = HashMap::from([
+            (open.clone(), SharedString::from(buffer)),
+            (
+                edited.clone(),
+                SharedString::from("a = 1\nlist(helper())\n"),
+            ),
+        ]);
         let resolved = resolve(
             vec![
                 LinkTarget {
@@ -252,10 +278,18 @@ mod tests {
                     path: dir.path().join("missing.py"),
                     position: TargetPosition::Range(40..44),
                 },
+                LinkTarget {
+                    path: edited.clone(),
+                    position: TargetPosition::LineColumn { line: 2, column: 6 },
+                },
+                LinkTarget {
+                    path: cr_only.clone(),
+                    position: TargetPosition::LineColumn { line: 2, column: 1 },
+                },
             ],
-            (open.clone(), buffer.into()),
+            open_buffers,
         );
-        assert_eq!(resolved.len(), 3, "the same place twice is listed once");
+        assert_eq!(resolved.len(), 5, "the same place twice is listed once");
         assert_eq!(resolved[0].location.path, other);
         assert_eq!(
             (resolved[0].location.line, resolved[0].location.column),
@@ -265,5 +299,7 @@ mod tests {
         assert_eq!(resolved[1].text, "helper()");
         assert_eq!(resolved[2].location.line, 1);
         assert_eq!(resolved[2].text, "");
+        assert_eq!(resolved[3].text, "list(helper())");
+        assert_eq!(resolved[4].text, "line2");
     }
 }

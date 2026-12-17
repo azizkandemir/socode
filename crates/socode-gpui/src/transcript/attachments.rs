@@ -49,6 +49,34 @@ impl Attachment {
         (&self.name, &self.path, &self.mime, self.image).hash(state);
     }
 
+    /// The images a phase's tools returned, named after the file a tool read
+    /// when it read one.
+    pub(super) fn from_tools<'a>(calls: impl IntoIterator<Item = &'a ToolCall>) -> Arc<[Self]> {
+        let mut files = Vec::new();
+        for call in calls {
+            let input: serde_json::Value = serde_json::from_str(&call.input).unwrap_or_default();
+            let read = ["file_path", "path", "filePath"]
+                .iter()
+                .find_map(|key| input[key].as_str())
+                .and_then(|path| std::path::Path::new(path).file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            for image in &call.images {
+                let name = match (&read, call.images.len()) {
+                    (Some(name), 1) => name.clone(),
+                    _ => format!("Image {}", files.len() + 1),
+                };
+                files.push(Self {
+                    name: name.into(),
+                    path: image.path.clone(),
+                    mime: image.mime_type.clone().into(),
+                    image: true,
+                    data: image.data.as_deref().map(Arc::from),
+                });
+            }
+        }
+        files.into()
+    }
+
     pub(super) fn from_paths(paths: &[PathBuf]) -> Arc<[Self]> {
         let value = socode_core::transcript::attachments::from_paths(paths);
         value
@@ -87,6 +115,45 @@ pub(crate) enum Origin {
     Path(PathBuf),
 }
 
+/// Where the full-screen viewer reads a file's pixels.
+fn lightbox_source(file: &Attachment) -> Option<crate::image_lightbox::Source> {
+    file.data
+        .as_ref()
+        .map(|data| crate::image_lightbox::Source::Embedded {
+            data: data.clone(),
+            mime: file.mime.clone(),
+        })
+        .or_else(|| file.path.clone().map(crate::image_lightbox::Source::Path))
+}
+
+/// A row's images as one gallery, and where file `ix` sits in it.
+fn gallery(files: &[Attachment], ix: usize) -> Option<crate::image_lightbox::Open> {
+    let mut index = None;
+    let items: Vec<_> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.image)
+        .filter_map(|(at, file)| {
+            let source = lightbox_source(file)?;
+            if at == ix {
+                index = Some(at);
+            }
+            Some((
+                at,
+                crate::image_lightbox::Item {
+                    source,
+                    alt: file.name.clone(),
+                },
+            ))
+        })
+        .collect();
+    let index = index?;
+    Some(crate::image_lightbox::Open {
+        index: items.iter().position(|(at, _)| *at == index)?,
+        items: items.into_iter().map(|(_, item)| item).collect(),
+    })
+}
+
 impl Origin {
     fn of(file: &Attachment) -> Option<Self> {
         file.data
@@ -114,6 +181,9 @@ impl Origin {
 /// A chip covers 36px at up to 3x, so it keeps a sprite this tall, never the
 /// full image. Opening the lightbox decodes the original separately.
 const THUMBNAIL_SIDE: u32 = 108;
+/// A tool's image shows as an 80px square, as Orca's transcript does.
+pub(crate) const TILE_SIDE: f32 = 80.;
+const TILE_PIXELS: u32 = 240;
 /// A Mono chat's sent photo fits a 240px square, kept at 2x.
 pub(crate) const PHOTO_SIDE: f32 = 240.;
 const PHOTO_PIXELS: u32 = 480;
@@ -128,6 +198,8 @@ pub(crate) struct Photo {
     /// Shown whole at its own shape, like a photo in a messaging app, rather
     /// than cropped into a square chip.
     whole: bool,
+    /// A larger square crop, for the images a tool returned.
+    tile: bool,
     /// The decoded sprite's pixel size, which gives a whole photo its shape.
     shape: Option<(u32, u32)>,
 }
@@ -141,7 +213,23 @@ impl Photo {
         Self::build(origin, mime, true, cx)
     }
 
+    pub(crate) fn tile(origin: Origin, mime: SharedString, cx: &mut Context<Self>) -> Self {
+        let mut photo = Self::build_sized(origin, mime, false, TILE_PIXELS, cx);
+        photo.tile = true;
+        photo
+    }
+
     fn build(origin: Origin, mime: SharedString, whole: bool, cx: &mut Context<Self>) -> Self {
+        Self::build_sized(origin, mime, whole, THUMBNAIL_SIDE, cx)
+    }
+
+    fn build_sized(
+        origin: Origin,
+        mime: SharedString,
+        whole: bool,
+        side: u32,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let format = match mime.as_ref() {
             "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
             "image/gif" => gpui::ImageFormat::Gif,
@@ -157,7 +245,7 @@ impl Photo {
             let decoded = if whole {
                 socode_core::composer::fit_bgra(&bytes, PHOTO_PIXELS)
             } else {
-                socode_core::composer::thumbnail_bgra(&bytes, THUMBNAIL_SIDE)
+                socode_core::composer::thumbnail_bgra(&bytes, side)
             };
             Ok::<_, String>(match decoded {
                 Ok(pixels) => Ok((
@@ -196,12 +284,17 @@ impl Photo {
             mime,
             source: None,
             whole,
+            tile: false,
             shape: None,
         }
     }
 
     pub(crate) fn matches(&self, origin: &Origin, mime: &SharedString) -> bool {
         self.origin.same(origin) && &self.mime == mime
+    }
+
+    fn same_look(&self, look: Look) -> bool {
+        (self.whole, self.tile) == (look == Look::Whole, look == Look::Tile)
     }
 }
 
@@ -241,6 +334,31 @@ impl Render for Photo {
                 None => frame.bg(content(0.06)).into_any_element(),
             };
         }
+        if self.tile {
+            let frame = div()
+                .size(px(TILE_SIDE))
+                .flex_shrink_0()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(content(0.1))
+                .bg(content(0.04));
+            return match &self.source {
+                Some(source) => frame
+                    .child(
+                        gpui::img(source.clone())
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                    .into_any_element(),
+                None => frame
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("image-01", 16.))
+                    .into_any_element(),
+            };
+        }
         if let Some(source) = &self.source {
             attachment_thumbnail(source.clone())
         } else {
@@ -273,7 +391,7 @@ impl TranscriptView {
             .gap_1p5()
             .children(files.iter().enumerate().map(|(ix, file)| {
                 if file.image {
-                    self.image_tile(file, key, ix, false, cx)
+                    self.image_tile(files, key, ix, Look::Chip, cx)
                         .relative()
                         .size(px(36.))
                         .children(
@@ -308,6 +426,31 @@ impl TranscriptView {
             .into_any_element()
     }
 
+    /// The images a phase's tools returned, as 80px squares under its header.
+    pub(super) fn tool_image_row(
+        &mut self,
+        files: &[Attachment],
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .debug_selector(|| "tool-images".into())
+            .pt_1()
+            .pb_1()
+            .flex()
+            .flex_wrap()
+            .gap_1p5()
+            .children((0..files.len()).map(|ix| {
+                self.image_tile(files, &format!("tool-{key}"), ix, Look::Tile, cx)
+                    .size(px(TILE_SIDE))
+                    .rounded(px(8.))
+                    .hover(|s| s.opacity(0.85))
+                    .tooltip(crate::theme::tip(files[ix].name.clone()))
+                    .into_any_element()
+            }))
+            .into_any_element()
+    }
+
     /// A Mono chat's sent images, shown whole above the bubble like photos
     /// in a messaging app.
     pub(super) fn photo_row(
@@ -323,8 +466,8 @@ impl TranscriptView {
             .flex_wrap()
             .justify_end()
             .gap_1p5()
-            .children(files.iter().enumerate().map(|(ix, file)| {
-                self.image_tile(file, &format!("photo-{key}"), ix, true, cx)
+            .children((0..files.len()).map(|ix| {
+                self.image_tile(files, &format!("photo-{key}"), ix, Look::Whole, cx)
                     .relative()
                     .rounded(px(16.))
                     .when(numbered, |d| {
@@ -339,27 +482,29 @@ impl TranscriptView {
     /// and position, within a bound on how many and how large.
     fn image_tile(
         &mut self,
-        file: &Attachment,
+        files: &[Attachment],
         key: &str,
         ix: usize,
-        whole: bool,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let file = &files[ix];
         let photo = if let Some(origin) = Origin::of(file) {
             let key = format!("{key}-{ix}");
             let cached = self
                 .attachment_images
                 .get(&key)
-                .filter(|photo| photo.read(cx).matches(&origin, &file.mime))
+                .filter(|photo| {
+                    let photo = photo.read(cx);
+                    photo.matches(&origin, &file.mime) && photo.same_look(look)
+                })
                 .cloned();
             let photo = cached.unwrap_or_else(|| {
                 let mime = file.mime.clone();
-                let photo = cx.new(|cx| {
-                    if whole {
-                        Photo::whole(origin, mime, cx)
-                    } else {
-                        Photo::new(origin, mime, cx)
-                    }
+                let photo = cx.new(|cx| match look {
+                    Look::Whole => Photo::whole(origin, mime, cx),
+                    Look::Tile => Photo::tile(origin, mime, cx),
+                    Look::Chip => Photo::new(origin, mime, cx),
                 });
                 self.attachment_images.insert(key.clone(), photo.clone());
                 // Bound decoded image ownership while scrolling long histories.
@@ -387,15 +532,7 @@ impl TranscriptView {
         } else {
             icon("file", 16.).into_any_element()
         };
-        let source = file
-            .data
-            .as_ref()
-            .map(|data| crate::image_lightbox::Source::Embedded {
-                data: data.clone(),
-                mime: file.mime.clone(),
-            })
-            .or_else(|| file.path.clone().map(crate::image_lightbox::Source::Path));
-        let alt = file.name.clone();
+        let open = gallery(files, ix);
         div()
             .id(SharedString::from(format!("attachment-{key}-{ix}")))
             .flex_shrink_0()
@@ -403,22 +540,23 @@ impl TranscriptView {
             .focusable()
             .debug_selector(move || format!("transcript-image-{ix}"))
             .aria_label(format!("Open {} full screen", file.name))
-            .when_some(source, |d, source| {
+            .when_some(open, |d, open| {
                 d.cursor(gpui::CursorStyle::PointingHand)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        window.dispatch_action(
-                            Box::new(crate::image_lightbox::Open {
-                                source: source.clone(),
-                                alt: alt.clone(),
-                            }),
-                            cx,
-                        );
+                        window.dispatch_action(Box::new(open.clone()), cx);
                     })
             })
             .child(photo)
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Chip,
+    Whole,
+    Tile,
 }
 
 /// Each file's image number, as the composer numbered them for

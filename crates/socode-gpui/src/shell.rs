@@ -50,6 +50,7 @@ mod harness_footer;
 mod idle_agents;
 #[cfg(test)]
 mod image_lightbox_tests;
+mod image_notes;
 mod keep_awake;
 mod layout;
 mod live_agents;
@@ -712,7 +713,10 @@ pub(crate) struct Shell {
     shift_taps: everywhere::ShiftTaps,
     /// Typed into the composer of the next conversation created.
     next_session_draft: Option<String>,
-    image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
+    image_lightbox: Option<(
+        Entity<crate::image_lightbox::ImageLightbox>,
+        [Subscription; 2],
+    )>,
     app_bridge: Option<socode_core::mono::bridge::Server>,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
@@ -8463,7 +8467,15 @@ impl Render for Shell {
                             this.image_lightbox = None;
                             cx.notify();
                         });
-                    this.image_lightbox = Some((view, closed));
+                    // Annotate's notes go to the chat the image was opened from.
+                    let owner = this.terminal_owner();
+                    let annotated = cx.subscribe(
+                        &view,
+                        move |this, _, notes: &crate::image_lightbox::Annotated, cx| {
+                            this.send_image_notes(owner, notes, cx)
+                        },
+                    );
+                    this.image_lightbox = Some((view, [closed, annotated]));
                     cx.notify();
                 }),
             )

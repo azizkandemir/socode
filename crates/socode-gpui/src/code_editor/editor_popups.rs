@@ -7,14 +7,33 @@ use crate::code_editor::{
     ResolvedTarget, Signature, links,
     markdown::{Document, surface},
 };
-use crate::popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover};
+use crate::popover::{
+    Anchor, Menu, MenuAction, MenuEvent, MenuItem, RowButton, RowColumns, menu_popover,
+};
 use gpui::{HighlightStyle, ModifiersChangedEvent, Size, StyledText, Subscription};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// How long the mouse rests on a word before its hover is asked for.
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 /// Coalesces the signature requests of a burst of typing.
 const SIGNATURE_DELAY: Duration = Duration::from_millis(40);
+/// Wait before showing a loading popup for definition/usages requests so fast
+/// answers do not flicker.
+const NAVIGATION_LOADING_DELAY: Duration = Duration::from_millis(180);
+/// How many usage rows the popup builds at a time; "More usages…" adds the
+/// next page below the ones shown.
+const USAGES_PAGE: usize = 100;
+/// Height cap for navigation and usages popups before their rows scroll.
+const PICKER_MAX_HEIGHT: f32 = 380.;
+const PICKER_WIDTH: f32 = 460.;
+const USAGES_WIDTH: f32 = 560.;
+const NOTE_POPUP_WIDTH: f32 = 320.;
+const MORE_USAGES_ID: &str = "more-usages";
+const OPEN_USAGES_TAB_ID: &str = "open-usages-tab";
 
 pub(super) struct HoverPopup {
     pub(super) range: Range<usize>,
@@ -23,12 +42,20 @@ pub(super) struct HoverPopup {
 pub(super) struct SignaturePopup {
     pub(super) signature: Signature,
 }
+struct UsagesPicker {
+    symbol: String,
+    origin: Location,
+    shown: usize,
+    has_handler: bool,
+}
 pub(super) struct Picker {
     menu: Entity<Menu>,
     position: Point<Pixels>,
     /// The symbol the list was opened from, where Back returns to.
     origin: usize,
     pub(super) targets: Vec<ResolvedTarget>,
+    usages: Option<UsagesPicker>,
+    pub(super) loading: bool,
     _events: Subscription,
 }
 /// The menu a gutter provider asked for, open at the press.
@@ -107,7 +134,7 @@ impl Input {
         let links = ext.providers.links.clone();
         let word = self
             .text_offset_at(position)
-            .and_then(|at| Some((at, links::word_at(&self.content, at)?)));
+            .and_then(|at| Some((self.symbol_offset(at)?, links::word_at(&self.content, at)?)));
         match links.filter(|_| held) {
             Some(provider) => self.probe_link(word, provider, window, cx),
             None => {
@@ -223,6 +250,20 @@ impl Input {
             code.ext_mut().link_task = Some(task);
         }
     }
+    /// Byte offset inside the identifier around `at`, pulling `word.end` back
+    /// onto the word's last character so a click on its trailing half (or a
+    /// caret at its end) still asks the server about the identifier.
+    fn symbol_offset(&self, at: usize) -> Option<usize> {
+        let word = links::word_at(&self.content, at)?;
+        if at == word.end {
+            self.content[word.start..word.end]
+                .char_indices()
+                .next_back()
+                .map(|(offset, _)| word.start + offset)
+        } else {
+            Some(at)
+        }
+    }
     /// The modifier is held over a character: follow the link there.
     pub(in crate::input) fn code_link_down(
         &mut self,
@@ -235,7 +276,7 @@ impl Input {
         }
         let Some(at) = self
             .text_offset_at(e.position)
-            .filter(|at| links::word_at(&self.content, *at).is_some())
+            .and_then(|at| self.symbol_offset(at))
         else {
             return false;
         };
@@ -272,18 +313,163 @@ impl Input {
         cx: &mut Context<Self>,
     ) {
         if self.references_provider().is_some() {
-            self.usages_at(self.cursor(), window, cx);
+            self.usages_at(self.cursor(), false, window, cx);
         } else {
             cx.propagate();
         }
     }
-    fn definition_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(provider), Some(code)) = (self.link_provider(), &self.code) else {
+    /// Every open editor's current buffer text, with this editor's own latest
+    /// buffer winning even before a debounced flush.
+    fn open_buffers(&self, cx: &mut App) -> HashMap<PathBuf, SharedString> {
+        let mut open: HashMap<PathBuf, SharedString> = crate::code_editor::hub(cx)
+            .read(cx)
+            .open_documents()
+            .map(|doc| (doc.doc.path.clone(), doc.text.clone()))
+            .collect();
+        if let Some(code) = &self.code {
+            open.insert(code.document().path.clone(), self.content.clone());
+        }
+        open
+    }
+    /// Whether `target` lies on the word at `at` in this file.
+    fn target_on_word(&self, at: usize, target: &ResolvedTarget) -> bool {
+        let (Some(code), Some(word)) = (&self.code, links::word_at(&self.content, at)) else {
+            return false;
+        };
+        target.location.path == code.document().path
+            && word.contains(&target.location.offset_in(&self.content))
+    }
+    /// Whether every resolved definition target lies on the word at `at` in
+    /// this file, meaning Go to Definition was invoked on the declaration
+    /// itself.
+    fn on_definition(&self, at: usize, targets: &[ResolvedTarget]) -> bool {
+        !targets.is_empty() && targets.iter().all(|target| self.target_on_word(at, target))
+    }
+    fn picker_position(&self, anchor: usize) -> Point<Pixels> {
+        self.bounds.map_or_else(Point::default, |bounds| {
+            let word = links::word_at(&self.content, anchor).map_or(anchor, |range| range.start);
+            bounds.origin + self.code_position(word) - point(self.scroll_x, self.scroll_y)
+                + point(px(0.), px(self.line_height))
+        })
+    }
+    fn clear_navigation_loading(&mut self, cx: &mut Context<Self>) {
+        let Some(ext) = self.code.as_mut().and_then(|code| code.ext.as_mut()) else {
             return;
         };
-        let open = (code.document().path.clone(), self.content.clone());
+        ext.navigation_loading = None;
+        ext.navigation_origin = None;
+        if ext.picker.as_ref().is_some_and(|picker| picker.loading) {
+            ext.picker = None;
+            cx.notify();
+        }
+    }
+    fn cancel_navigation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ext) = self.code.as_mut().and_then(|code| code.ext.as_mut()) else {
+            return false;
+        };
+        let active = ext.navigation.take().is_some()
+            | ext.navigation_loading.take().is_some()
+            | ext.navigation_origin.take().is_some()
+            | ext.picker.as_ref().is_some_and(|picker| picker.loading);
+        if ext.picker.as_ref().is_some_and(|picker| picker.loading) {
+            ext.picker = None;
+        }
+        if active {
+            cx.notify();
+        }
+        active
+    }
+    fn open_loading_picker(
+        &mut self,
+        anchor: usize,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.picker_position(anchor);
+        // Embedded so the editor keeps focus while waiting: Escape, caret
+        // moves and edits still reach the editor and cancel the request.
+        let menu = cx.new(|cx| {
+            Menu::embedded("Loading", vec![MenuItem::Note(message)], cx).width(NOTE_POPUP_WIDTH)
+        });
+        let events = cx.subscribe_in(&menu, window, |this, _, _: &MenuEvent, _, cx| {
+            this.cancel_navigation(cx);
+        });
+        if let Some(code) = &mut self.code {
+            code.ext_mut().picker = Some(Picker {
+                menu,
+                position,
+                origin: anchor,
+                targets: Vec::new(),
+                usages: None,
+                loading: true,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+    fn begin_navigation_loading(
+        &mut self,
+        anchor: usize,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = (self.cursor(), self.content.clone());
+        let already_loading = self
+            .code
+            .as_ref()
+            .and_then(|code| code.ext.as_ref())
+            .and_then(|ext| ext.picker.as_ref())
+            .is_some_and(|picker| picker.loading);
+        if let Some(code) = &mut self.code {
+            let ext = code.ext_mut();
+            ext.navigation_loading = None;
+            ext.navigation_origin = Some(origin.clone());
+        }
+        if already_loading {
+            self.open_loading_picker(anchor, message, window, cx);
+            return;
+        }
+        let timer = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(NAVIGATION_LOADING_DELAY)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let still_waiting = this
+                    .code
+                    .as_ref()
+                    .and_then(|code| code.ext.as_ref())
+                    .is_some_and(|ext| {
+                        ext.navigation.is_some() && ext.navigation_origin.as_ref() == Some(&origin)
+                    })
+                    && this.cursor() == origin.0
+                    && this.content == origin.1;
+                if still_waiting {
+                    this.open_loading_picker(anchor, message, window, cx);
+                }
+            });
+        });
+        if let Some(code) = &mut self.code {
+            code.ext_mut().navigation_loading = Some(timer);
+        }
+    }
+    fn definition_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(provider) = self.link_provider() else {
+            return;
+        };
+        let ask_at = self.symbol_offset(at).unwrap_or(at);
+        let open = self.open_buffers(cx);
+        let symbol = links::word_at(&self.content, at)
+            .map(|range| self.content[range].to_owned())
+            .unwrap_or_default();
+        let loading: SharedString = if symbol.is_empty() {
+            "Looking up…".into()
+        } else {
+            format!("Looking up {symbol}…").into()
+        };
         let task = self.ask(
-            at,
+            ask_at,
             Duration::ZERO,
             window,
             cx,
@@ -293,15 +479,26 @@ impl Input {
                 cx.background_executor()
                     .spawn(async move { links::resolve(targets.await, open) })
             },
-            move |this, targets: Vec<ResolvedTarget>, window, cx| match targets.as_slice() {
-                [] => {}
-                [only] => this.jump(at, &only.location, window, cx),
-                _ => this.open_picker(at, "Definitions", targets, window, cx),
+            move |this, targets: Vec<ResolvedTarget>, window, cx| {
+                if this.on_definition(at, &targets) {
+                    this.usages_at(at, true, window, cx);
+                    return;
+                }
+                if let Some(ext) = this.code.as_mut().and_then(|code| code.ext.as_mut()) {
+                    ext.navigation = None;
+                }
+                this.clear_navigation_loading(cx);
+                match targets.as_slice() {
+                    [] => {}
+                    [only] => this.jump(at, &only.location, window, cx),
+                    _ => this.open_picker(at, "Definitions", targets, window, cx),
+                }
             },
         );
         if let Some(code) = &mut self.code {
             code.ext_mut().navigation = Some(task);
         }
+        self.begin_navigation_loading(at, loading, window, cx);
     }
     pub(in crate::input) fn navigation_provider(&self) -> Option<Rc<dyn NavigationProvider>> {
         let ext = self.code.as_ref()?.ext.as_ref()?;
@@ -334,11 +531,11 @@ impl Input {
     /// Jumps to the one place `kind` leads, lists several, and says so when
     /// there is none.
     fn navigate(&mut self, kind: Navigation, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(provider), Some(code)) = (self.navigation_provider(), &self.code) else {
+        let Some(provider) = self.navigation_provider() else {
             cx.propagate();
             return;
         };
-        let open = (code.document().path.clone(), self.content.clone());
+        let open = self.open_buffers(cx);
         let at = self.cursor();
         let task = self.ask(
             at,
@@ -363,18 +560,30 @@ impl Input {
             code.ext_mut().navigation = Some(task);
         }
     }
-    fn usages_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn usages_at(
+        &mut self,
+        at: usize,
+        prefer_popup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(provider), Some(code)) = (self.references_provider(), &self.code) else {
             return;
         };
+        let ask_at = self.symbol_offset(at).unwrap_or(at);
         let path = code.document().path.clone();
-        let open = (path.clone(), self.content.clone());
+        let open = self.open_buffers(cx);
         let symbol = links::word_at(&self.content, at)
             .map(|range| self.content[range].to_owned())
             .unwrap_or_default();
+        let loading: SharedString = if symbol.is_empty() {
+            "Finding usages…".into()
+        } else {
+            format!("Finding usages of {symbol}…").into()
+        };
         let origin = Location::of(&path, &self.content, at);
         let task = self.ask(
-            at,
+            ask_at,
             Duration::ZERO,
             window,
             cx,
@@ -383,21 +592,36 @@ impl Input {
                 cx.background_executor()
                     .spawn(async move { links::resolve(targets.await, open) })
             },
-            move |this, targets: Vec<ResolvedTarget>, window, cx| {
+            move |this, mut targets: Vec<ResolvedTarget>, window, cx| {
+                if let Some(ext) = this.code.as_mut().and_then(|code| code.ext.as_mut()) {
+                    ext.navigation = None;
+                }
+                this.clear_navigation_loading(cx);
+                if prefer_popup {
+                    // When invoked on the declaration itself, drop it even if
+                    // the server ignored `includeDeclaration: false`.
+                    targets.retain(|target| !this.target_on_word(at, target));
+                }
                 let references = References {
                     symbol,
                     origin,
                     targets,
                 };
                 let handler = crate::code_editor::hub(cx).read(cx).references_handler();
-                if !handler.is_some_and(|handle| handle(&references, window, cx)) {
-                    this.open_picker(at, "Usages", references.targets, window, cx);
+                if !prefer_popup
+                    && handler
+                        .as_ref()
+                        .is_some_and(|handle| handle(&references, false, window, cx))
+                {
+                    return;
                 }
+                this.open_usages_picker(at, references, handler.is_some(), window, cx);
             },
         );
         if let Some(code) = &mut self.code {
             code.ext_mut().navigation = Some(task);
         }
+        self.begin_navigation_loading(at, loading, window, cx);
     }
     /// Goes to a place and records the move from the symbol at `origin`, in
     /// this file directly and in another through the application's file
@@ -429,44 +653,132 @@ impl Input {
         let Some(code) = &self.code else {
             return;
         };
-        let doc = code.document();
-        let position = self.bounds.map_or_else(Point::default, |bounds| {
-            let word = links::word_at(&self.content, anchor).map_or(anchor, |range| range.start);
-            bounds.origin + self.code_position(word) - point(self.scroll_x, self.scroll_y)
-                + point(px(0.), px(self.line_height))
-        });
+        let root = code.document().root.clone();
         let items: Vec<MenuItem> = if targets.is_empty() {
             vec![MenuItem::Note("Nothing found".into())]
         } else {
             targets
                 .iter()
                 .enumerate()
-                .map(|(n, target)| {
-                    let path = &target.location.path;
-                    let shown = path.strip_prefix(&doc.root).unwrap_or(path);
-                    let row = MenuAction::new(
-                        n.to_string(),
-                        format!("{}:{}", shown.display(), target.location.line),
-                    );
-                    if target.text.is_empty() {
-                        row.into()
-                    } else {
-                        row.description(target.text.clone()).into()
-                    }
-                })
+                .map(|(n, target)| target_row(n, target, &root))
                 .collect()
         };
-        let menu = cx.new(|cx| Menu::new(label, items, window, cx).width(460.));
+        self.open_picker_with(
+            anchor,
+            label,
+            PICKER_WIDTH,
+            items,
+            targets,
+            None,
+            window,
+            cx,
+        );
+    }
+    fn open_usages_picker(
+        &mut self,
+        anchor: usize,
+        references: References,
+        has_handler: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(code) = &self.code else {
+            return;
+        };
+        if references.targets.is_empty() {
+            let note: SharedString = if references.symbol.is_empty() {
+                "No usages found".into()
+            } else {
+                format!("No usages of {} found", references.symbol).into()
+            };
+            self.open_picker_with(
+                anchor,
+                "Usages",
+                NOTE_POPUP_WIDTH,
+                vec![MenuItem::Note(note)],
+                Vec::new(),
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
+        let root = code.document().root.clone();
+        let shown = USAGES_PAGE.min(references.targets.len());
+        let usages = UsagesPicker {
+            symbol: references.symbol,
+            origin: references.origin,
+            shown,
+            has_handler,
+        };
+        let items = usages_picker_items(&usages, &references.targets, &root);
+        self.open_picker_with(
+            anchor,
+            "Usages",
+            USAGES_WIDTH,
+            items,
+            references.targets,
+            Some(usages),
+            window,
+            cx,
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn open_picker_with(
+        &mut self,
+        anchor: usize,
+        label: &'static str,
+        width: f32,
+        items: Vec<MenuItem>,
+        targets: Vec<ResolvedTarget>,
+        usages: Option<UsagesPicker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.picker_position(anchor);
+        let menu = cx.new(|cx| Menu::new(label, items, window, cx).width(width));
         let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && id.as_ref() == MORE_USAGES_ID
+            {
+                let Some(code) = &mut this.code else {
+                    return;
+                };
+                let root = code.document().root.clone();
+                if let Some(picker) = code.ext.as_mut().and_then(|ext| ext.picker.as_mut())
+                    && let Some(usages) = picker.usages.as_mut()
+                {
+                    usages.shown = (usages.shown + USAGES_PAGE).min(picker.targets.len());
+                    let items = usages_picker_items(usages, &picker.targets, &root);
+                    let menu = picker.menu.clone();
+                    menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+                }
+                cx.notify();
+                return;
+            }
             let picker = this
                 .code
                 .as_mut()
                 .and_then(|code| code.ext.as_mut())
                 .and_then(|ext| ext.picker.take());
-            if let (MenuEvent::Picked(id, _), Some(picker)) = (event, picker)
-                && let Some(target) = id.parse::<usize>().ok().and_then(|n| picker.targets.get(n))
-            {
-                this.jump(picker.origin, &target.location, window, cx);
+            if let (MenuEvent::Picked(id, _), Some(picker)) = (event, picker) {
+                if id.as_ref() == OPEN_USAGES_TAB_ID {
+                    if let Some(usages) = picker.usages
+                        && let Some(handler) =
+                            crate::code_editor::hub(cx).read(cx).references_handler()
+                    {
+                        let references = References {
+                            symbol: usages.symbol,
+                            origin: usages.origin,
+                            targets: picker.targets,
+                        };
+                        handler(&references, true, window, cx);
+                    }
+                } else if let Some(target) =
+                    id.parse::<usize>().ok().and_then(|n| picker.targets.get(n))
+                {
+                    this.jump(picker.origin, &target.location, window, cx);
+                }
             }
             cx.notify();
         });
@@ -476,6 +788,8 @@ impl Input {
                 position,
                 origin: anchor,
                 targets,
+                usages,
+                loading: false,
                 _events: events,
             });
         }
@@ -524,7 +838,20 @@ impl Input {
     #[cfg(test)]
     pub(crate) fn picker_targets(&self) -> Option<&[ResolvedTarget]> {
         let picker = self.code.as_ref()?.ext.as_ref()?.picker.as_ref()?;
-        Some(&picker.targets)
+        (!picker.loading).then_some(picker.targets.as_slice())
+    }
+    #[cfg(test)]
+    pub(crate) fn picker_menu(&self) -> Option<Entity<Menu>> {
+        let picker = self.code.as_ref()?.ext.as_ref()?.picker.as_ref()?;
+        Some(picker.menu.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn picker_loading(&self, cx: &App) -> Option<String> {
+        let picker = self.code.as_ref()?.ext.as_ref()?.picker.as_ref()?;
+        picker
+            .loading
+            .then(|| picker.menu.read(cx).notes().into_iter().next())
+            .flatten()
     }
 
     fn probe_hover(
@@ -709,12 +1036,13 @@ impl Input {
         Some(&popup.signature)
     }
 
-    /// Escape closes the hover and signature popovers before anything else.
+    /// Escape closes in-flight navigation and the hover/signature popovers before anything else.
     pub(super) fn dismiss_popovers(&mut self, cx: &mut Context<Self>) -> bool {
+        let nav = self.cancel_navigation(cx);
         let Some(ext) = self.code.as_mut().and_then(|code| code.ext.as_mut()) else {
-            return false;
+            return nav;
         };
-        let open = ext.hover.is_some() || ext.signature.is_some();
+        let open = nav || ext.hover.is_some() || ext.signature.is_some();
         ext.hover = None;
         ext.hover_pinned = false;
         ext.hover_probe = None;
@@ -852,6 +1180,7 @@ impl Input {
             .chain(self.signature_popover())
             .chain(ext.picker.as_ref().map(|picker| {
                 menu_popover(&picker.menu, Anchor::Point(picker.position), cx)
+                    .max_height(PICKER_MAX_HEIGHT)
                     .without_animation()
                     .into_any_element()
             }))
@@ -862,4 +1191,126 @@ impl Input {
             }))
             .collect()
     }
+}
+
+fn target_row(n: usize, target: &ResolvedTarget, root: &Path) -> MenuItem {
+    let path = &target.location.path;
+    let shown = path.strip_prefix(root).unwrap_or(path);
+    let row = MenuAction::new(
+        n.to_string(),
+        format!("{}:{}", shown.display(), target.location.line),
+    );
+    if target.text.is_empty() {
+        row.into()
+    } else {
+        row.description(target.text.clone()).into()
+    }
+}
+
+fn usage_file_name(path: &Path, root: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned()
+        })
+}
+
+fn usage_column_widths(targets: &[ResolvedTarget], root: &Path) -> (f32, f32) {
+    let max_name = targets
+        .iter()
+        .map(|target| usage_file_name(&target.location.path, root).chars().count())
+        .max()
+        .unwrap_or(0);
+    let max_digits = targets
+        .iter()
+        .map(|target| target.location.line.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let name_width = (max_name as f32 * 7.2 + 8.).clamp(80., 180.);
+    let line_width = (max_digits as f32 * 7. + 4.).max(24.);
+    (name_width, line_width)
+}
+
+fn usage_row(
+    n: usize,
+    target: &ResolvedTarget,
+    root: &Path,
+    name_width: f32,
+    line_width: f32,
+) -> MenuItem {
+    let path = &target.location.path;
+    let name = usage_file_name(path, root);
+    let relative = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    MenuAction::new(n.to_string(), name.clone())
+        .file_icon(name)
+        .columns(RowColumns {
+            label_width: name_width,
+            meta_width: line_width,
+            meta: target.location.line.to_string().into(),
+            text: target.text.clone().into(),
+        })
+        .footer(relative)
+        .into()
+}
+
+fn usage_count_label(shown: usize, total: usize) -> SharedString {
+    if shown < total {
+        format!("{shown}+ usages").into()
+    } else if total == 1 {
+        "1 usage".into()
+    } else {
+        format!("{total} usages").into()
+    }
+}
+
+fn usages_picker_items(
+    usages: &UsagesPicker,
+    targets: &[ResolvedTarget],
+    root: &Path,
+) -> Vec<MenuItem> {
+    let title: SharedString = if usages.symbol.is_empty() {
+        "Usages".into()
+    } else {
+        format!("Usages of {}", usages.symbol).into()
+    };
+    let shown = usages.shown.min(targets.len());
+    let count = usage_count_label(shown, targets.len());
+    let heading = if usages.has_handler {
+        MenuItem::HeadingButton(
+            title,
+            count,
+            RowButton::icon(OPEN_USAGES_TAB_ID, "panel-right", "Open in Usages Tab"),
+        )
+    } else {
+        MenuItem::Heading(title, count)
+    };
+    let mut items = Vec::with_capacity(shown + 3);
+    items.push(heading);
+    items.push(MenuItem::Separator);
+    if targets.is_empty() {
+        items.push(MenuItem::Note("Nothing found".into()));
+    } else {
+        let (name_width, line_width) = usage_column_widths(&targets[..shown], root);
+        items.extend(
+            targets[..shown]
+                .iter()
+                .enumerate()
+                .map(|(n, target)| usage_row(n, target, root, name_width, line_width)),
+        );
+        if shown < targets.len() {
+            items.push(
+                MenuAction::new(MORE_USAGES_ID, "More usages…")
+                    .keep_open()
+                    .into(),
+            );
+        }
+    }
+    items
 }

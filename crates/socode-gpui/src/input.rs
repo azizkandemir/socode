@@ -175,6 +175,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-/", ToggleComment, Some("CodeEditor")),
         KeyBinding::new("ctrl-/", ToggleComment, Some("CodeEditor")),
         KeyBinding::new("f12", GoToDefinition, Some("CodeEditor")),
+        KeyBinding::new(&format!("{modifier}-b"), GoToDefinition, Some("CodeEditor")),
         KeyBinding::new("shift-f12", FindUsages, Some("CodeEditor")),
         KeyBinding::new("alt-enter", ShowContextActions, Some("CodeEditor")),
         KeyBinding::new("shift-f6", RenameSymbol, Some("CodeEditor")),

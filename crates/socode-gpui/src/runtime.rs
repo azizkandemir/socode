@@ -899,7 +899,17 @@ fn run_turn_using(
                             start = start.min(at);
                             pending.changed(at);
                         }
-                        Event::Tool(tool) => {
+                        Event::Tool(mut tool) => {
+                            if tool.images.iter().any(|image| image.data.is_some())
+                                && let Some(dir) =
+                                    locked(&store)?.thread_attachments_dir(summary.id)?
+                            {
+                                // Kept with the conversation, as pasted images
+                                // are; a failed write keeps the embedded copy.
+                                for image in &mut tool.images {
+                                    let _ = image.persist(&dir);
+                                }
+                            }
                             if tool.is_compaction() {
                                 status = if tool.state == socode_core::tool::ToolState::Running {
                                     "Compacting context…"

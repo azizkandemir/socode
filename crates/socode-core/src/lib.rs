@@ -57,6 +57,7 @@ pub mod whats_new;
 
 pub mod composer;
 pub mod contributions;
+pub mod image_annotation;
 pub mod orchestration;
 pub mod plugin_check;
 pub mod plugin_dev;

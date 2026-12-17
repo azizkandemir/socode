@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, BoxShadow, Context, Corners, DispatchPhase, Display, Element,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseDownEvent, Pixels, Point,
-    Position as CssPosition, Role, SharedString, Style, Toggled, Window, actions, canvas, deferred,
-    div, point, prelude::*, px, rgb, rgba, size,
+    Position as CssPosition, Role, ScrollHandle, SharedString, Style, Toggled, Window, actions,
+    canvas, deferred, div, point, prelude::*, px, rgb, rgba, size,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -883,6 +883,23 @@ pub(crate) struct MenuAction {
     /// Buttons at the row's end, shown in place of `value` while the row is
     /// under the pointer or the keys. Each is picked like a row of its own.
     pub buttons: Vec<RowButton>,
+    /// File name whose material icon is drawn at the row's start.
+    pub file_icon: Option<SharedString>,
+    /// Single-line tabular layout (label, aligned meta, trailing text).
+    pub columns: Option<RowColumns>,
+    /// Shown in the menu's bottom footer while this row is highlighted.
+    pub footer: Option<SharedString>,
+}
+
+/// Single-line tabular layout for a menu row: the label in a fixed-width
+/// column, a dimmed aligned secondary column (such as a line number), and
+/// the trailing text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowColumns {
+    pub label_width: f32,
+    pub meta_width: f32,
+    pub meta: SharedString,
+    pub text: SharedString,
 }
 
 /// One of a menu row's own buttons: an icon with a tooltip naming what it
@@ -1001,6 +1018,18 @@ impl MenuAction {
         self.buttons.push(button);
         self
     }
+    pub(crate) fn file_icon(mut self, name: impl Into<SharedString>) -> Self {
+        self.file_icon = Some(name.into());
+        self
+    }
+    pub(crate) fn columns(mut self, columns: RowColumns) -> Self {
+        self.columns = Some(columns);
+        self
+    }
+    pub(crate) fn footer(mut self, text: impl Into<SharedString>) -> Self {
+        self.footer = Some(text.into());
+        self
+    }
     fn opens(&self) -> bool {
         !self.disabled && (!self.submenu.is_empty() || self.flyout.is_some())
     }
@@ -1015,6 +1044,9 @@ pub(crate) enum MenuItem {
     /// A menu's own title with its state on the right, as Keep computer
     /// awake's "Off · Inactive".
     Heading(SharedString, SharedString),
+    /// A heading with an icon button on its right, reported as picked by the
+    /// button's id.
+    HeadingButton(SharedString, SharedString, RowButton),
     Separator,
     Action(Box<MenuAction>),
     /// A footnote paragraph, like AccessPicker's busy note.
@@ -1058,6 +1090,7 @@ pub(crate) struct Menu {
     rows: Vec<AnchorSlot>,
     surface: AnchorSlot,
     sub_region: AnchorSlot,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
 }
@@ -1110,6 +1143,7 @@ impl Menu {
             submenu: None,
             sub_active: None,
             sub_region: AnchorSlot::default(),
+            scroll: ScrollHandle::new(),
             focus,
             restore: None,
         }
@@ -1217,6 +1251,110 @@ impl Menu {
             _ => None,
         })
     }
+    #[cfg(test)]
+    pub(crate) fn heading_info(&self) -> Option<(String, String, Option<String>)> {
+        self.items.iter().find_map(|item| match item {
+            MenuItem::Heading(title, state) => Some((title.to_string(), state.to_string(), None)),
+            MenuItem::HeadingButton(title, state, button) => Some((
+                title.to_string(),
+                state.to_string(),
+                Some(button.id.to_string()),
+            )),
+            _ => None,
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn action_rows(&self) -> Vec<(String, String)> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(action) => Some((action.id.to_string(), action.label.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn pick_by_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(ix) = self.items.iter().position(|item| {
+            matches!(item, MenuItem::Action(action) if action.id.as_ref() == id && !action.disabled)
+        }) {
+            self.active = Some(ix);
+            self.pick(ix, window, cx);
+            return true;
+        }
+        if let Some((ix, button_id)) =
+            self.items
+                .iter()
+                .enumerate()
+                .find_map(|(ix, item)| match item {
+                    MenuItem::HeadingButton(_, _, button) if button.id.as_ref() == id => {
+                        Some((ix, button.id.clone()))
+                    }
+                    _ => None,
+                })
+        {
+            let row = self.row_bounds(ix);
+            self.finish(MenuEvent::Picked(button_id, row), window, cx);
+            return true;
+        }
+        false
+    }
+    #[cfg(test)]
+    pub(crate) fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn column_rows(
+        &self,
+    ) -> Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    )> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(action) => {
+                    let columns = action.columns.as_ref()?;
+                    Some((
+                        action.id.to_string(),
+                        action.label.to_string(),
+                        columns.meta.to_string(),
+                        columns.text.to_string(),
+                        action.file_icon.as_ref().map(ToString::to_string),
+                        action.footer.as_ref().map(ToString::to_string),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn active_footer(&self) -> Option<String> {
+        self.active
+            .and_then(|ix| self.action(ix))
+            .and_then(|action| action.footer.as_ref())
+            .map(ToString::to_string)
+    }
+    #[cfg(test)]
+    pub(crate) fn notes(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Note(text) => Some(text.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
     fn open_submenu(
         &mut self,
         ix: usize,
@@ -1287,6 +1425,22 @@ impl Menu {
             self.finish(MenuEvent::Picked(id, None), window, cx);
         }
     }
+    /// Number of leading items pinned above the scrollable row list (a
+    /// heading, plus an immediately following separator if present).
+    fn pinned_rows(&self) -> usize {
+        if matches!(
+            self.items.first(),
+            Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
+        ) {
+            if matches!(self.items.get(1), Some(MenuItem::Separator)) {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        }
+    }
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
         let count = self.submenu_items().len();
         if count > 0 {
@@ -1307,8 +1461,10 @@ impl Menu {
                 .active
                 .and_then(|a| ids.iter().position(|ix| *ix == a))
                 .unwrap_or(0);
-            self.active =
-                Some(ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize]);
+            let next = ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize];
+            self.active = Some(next);
+            self.scroll
+                .scroll_to_item(next.saturating_sub(self.pinned_rows()));
         }
         cx.notify();
     }
@@ -1426,7 +1582,13 @@ impl Menu {
             .map(|d| match style {
                 MenuStyle::Explorer => d
                     .items_center()
-                    .gap_3()
+                    .map(|d| {
+                        if action.columns.is_some() {
+                            d.gap_2()
+                        } else {
+                            d.gap_3()
+                        }
+                    })
                     .rounded(px(8.))
                     // Not 13px: `truncate` clips to the line box, and Windows'
                     // Segoe UI lost the bottom of g/y/p at the font's own size.
@@ -1495,6 +1657,9 @@ impl Menu {
             })
             .when_some(action.image, |d, provider| {
                 d.child(provider_icon(provider, icon_size))
+            })
+            .when_some(action.file_icon.clone(), |d, name| {
+                d.child(crate::file_icons::file_type_icon(&name, false, false, 14.))
             })
             .when(
                 style == MenuStyle::Code
@@ -1677,7 +1842,43 @@ impl Menu {
             }))
             .into_any()
     }
-    fn row_text(&self, action: &MenuAction, style: MenuStyle) -> impl IntoElement {
+    fn row_text(&self, action: &MenuAction, style: MenuStyle) -> AnyElement {
+        if let Some(columns) = &action.columns {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(columns.label_width))
+                        .flex_shrink_0()
+                        .truncate()
+                        .child(action.label.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(columns.meta_width))
+                        .flex_shrink_0()
+                        .text_right()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(columns.meta.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(12.))
+                        .text_color(content(0.75))
+                        .child(columns.text.clone()),
+                )
+                .into_any_element();
+        }
         let title = div()
             .min_w_0()
             .truncate()
@@ -1742,6 +1943,51 @@ impl Menu {
                 None => title.into_any(),
             })
             .children(hint)
+            .into_any_element()
+    }
+    fn heading(
+        &self,
+        ix: usize,
+        title: &SharedString,
+        state: &SharedString,
+        button: Option<&RowButton>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_2()
+            .pt(px(4.))
+            .pb(px(6.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(content(0.75))
+                    .child(title.clone()),
+            )
+            .child(match button {
+                Some(button) => div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().text_color(content(0.5)).child(state.clone()))
+                    .child(self.row_button(ix, 0, button, cx))
+                    .into_any_element(),
+                None => div()
+                    .flex_shrink_0()
+                    .text_color(content(0.5))
+                    .child(state.clone())
+                    .into_any_element(),
+            })
+            .into_any()
     }
 }
 impl Render for Menu {
@@ -1766,32 +2012,10 @@ impl Render for Menu {
                     .text_color(content(0.4))
                     .child(text.to_uppercase())
                     .into_any(),
-                MenuItem::Heading(title, state) => div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_2()
-                    .pt(px(4.))
-                    .pb(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(content(0.75))
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(content(0.5))
-                            .child(state.clone()),
-                    )
-                    .into_any(),
+                MenuItem::Heading(title, state) => self.heading(ix, title, state, None, cx),
+                MenuItem::HeadingButton(title, state, button) => {
+                    self.heading(ix, title, state, Some(button), cx)
+                }
                 MenuItem::Note(text) => div()
                     .flex_shrink_0()
                     .px_2()
@@ -1961,10 +2185,72 @@ impl Render for Menu {
                 }
             }))
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .children(rows)
+            .map(|d| {
+                let pinned_len = self.pinned_rows();
+                let footer = self
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, MenuItem::Action(action) if action.footer.is_some()))
+                    .then(|| {
+                        let text = self
+                            .active
+                            .and_then(|ix| self.action(ix))
+                            .and_then(|action| action.footer.clone())
+                            .unwrap_or_default();
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .child(separator(self.items.len(), style))
+                            .child(
+                                div()
+                                    .debug_selector(|| "menu-footer".into())
+                                    .px_2()
+                                    .pt(px(2.))
+                                    .pb(px(3.))
+                                    .h(px(20.))
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
+                                    .text_color(content(0.5))
+                                    .truncate()
+                                    .child(text),
+                            )
+                    });
+                if pinned_len > 0 {
+                    let mut pinned = rows;
+                    let scrollable = pinned.split_off(pinned_len);
+                    d.children(pinned)
+                        .child(
+                            div()
+                                .id("popover-menu-rows")
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll)
+                                .flex()
+                                .flex_col()
+                                .children(scrollable),
+                        )
+                        .children(footer)
+                } else if footer.is_some() {
+                    d.child(
+                        div()
+                            .id("popover-menu-rows")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    )
+                    .children(footer)
+                } else {
+                    d.overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(rows)
+                }
+            })
             .children(submenu)
     }
 }
@@ -2211,12 +2497,14 @@ mod tests {
     struct MenuHost {
         menu: Entity<Menu>,
         anchor: Point<Pixels>,
+        max_height: Option<f32>,
     }
     impl Render for MenuHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(menu_popover(&self.menu, Anchor::Point(self.anchor), cx))
+            div().size_full().child(
+                menu_popover(&self.menu, Anchor::Point(self.anchor), cx)
+                    .when_some(self.max_height, Popover::max_height),
+            )
         }
     }
 
@@ -2267,6 +2555,7 @@ mod tests {
                     MenuHost {
                         menu,
                         anchor: point(px(100.), px(100.)),
+                        max_height: None,
                     }
                 })
             })
@@ -2486,5 +2775,202 @@ mod tests {
             &with(|o| o.side = Side::Right),
         );
         assert_eq!((low.top, low.max_height), (Some(292.), 300.));
+    }
+
+    #[gpui::test]
+    fn heading_button_picks_and_keep_open_replace_items_preserves_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let picked = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let build_items = |count: usize, more: bool| {
+            let mut items = vec![
+                MenuItem::HeadingButton(
+                    "Usages of foo".into(),
+                    if more {
+                        format!("{count}+ usages")
+                    } else {
+                        format!("{count} usages")
+                    }
+                    .into(),
+                    RowButton::icon("open-tab", "panel-right", "Open in Usages Tab"),
+                ),
+                MenuItem::Separator,
+            ];
+            for n in 0..count {
+                items.push(MenuAction::new(n.to_string(), format!("row {n}")).into());
+            }
+            if more {
+                items.push(MenuAction::new("more", "More usages…").keep_open().into());
+            }
+            items
+        };
+        let picked_events = picked.clone();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| {
+                        Menu::new("Usages", build_items(30, true), window, cx).width(320.)
+                    });
+                    cx.subscribe_in(
+                        &menu,
+                        window,
+                        move |_: &mut MenuHost, menu, event, _, cx| {
+                            if let MenuEvent::Picked(id, _) = event {
+                                picked_events.borrow_mut().push(id.to_string());
+                                if id.as_ref() == "more" {
+                                    menu.update(cx, |m, cx| {
+                                        m.replace_items(build_items(60, false), cx)
+                                    });
+                                }
+                            }
+                        },
+                    )
+                    .detach();
+                    MenuHost {
+                        menu,
+                        anchor: point(px(100.), px(100.)),
+                        max_height: Some(380.),
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let button = visual
+            .debug_bounds("menu-button-open-tab")
+            .expect("heading button is drawn");
+        // Stepping down past the visible rows scrolls the active row into view.
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(host.menu.read(cx).scroll_handle().offset().y, px(0.));
+            })
+            .unwrap();
+        for _ in 0..25 {
+            visual.simulate_keystrokes("down");
+        }
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert!(
+                    host.menu.read(cx).scroll_handle().offset().y < px(0.),
+                    "stepping past the visible rows must scroll the menu"
+                );
+            })
+            .unwrap();
+        // Scroll down, then trigger the keep_open row: scroll offset stays put.
+        window
+            .update(visual, |host, window, cx| {
+                host.menu.update(cx, |menu, cx| {
+                    menu.scroll_handle().set_offset(point(px(0.), px(-120.)));
+                    assert!(menu.pick_by_id("more", window, cx));
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                let menu = host.menu.read(cx);
+                assert_eq!(menu.scroll_handle().offset().y, px(-120.));
+                assert_eq!(
+                    menu.heading_info(),
+                    Some((
+                        "Usages of foo".into(),
+                        "60 usages".into(),
+                        Some("open-tab".into())
+                    ))
+                );
+                assert_eq!(menu.action_rows().len(), 60);
+            })
+            .unwrap();
+        // Clicking the top-right heading button emits Picked with its id.
+        visual.simulate_click(button.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(*picked.borrow(), ["more", "open-tab"]);
+    }
+
+    #[gpui::test]
+    fn menu_footer_follows_highlighted_column_row_on_keys_and_hover(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let items = vec![
+            MenuItem::Heading("Usages of f".into(), "2 usages".into()),
+            MenuItem::Separator,
+            MenuAction::new("0", "copilot_utils.py")
+                .file_icon("copilot_utils.py")
+                .columns(RowColumns {
+                    label_width: 140.,
+                    meta_width: 32.,
+                    meta: "2111".into(),
+                    text: "response = f()".into(),
+                })
+                .footer("application/utils/copilot_utils.py")
+                .into(),
+            MenuAction::new("1", "test_jarvis.py")
+                .file_icon("test_jarvis.py")
+                .columns(RowColumns {
+                    label_width: 140.,
+                    meta_width: 32.,
+                    meta: "443".into(),
+                    text: "list(f())".into(),
+                })
+                .footer("tests/jarvis/test_jarvis.py")
+                .into(),
+        ];
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| Menu::new("Usages", items, window, cx).width(560.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: Some(380.),
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-footer").is_some());
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active_footer().as_deref(),
+                    Some("application/utils/copilot_utils.py")
+                );
+            })
+            .unwrap();
+        // Moving with the keyboard updates the footer.
+        visual.simulate_keystrokes("down");
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active_footer().as_deref(),
+                    Some("tests/jarvis/test_jarvis.py")
+                );
+            })
+            .unwrap();
+        // Hovering the first row with the mouse moves the footer back.
+        let first = visual
+            .debug_bounds("menu-action-0")
+            .expect("first row is drawn");
+        visual.simulate_mouse_move(first.center(), None, gpui::Modifiers::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active_footer().as_deref(),
+                    Some("application/utils/copilot_utils.py")
+                );
+            })
+            .unwrap();
     }
 }

@@ -260,6 +260,10 @@ fn icon_body(path: &str) -> Option<&'static str> {
             "<path d='M14 4H6a2 2 0 0 0-2 2v8'/><rect x='8' y='8' width='12' height='12' rx='2'/>"
         }
         "code" => "<path d='m8 7-5 5 5 5m8-10 5 5-5 5m-3-14-2 18'/>",
+        // The image viewer's bar (lucide's zoom-in, download, message-square).
+        "zoom-in" => "<circle cx='11' cy='11' r='7'/><path d='m20.5 20.5-4.5-4.5M11 8v6M8 11h6'/>",
+        "download" => "<path d='M12 4v11m-5-5 5 5 5-5M5 20h14'/>",
+        "annotate" => "<path d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/>",
         // The browser's Site Control Center and Capture (lucide's).
         "scan" => {
             "<path d='M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2'/>"

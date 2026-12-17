@@ -213,6 +213,109 @@ fn go_to_definition_opens_the_other_file_where_the_server_points_and_back_return
 }
 
 #[gpui::test]
+fn cmd_b_goes_to_definition_or_usages_in_served_editor_and_toggles_sidebar_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let rig = Rig::new(cx);
+    cx.update(bind_keys);
+    let app_text = "from pkg.lib import helper\n\nvalue = helper()\n";
+    let app = rig.write("app.py", app_text);
+    let lib_text = "def helper():\n    return 1\n";
+    let lib = rig.write("pkg/lib.py", lib_text);
+    let notes = rig.write("notes.txt", "plain text with helper\n");
+    let (window, mut visual) = start(&rig.root, cx);
+    let cx = &mut visual;
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let key = format!("{modifier}-b");
+    let rail_open = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |shell, _, _| shell.workspace.project_rail_open)
+            .unwrap()
+    };
+    window
+        .update(cx, |shell, window, cx| {
+            shell.workspace.project_rail_open = true;
+            shell.focus_workspace(window, cx);
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // Outside a code editor, Cmd+B toggles the sidebar.
+    cx.simulate_keystrokes(&key);
+    cx.run_until_parked();
+    assert!(!rail_open(cx), "Cmd+B toggles sidebar outside code editor");
+    cx.simulate_keystrokes(&key);
+    cx.run_until_parked();
+    assert!(rail_open(cx), "Cmd+B toggles sidebar back on");
+
+    // In a served code editor, Cmd+B goes to the definition without toggling the sidebar.
+    let editor = open_file(window, cx, &app);
+    wait(cx, "the document to be opened with the manager", |cx| {
+        cx.update(|_, cx| insight::synced(&app, cx))
+    });
+    let pyright = rig.pyright();
+    wait(cx, "the server to be ready", |_| {
+        rig.state_of("basedpyright") == Some(ServerState::Ready)
+    });
+    let lib_uri = uri(&lib);
+    let app_uri = uri(&app);
+    let def_range = range_of(lib_text, "helper");
+    let def_uri = lib_uri.clone();
+    pyright.on("textDocument/definition", move |message, out| {
+        out.result(message, json!([{ "uri": def_uri, "range": def_range }]));
+    });
+    let usages = json!([
+        { "uri": lib_uri, "range": range_of(lib_text, "helper") },
+        { "uri": app_uri, "range": tests_range((2, 8), (2, 14)) },
+    ]);
+    pyright.on("textDocument/references", move |message, out| {
+        out.result(message, usages.clone())
+    });
+
+    let call = app_text.rfind("helper").unwrap() + 2;
+    set_caret(cx, &editor, call);
+    cx.simulate_keystrokes(&key);
+    let lib_name = lib.to_string_lossy().into_owned();
+    wait(cx, "Cmd+B to open the definition's file", |cx| {
+        focused(cx).is_some_and(|(path, _)| path == lib_name)
+    });
+    wait(cx, "the caret to land on the definition", |cx| {
+        place(cx).is_some_and(|at| (at.line, at.column) == (1, 5))
+    });
+    assert!(
+        rail_open(cx),
+        "Cmd+B in a served code editor must not toggle the sidebar"
+    );
+
+    // On the definition itself, Cmd+B shows its usages in the popup without toggling the sidebar.
+    let lib_editor = focused(cx).unwrap().1;
+    focus(window, cx, &lib_editor);
+    cx.simulate_keystrokes(&key);
+    wait(cx, "the usages popup on the definition", |cx| {
+        lib_editor.read_with(cx, |editor, cx| {
+            editor.input.read(cx).picker_targets().is_some()
+        })
+    });
+    assert!(rail_open(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // In a file without a link provider, Cmd+B propagates and toggles the sidebar.
+    open_file(window, cx, &notes);
+    cx.simulate_keystrokes(&key);
+    cx.run_until_parked();
+    assert!(
+        !rail_open(cx),
+        "Cmd+B in an unserved file must toggle the sidebar"
+    );
+}
+
+#[gpui::test]
 fn the_outline_follows_the_pane_in_front_and_marks_the_carets_symbol(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
     let text = "class Store:\n    def load(self):\n        return 1\n\n    def save(self):\n        return 2\n\n\ndef main():\n    pass\n";

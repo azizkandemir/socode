@@ -716,7 +716,7 @@ fn links_underline_jump_list_several_targets_and_hand_usages_to_a_handler(cx: &m
     visual.update(|_, cx| {
         let handed = handed.clone();
         crate::code_editor::hub(cx).update(cx, |hub, _| {
-            hub.set_references_handler(Some(Rc::new(move |references, _, _| {
+            hub.set_references_handler(Some(Rc::new(move |references, _, _, _| {
                 handed.borrow_mut().push(references.clone());
                 true
             })))
@@ -738,6 +738,739 @@ fn links_underline_jump_list_several_targets_and_hand_usages_to_a_handler(cx: &m
     window
         .update(visual, |i, _, _| {
             assert_eq!(i.picker_targets().map(<[_]>::len), Some(3));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let other = dir.path().join("lib.py");
+    std::fs::write(&other, "import os\ndef many():\n    pass\n").unwrap();
+    let text =
+        "def helper():\n    pass\n\ndef many():\n    pass\n\nprint(helper(), many(), helper)\n";
+    let window = editor(cx);
+    let provider = Rc::new(FakeLinks {
+        other: other.clone(),
+        current: current.clone(),
+    });
+    let handed: Rc<RefCell<Vec<References>>> = Rc::default();
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.into(), cx);
+            i.move_to(text.len(), cx);
+            let handed = handed.clone();
+            crate::code_editor::hub(cx).update(cx, |hub, _| {
+                hub.set_references_handler(Some(Rc::new(move |references, _, _, _| {
+                    handed.borrow_mut().push(references.clone());
+                    true
+                })));
+            });
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let def_helper = text.find("helper").unwrap();
+    let def_many = text.find("many").unwrap();
+    let call_helper = text.find("print(").unwrap() + 6;
+    let print_at = text.find("print").unwrap();
+    let (over_def, over_many_def, over_call, over_print) = window
+        .update(visual, |i, _, _| {
+            (
+                glyph(i, def_helper + 2),
+                glyph(i, def_many + 1),
+                glyph(i, call_helper + 2),
+                glyph(i, print_at + 1),
+            )
+        })
+        .unwrap();
+    let held = Modifiers::secondary_key();
+
+    // Cmd+click on the definition falls back to usages in the popup, not the handler.
+    visual.simulate_click(over_def, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert!(
+                handed.borrow().is_empty(),
+                "fallback must open the popup, not the handler"
+            );
+            let lines: Vec<_> = i
+                .picker_targets()
+                .expect("usages popup opens on the declaration")
+                .iter()
+                .map(|t| t.location.line)
+                .collect();
+            assert_eq!(lines, [7, 7], "declaration on line 1 is excluded");
+        })
+        .unwrap();
+    // Picking the first usage row jumps there and Back returns to the definition.
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert!(i.picker_targets().is_none());
+            assert_eq!(i.cursor(), call_helper);
+            let hub = crate::code_editor::hub(cx);
+            let back = hub.update(cx, |hub, cx| hub.back(None, cx)).unwrap();
+            assert_eq!((back.path, back.line), (current.clone(), 1));
+        })
+        .unwrap();
+
+    // F12 on the declaration follows the same fallback.
+    window
+        .update(visual, |i, _, cx| i.move_to(def_helper + 3, cx))
+        .unwrap();
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(2));
+            assert!(handed.borrow().is_empty());
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // Cmd+click on a usage still jumps to the definition.
+    visual.simulate_click(over_call, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert!(i.picker_targets().is_none());
+            assert_eq!(i.cursor(), def_helper);
+        })
+        .unwrap();
+
+    // Several definition targets (one here, one in another file) still open Definitions.
+    visual.simulate_click(over_many_def, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            let paths: Vec<_> = i
+                .picker_targets()
+                .expect("several targets still open Definitions")
+                .iter()
+                .map(|t| t.location.path.clone())
+                .collect();
+            assert_eq!(paths, [current.clone(), other.clone()]);
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // No definition target still does nothing.
+    let before = window.update(visual, |i, _, _| i.cursor()).unwrap();
+    visual.simulate_click(over_print, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert!(i.picker_targets().is_none());
+            assert_eq!(i.cursor(), before);
+            crate::code_editor::hub(cx).update(cx, |hub, _| hub.set_references_handler(None));
+        })
+        .unwrap();
+
+    // With no references handler installed, Cmd+click on the declaration still opens usages.
+    visual.simulate_click(over_def, held);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(2));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn links_usages_resolve_text_from_other_open_unsaved_buffers(cx: &mut TestAppContext) {
+    struct OtherFileRef {
+        other: PathBuf,
+    }
+    impl ReferencesProvider for OtherFileRef {
+        fn references(&self, _: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
+            Task::ready(vec![LinkTarget {
+                path: self.other.clone(),
+                position: TargetPosition::LineColumn { line: 2, column: 6 },
+            }])
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("jarvis.py");
+    let other = dir.path().join("tests/test_jarvis.py");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    // Stale disk version has `}` on line 2; the open unsaved buffer in the hub has the call.
+    std::fs::write(&other, "def test_it():\n    }\n").unwrap();
+    let window = editor(cx);
+    let provider = Rc::new(OtherFileRef {
+        other: other.clone(),
+    });
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            crate::code_editor::hub(cx).update(cx, |hub, cx| {
+                hub.document_opened(
+                    Rc::new(DocumentInfo::new(&other, dir.path())),
+                    "def test_it():\n    list(get_jarvis_client().answer())\n".into(),
+                    cx,
+                );
+            });
+            i.set_editor_providers(
+                Providers {
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text("def answer():\n    pass\n".into(), cx);
+            i.move_to(5, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.simulate_keystrokes("shift-f12");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            let targets = i.picker_targets().expect("usages popup opened");
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].location.line, 2);
+            assert_eq!(targets[0].text, "list(get_jarvis_client().answer())");
+        })
+        .unwrap();
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("usages menu open");
+            let menu = menu.read(cx);
+            assert_eq!(
+                menu.column_rows(),
+                vec![(
+                    "0".to_owned(),
+                    "test_jarvis.py".to_owned(),
+                    "2".to_owned(),
+                    "list(get_jarvis_client().answer())".to_owned(),
+                    Some("test_jarvis.py".to_owned()),
+                    Some("tests/test_jarvis.py".to_owned()),
+                )]
+            );
+            assert_eq!(
+                menu.active_footer().as_deref(),
+                Some("tests/test_jarvis.py")
+            );
+        })
+        .unwrap();
+}
+
+struct ManyUsages {
+    current: PathBuf,
+    count: usize,
+}
+impl LinkProvider for ManyUsages {
+    fn targets(&self, at: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
+        let Some(word) = links::word_at(&at.text, at.offset) else {
+            return Task::ready(Vec::new());
+        };
+        Task::ready(vec![LinkTarget {
+            path: self.current.clone(),
+            position: TargetPosition::Range(word),
+        }])
+    }
+}
+impl ReferencesProvider for ManyUsages {
+    fn references(&self, _: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
+        // Includes the declaration on line 1 (like a server ignoring includeDeclaration: false)
+        // plus `self.count` usages on lines 2..=self.count + 1.
+        let mut targets = vec![LinkTarget {
+            path: self.current.clone(),
+            position: TargetPosition::LineColumn { line: 1, column: 7 },
+        }];
+        targets.extend((2..=self.count + 1).map(|line| LinkTarget {
+            path: self.current.clone(),
+            position: TargetPosition::LineColumn { line, column: 1 },
+        }));
+        Task::ready(targets)
+    }
+}
+
+#[gpui::test]
+fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let mut text = String::from("class BaseResponse:\n");
+    for n in 2..=251 {
+        text.push_str(&format!("u{n} = BaseResponse()\n"));
+    }
+    let window = editor(cx);
+    let provider = Rc::new(ManyUsages {
+        current: current.clone(),
+        count: 250,
+    });
+    let handed: Rc<RefCell<Vec<(References, bool)>>> = Rc::default();
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.clone(), cx);
+            let at = text.find("BaseResponse").unwrap() + 2;
+            i.move_to(at, cx);
+            let handed = handed.clone();
+            crate::code_editor::hub(cx).update(cx, |hub, _| {
+                hub.set_references_handler(Some(Rc::new(move |references, force, _, _| {
+                    handed.borrow_mut().push((references.clone(), force));
+                    true
+                })));
+            });
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    // Fallback on the declaration opens the popup (not the handler) with the first 100 rows.
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    assert!(
+        handed.borrow().is_empty(),
+        "fallback must open the popup and not call the handler"
+    );
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("usages popup is open");
+            let menu = menu.read(cx);
+            assert_eq!(
+                menu.heading_info(),
+                Some((
+                    "Usages of BaseResponse".into(),
+                    "100+ usages".into(),
+                    Some("open-usages-tab".into()),
+                ))
+            );
+            let rows = menu.action_rows();
+            assert_eq!(rows.len(), 101, "100 usage rows plus More usages");
+            assert_eq!(rows[0].0, "0");
+            assert_eq!(rows[99].0, "99");
+            assert_eq!(
+                rows[100],
+                ("more-usages".to_owned(), "More usages…".to_owned())
+            );
+            let cols = menu.column_rows();
+            assert_eq!(cols.len(), 100);
+            assert_eq!(
+                cols[0],
+                (
+                    "0".to_owned(),
+                    "app.py".to_owned(),
+                    "2".to_owned(),
+                    "u2 = BaseResponse()".to_owned(),
+                    Some("app.py".to_owned()),
+                    Some("app.py".to_owned()),
+                )
+            );
+            assert_eq!(menu.active_footer().as_deref(), Some("app.py"));
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("menu-footer").is_some());
+    assert!(visual.debug_bounds("menu-action-0").is_some());
+    assert!(visual.debug_bounds("menu-action-99").is_some());
+    assert!(visual.debug_bounds("menu-action-100").is_none());
+    assert!(visual.debug_bounds("menu-action-more-usages").is_some());
+    assert!(visual.debug_bounds("menu-button-open-usages-tab").is_some());
+
+    // Picking "More usages…" keeps the popup open, keeps scroll, and adds the next 100.
+    window
+        .update(visual, |i, window, cx| {
+            let menu = i.picker_menu().unwrap();
+            menu.update(cx, |menu, cx| {
+                menu.scroll_handle().set_offset(point(px(0.), px(-200.)));
+                assert!(menu.pick_by_id("more-usages", window, cx));
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, window, cx| {
+            let menu = i.picker_menu().expect("popup stays open after More usages");
+            assert_eq!(menu.read(cx).scroll_handle().offset().y, px(-200.));
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some((
+                    "Usages of BaseResponse".into(),
+                    "200+ usages".into(),
+                    Some("open-usages-tab".into()),
+                ))
+            );
+            let rows = menu.read(cx).action_rows();
+            assert_eq!(rows.len(), 201);
+            assert_eq!(rows[200].0, "more-usages");
+            // Picking "More usages…" a second time reveals all 250 and removes the row.
+            menu.update(cx, |menu, cx| {
+                assert!(menu.pick_by_id("more-usages", window, cx));
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, window, cx| {
+            let menu = i.picker_menu().expect("popup stays open with all 250");
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some((
+                    "Usages of BaseResponse".into(),
+                    "250 usages".into(),
+                    Some("open-usages-tab".into()),
+                ))
+            );
+            let rows = menu.read(cx).action_rows();
+            assert_eq!(rows.len(), 250);
+            assert!(!rows.iter().any(|(id, _)| id == "more-usages"));
+            // Picking the 150th target (index 149, line 151) closes the popup and jumps there.
+            menu.update(cx, |menu, cx| {
+                assert!(menu.pick_by_id("149", window, cx));
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert!(i.picker_targets().is_none());
+            let at = links::Location::of(&current, &i.content, i.cursor());
+            assert_eq!(at.line, 151);
+            // Re-place caret on the declaration to test Open in Usages Tab.
+            let def = text.find("BaseResponse").unwrap() + 2;
+            i.move_to(def, cx);
+        })
+        .unwrap();
+
+    // "Open in Usages Tab" hands all 250 targets to the handler with force=true and closes popup.
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("menu-button-open-usages-tab")
+        .expect("Open in Usages Tab button is drawn");
+    visual.simulate_click(button.center(), Modifiers::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert!(i.picker_targets().is_none());
+            let handed = handed.borrow();
+            assert_eq!(handed.len(), 1);
+            assert!(handed[0].1, "Open in Usages Tab forces the handler");
+            assert_eq!(handed[0].0.symbol, "BaseResponse");
+            assert_eq!(handed[0].0.targets.len(), 250);
+        })
+        .unwrap();
+
+    // Without a handler, the Open in Usages Tab control is absent; singular count says "1 usage".
+    let single = Rc::new(ManyUsages {
+        current: current.clone(),
+        count: 1,
+    });
+    window
+        .update(visual, |i, _, cx| {
+            crate::code_editor::hub(cx).update(cx, |hub, _| hub.set_references_handler(None));
+            i.set_editor_providers(
+                Providers {
+                    links: Some(single.clone()),
+                    references: Some(single.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("menu-button-open-usages-tab").is_none());
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("single-usage popup is open");
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some(("Usages of BaseResponse".into(), "1 usage".into(), None))
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn links_cmd_b_jumps_to_definition_or_shows_usages(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let other = dir.path().join("lib.py");
+    std::fs::write(&other, "def many():\n    pass\n").unwrap();
+    let text = "def helper():\n    pass\n\nprint(helper(), helper)\n";
+    let window = editor(cx);
+    let provider = Rc::new(FakeLinks {
+        other,
+        current: current.clone(),
+    });
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.into(), cx);
+            i.move_to(text.find("print(").unwrap() + 8, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let key = format!("{}-b", modifier());
+    // On a usage, Cmd+B jumps to the definition.
+    visual.simulate_keystrokes(&key);
+    visual.run_until_parked();
+    let def_helper = text.find("helper").unwrap();
+    window
+        .update(visual, |i, _, _| {
+            assert_eq!(i.cursor(), def_helper);
+            assert!(i.picker_targets().is_none());
+        })
+        .unwrap();
+    // On the definition itself, Cmd+B shows its usages in the popup.
+    visual.simulate_keystrokes(&key);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("Cmd+B on declaration opens usages");
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some(("Usages of helper".into(), "2 usages".into(), None))
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn links_empty_usages_and_loading_popups(cx: &mut TestAppContext) {
+    struct DelayedLinks {
+        defs: RefCell<Vec<async_channel::Receiver<Vec<LinkTarget>>>>,
+        refs: RefCell<Vec<async_channel::Receiver<Vec<LinkTarget>>>>,
+    }
+    impl LinkProvider for DelayedLinks {
+        fn targets(&self, _: Position, cx: &mut App) -> Task<Vec<LinkTarget>> {
+            let rx = self.defs.borrow_mut().remove(0);
+            cx.background_executor()
+                .spawn(async move { rx.recv().await.unwrap_or_default() })
+        }
+    }
+    impl ReferencesProvider for DelayedLinks {
+        fn references(&self, _: Position, cx: &mut App) -> Task<Vec<LinkTarget>> {
+            let rx = self.refs.borrow_mut().remove(0);
+            cx.background_executor()
+                .spawn(async move { rx.recv().await.unwrap_or_default() })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let text = "def unused():\n    pass\n\ndef helper():\n    pass\n\nhelper()\n";
+    let window = editor(cx);
+    let provider = Rc::new(DelayedLinks {
+        defs: RefCell::new(Vec::new()),
+        refs: RefCell::new(Vec::new()),
+    });
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.into(), cx);
+            i.move_to(text.find("unused").unwrap() + 2, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    let push = |slot: &RefCell<Vec<async_channel::Receiver<Vec<LinkTarget>>>>| {
+        let (tx, rx) = async_channel::bounded(1);
+        slot.borrow_mut().push(rx);
+        tx
+    };
+    let loc = |line, column| LinkTarget {
+        path: current.clone(),
+        position: TargetPosition::LineColumn { line, column },
+    };
+
+    // Empty usages (after dropping the declaration): shows a compact "No usages" popup.
+    let def_tx = push(&provider.defs);
+    let ref_tx = push(&provider.refs);
+    def_tx.try_send(vec![loc(1, 5)]).unwrap();
+    ref_tx.try_send(vec![loc(1, 5)]).unwrap();
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(0));
+            let menu = i.picker_menu().expect("no-usages popup is open");
+            assert_eq!(menu.read(cx).heading_info(), None);
+            assert_eq!(menu.read(cx).notes(), ["No usages of unused found"]);
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| assert!(i.picker_menu().is_none()))
+        .unwrap();
+
+    // Slow definition -> loading popup appears only after the delay, transitions to
+    // "Finding usages…", and is replaced by the result.
+    let def_helper = text.find("helper").unwrap();
+    window
+        .update(visual, |i, _, cx| i.move_to(def_helper + 2, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let def_tx = push(&provider.defs);
+    let ref_tx = push(&provider.refs);
+    visual.simulate_keystrokes("f12");
+    settle(visual, 50);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None, "no flicker before delay");
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+    settle(visual, 160);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx).as_deref(), Some("Looking up helper…"));
+            assert!(i.picker_targets().is_none());
+        })
+        .unwrap();
+    // Definition answers with the declaration itself -> switches to Finding usages…
+    def_tx.try_send(vec![loc(4, 5)]).unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(
+                i.picker_loading(cx).as_deref(),
+                Some("Finding usages of helper…")
+            );
+        })
+        .unwrap();
+    // Usages answer replaces the loading popup with the real result (declaration excluded).
+    ref_tx.try_send(vec![loc(4, 5), loc(7, 1)]).unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(1));
+            let menu = i.picker_menu().unwrap();
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some(("Usages of helper".into(), "1 usage".into(), None))
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // Escape closes the loading popup and cancels the in-flight request.
+    let ref_tx = push(&provider.refs);
+    visual.simulate_keystrokes("shift-f12");
+    settle(visual, 200);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(
+                i.picker_loading(cx).as_deref(),
+                Some("Finding usages of helper…")
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+    let _ = ref_tx.try_send(vec![loc(7, 1)]);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| assert!(i.picker_menu().is_none()))
+        .unwrap();
+
+    // Caret move during loading closes the loading popup and cancels the request.
+    let ref_tx = push(&provider.refs);
+    visual.simulate_keystrokes("shift-f12");
+    settle(visual, 200);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(
+                i.picker_loading(cx).as_deref(),
+                Some("Finding usages of helper…")
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("right");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+    let _ = ref_tx.try_send(vec![loc(7, 1)]);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| assert!(i.picker_menu().is_none()))
+        .unwrap();
+
+    // Slow definition that jumps removes the loading popup once it lands.
+    let call = text.rfind("helper").unwrap();
+    window
+        .update(visual, |i, _, cx| i.move_to(call + 2, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let def_tx = push(&provider.defs);
+    visual.simulate_keystrokes("f12");
+    settle(visual, 200);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx).as_deref(), Some("Looking up helper…"));
+        })
+        .unwrap();
+    def_tx.try_send(vec![loc(4, 5)]).unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.cursor(), def_helper);
+            assert_eq!(i.picker_loading(cx), None);
+            assert!(i.picker_menu().is_none());
         })
         .unwrap();
 }

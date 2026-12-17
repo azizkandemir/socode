@@ -1017,6 +1017,8 @@ impl Protocol {
                                                 .join("\n")
                                         });
                                     tool.bound_output();
+                                    tool.images =
+                                        crate::tool::ToolImage::from_blocks(&block["content"]);
                                     tool.state = if block["is_error"] == true {
                                         ToolState::Failed
                                     } else {
@@ -2522,6 +2524,20 @@ mod tests {
             matches!(&events[0], Event::Tool(t) if t.id == "read-1" && t.state == ToolState::Failed && t.output == "File missing")
         );
         assert_eq!(p.tools.len(), 1);
+    }
+    #[test]
+    fn claude_tool_results_keep_the_images_they_return() {
+        let mut p = protocol(Kind::Claude);
+        let mut out = Vec::new();
+        p.frame(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"read-1","name":"Read","input":{"file_path":"/tmp/shot.png"}}]}}), &mut out).unwrap();
+        let events = p.frame(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read-1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}}), &mut out).unwrap();
+        let Event::Tool(tool) = &events[0] else {
+            panic!("expected the tool's result");
+        };
+        assert_eq!(tool.state, ToolState::Completed);
+        assert_eq!(tool.images.len(), 1);
+        assert_eq!(tool.images[0].mime_type, "image/png");
+        assert_eq!(tool.images[0].data.as_deref(), Some("iVBORw0KGgo="));
     }
     #[test]
     fn claude_partial_tool_input_waits_until_it_parses() {

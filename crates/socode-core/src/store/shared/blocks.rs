@@ -102,6 +102,7 @@ fn tool(block: &Value) -> ToolCall {
         output,
         panel: tasks::from_desktop(block),
         display: presentation.is_object().then_some(presentation),
+        images: Vec::new(),
         state: match meta["status"].as_str() {
             Some("failed" | "error") => ToolState::Failed,
             Some("cancelled" | "canceled" | "aborted") => ToolState::Cancelled,

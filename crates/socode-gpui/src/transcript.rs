@@ -170,6 +170,9 @@ enum Body {
         icon: &'static str,
         active: bool,
     },
+    /// The images a phase's tools returned (a picture read, a screenshot),
+    /// under the phase whether it is open or folded.
+    ToolImages(Arc<[attachments::Attachment]>),
     WorkLine {
         turn: usize,
         expandable: bool,
@@ -3706,6 +3709,25 @@ impl TranscriptView {
                     });
                 }
             }
+            if !self.mono
+                && !folded
+                && !git_hidden
+                && let Some(group) = phase.filter(|group| group.last == at)
+            {
+                let images = attachments::Attachment::from_tools(&group.calls);
+                if !images.is_empty() {
+                    self.rows.push(UiRow {
+                        key: (0, 0),
+                        body: Body::ToolImages(images),
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
+                }
+            }
             let mut prose_ordinal = 16;
             for row in &mut self.rows[first..] {
                 if role == "reasoning" && matches!(row.body, Body::Reasoning | Body::Markdown(_)) {
@@ -3717,6 +3739,7 @@ impl TranscriptView {
                     Body::WorkLine { .. } => 0,
                     Body::Phase { .. } => 1,
                     Body::Tool { .. } => 2,
+                    Body::ToolImages(_) => 3,
                     Body::Reasoning => 4,
                     _ => {
                         let key = prose_ordinal;
@@ -4896,6 +4919,7 @@ impl TranscriptView {
         let body = match row.body {
             Body::GitAction(card) => self.git_card_row(&card, message_start, cx),
             Body::Visual(document) => self.visual_row(message_start, document, cx),
+            Body::ToolImages(ref files) => self.tool_image_row(files, &row.key.0.to_string(), cx),
             Body::Interjection(ref note) => {
                 let open = self.expanded.contains(&message_start);
                 let long = note.text.lines().count() > 4 || note.text.len() > 300;
@@ -6643,6 +6667,7 @@ mod scroll_tests {
                             state: ToolState::Completed,
                             panel: None,
                             display: None,
+                            images: Vec::new(),
                         })
                         .unwrap(),
                     )
@@ -6745,6 +6770,7 @@ mod scroll_tests {
                                 state: ToolState::Completed,
                                 panel: None,
                                 display: None,
+                                images: Vec::new(),
                             })
                             .unwrap(),
                         )
@@ -6876,6 +6902,7 @@ mod scroll_tests {
                             state: ToolState::Completed,
                             panel: None,
                             display: None,
+                            images: Vec::new(),
                         })
                         .unwrap(),
                     )
@@ -7050,6 +7077,7 @@ mod scroll_tests {
             state: ToolState::Completed,
             panel: None,
             display: None,
+            images: Vec::new(),
         })
         .unwrap();
         view.update(cx, |view, cx| {
@@ -7180,6 +7208,7 @@ mod scroll_tests {
             state: ToolState::Completed,
             panel: None,
             display: None,
+            images: Vec::new(),
         })
         .unwrap();
         let window = cx.update(|cx| {

@@ -371,6 +371,19 @@ impl Conversation {
                 self.attachment_photos.insert(path.clone(), photo);
             }
         }
+        // The draft's images open as one gallery, in the draft's order.
+        let gallery: Arc<[crate::image_lightbox::Item]> = (self.attachments.iter())
+            .filter(|path| socode_core::composer::image_mime(path).is_some())
+            .map(|path| crate::image_lightbox::Item {
+                source: crate::image_lightbox::Source::Path(path.clone()),
+                alt: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+                    .into(),
+            })
+            .collect();
         Some(
             div()
                 .debug_selector(|| "composer-attachments".into())
@@ -422,8 +435,8 @@ impl Conversation {
                         }));
                     if image {
                         let preview = crate::image_lightbox::Open {
-                            source: crate::image_lightbox::Source::Path(path.clone()),
-                            alt: label.clone().into(),
+                            items: gallery.clone(),
+                            index: image_numbers[ix].map_or(0, |n| n - 1),
                         };
                         return div()
                             .id(("attachment", ix))
