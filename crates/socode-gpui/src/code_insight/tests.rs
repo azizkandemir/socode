@@ -603,10 +603,11 @@ fn hover_signature_help_and_usages_show_what_the_server_answers(cx: &mut TestApp
     assert_eq!(&signature.label[signature.parameters[1].clone()], "b: int");
     cx.simulate_keystrokes("escape");
 
-    // A handful of usages stays in the editor's own list.
+    // A handful of usages stays in the editor's own list, with heading and Open in Usages Tab.
     let text = input.read_with(cx, |input, _| input.content.to_string());
     let few = json!([
         { "uri": uri(&path), "range": range_of(&text, "add") },
+        { "uri": uri(&other), "range": range((0, 16), (0, 19)) },
         { "uri": uri(&other), "range": range((1, 0), (1, 3)) },
     ]);
     pyright.on("textDocument/references", move |message, out| {
@@ -622,7 +623,30 @@ fn hover_signature_help_and_usages_show_what_the_server_answers(cx: &mut TestApp
         assert!(usages_shown(cx).is_none());
         assert!(!panel_tabs::is_shown(USAGES_TAB, cx));
     });
-    cx.simulate_keystrokes("escape");
+    let menu = input.read_with(cx, |input, _| input.picker_menu().unwrap());
+    assert_eq!(
+        menu.read_with(cx, |menu, _| menu.heading_info()),
+        Some((
+            "Usages of add".into(),
+            "3 usages".into(),
+            Some("open-usages-tab".into())
+        ))
+    );
+    // "Open in Usages Tab" moves even a 3-usage result into the Usages tab and closes the popup.
+    let button = cx
+        .debug_bounds("menu-button-open-usages-tab")
+        .expect("Open in Usages Tab button is drawn");
+    cx.simulate_click(button.center(), gpui::Modifiers::default());
+    wait(cx, "the usages tab for 3 usages", |cx| {
+        cx.update(|_, cx| usages_shown(cx).is_some())
+    });
+    assert!(input.read_with(cx, |input, _| input.picker_targets().is_none()));
+    let (symbol, count, lines) = cx.update(|_, cx| usages_shown(cx).unwrap());
+    assert_eq!((symbol.as_str(), count, lines.len()), ("add", 3, 3));
+    cx.update(|_, cx| {
+        assert!(panel_tabs::is_shown(USAGES_TAB, cx));
+        panel_tabs::remove(USAGES_TAB, cx);
+    });
 
     // More than that opens in the Usages tab, grouped by file.
     let mut many = vec![

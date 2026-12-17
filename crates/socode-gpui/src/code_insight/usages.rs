@@ -38,10 +38,11 @@ pub(super) fn shown(cx: &App) -> Option<Entity<Usages>> {
     cx.try_global::<Shown>()?.0.clone()
 }
 
-/// Takes a result the editor's list is too small for. The tab replaces the
-/// one of the search before it.
-fn show(found: &References, window: &mut Window, cx: &mut App) -> bool {
-    if found.targets.len() <= SMALL {
+/// Takes a result the editor's list is too small for, or any result when the
+/// usages popup asks to move it here (`force`). The tab replaces the one of
+/// the search before it.
+fn show(found: &References, force: bool, window: &mut Window, cx: &mut App) -> bool {
+    if !force && found.targets.len() <= SMALL {
         return false;
     }
     let root = code_editor::hub(cx)

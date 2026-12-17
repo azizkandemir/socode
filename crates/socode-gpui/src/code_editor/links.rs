@@ -130,9 +130,11 @@ pub(crate) struct References {
     pub targets: Vec<ResolvedTarget>,
 }
 
-/// Takes a usages result off the editor's hands. Returning `false` leaves
-/// it to the editor's own list.
-pub(crate) type ReferencesHandler = Rc<dyn Fn(&References, &mut Window, &mut App) -> bool>;
+/// Takes a usages result off the editor's hands. When `force` is `false`
+/// ("Find Usages"), the handler may decline a small result and return `false`
+/// to leave it to the editor's own list. When `force` is `true` ("Open in
+/// Usages Tab"), the handler opens the result regardless of size.
+pub(crate) type ReferencesHandler = Rc<dyn Fn(&References, bool, &mut Window, &mut App) -> bool>;
 
 /// The identifier around `offset`, if it is on one.
 pub(crate) fn word_at(text: &str, offset: usize) -> Option<Range<usize>> {

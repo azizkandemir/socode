@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, BoxShadow, Context, Corners, DispatchPhase, Display, Element,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseDownEvent, Pixels, Point,
-    Position as CssPosition, Role, SharedString, Style, Toggled, Window, actions, canvas, deferred,
-    div, point, prelude::*, px, rgb, rgba, size,
+    Position as CssPosition, Role, ScrollHandle, SharedString, Style, Toggled, Window, actions,
+    canvas, deferred, div, point, prelude::*, px, rgb, rgba, size,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -1015,6 +1015,9 @@ pub(crate) enum MenuItem {
     /// A menu's own title with its state on the right, as Keep computer
     /// awake's "Off · Inactive".
     Heading(SharedString, SharedString),
+    /// A heading with an icon button on its right, reported as picked by the
+    /// button's id.
+    HeadingButton(SharedString, SharedString, RowButton),
     Separator,
     Action(Box<MenuAction>),
     /// A footnote paragraph, like AccessPicker's busy note.
@@ -1058,6 +1061,7 @@ pub(crate) struct Menu {
     rows: Vec<AnchorSlot>,
     surface: AnchorSlot,
     sub_region: AnchorSlot,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
 }
@@ -1110,6 +1114,7 @@ impl Menu {
             submenu: None,
             sub_active: None,
             sub_region: AnchorSlot::default(),
+            scroll: ScrollHandle::new(),
             focus,
             restore: None,
         }
@@ -1216,6 +1221,63 @@ impl Menu {
             }
             _ => None,
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn heading_info(&self) -> Option<(String, String, Option<String>)> {
+        self.items.iter().find_map(|item| match item {
+            MenuItem::Heading(title, state) => Some((title.to_string(), state.to_string(), None)),
+            MenuItem::HeadingButton(title, state, button) => Some((
+                title.to_string(),
+                state.to_string(),
+                Some(button.id.to_string()),
+            )),
+            _ => None,
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn action_rows(&self) -> Vec<(String, String)> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(action) => Some((action.id.to_string(), action.label.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn pick_by_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(ix) = self.items.iter().position(|item| {
+            matches!(item, MenuItem::Action(action) if action.id.as_ref() == id && !action.disabled)
+        }) {
+            self.active = Some(ix);
+            self.pick(ix, window, cx);
+            return true;
+        }
+        if let Some((ix, button_id)) =
+            self.items
+                .iter()
+                .enumerate()
+                .find_map(|(ix, item)| match item {
+                    MenuItem::HeadingButton(_, _, button) if button.id.as_ref() == id => {
+                        Some((ix, button.id.clone()))
+                    }
+                    _ => None,
+                })
+        {
+            let row = self.row_bounds(ix);
+            self.finish(MenuEvent::Picked(button_id, row), window, cx);
+            return true;
+        }
+        false
+    }
+    #[cfg(test)]
+    pub(crate) fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
     }
     fn open_submenu(
         &mut self,
@@ -1743,6 +1805,50 @@ impl Menu {
             })
             .children(hint)
     }
+    fn heading(
+        &self,
+        ix: usize,
+        title: &SharedString,
+        state: &SharedString,
+        button: Option<&RowButton>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_2()
+            .pt(px(4.))
+            .pb(px(6.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(content(0.75))
+                    .child(title.clone()),
+            )
+            .child(match button {
+                Some(button) => div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().text_color(content(0.5)).child(state.clone()))
+                    .child(self.row_button(ix, 0, button, cx))
+                    .into_any_element(),
+                None => div()
+                    .flex_shrink_0()
+                    .text_color(content(0.5))
+                    .child(state.clone())
+                    .into_any_element(),
+            })
+            .into_any()
+    }
 }
 impl Render for Menu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1766,32 +1872,10 @@ impl Render for Menu {
                     .text_color(content(0.4))
                     .child(text.to_uppercase())
                     .into_any(),
-                MenuItem::Heading(title, state) => div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_2()
-                    .pt(px(4.))
-                    .pb(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(content(0.75))
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(content(0.5))
-                            .child(state.clone()),
-                    )
-                    .into_any(),
+                MenuItem::Heading(title, state) => self.heading(ix, title, state, None, cx),
+                MenuItem::HeadingButton(title, state, button) => {
+                    self.heading(ix, title, state, Some(button), cx)
+                }
                 MenuItem::Note(text) => div()
                     .flex_shrink_0()
                     .px_2()
@@ -1961,10 +2045,36 @@ impl Render for Menu {
                 }
             }))
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .children(rows)
+            .map(|d| {
+                if matches!(
+                    self.items.first(),
+                    Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
+                ) {
+                    let pinned_len = if matches!(self.items.get(1), Some(MenuItem::Separator)) {
+                        2
+                    } else {
+                        1
+                    };
+                    let mut pinned = rows;
+                    let scrollable = pinned.split_off(pinned_len);
+                    d.children(pinned).child(
+                        div()
+                            .id("popover-menu-rows")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_col()
+                            .children(scrollable),
+                    )
+                } else {
+                    d.overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(rows)
+                }
+            })
             .children(submenu)
     }
 }
@@ -2486,5 +2596,102 @@ mod tests {
             &with(|o| o.side = Side::Right),
         );
         assert_eq!((low.top, low.max_height), (Some(292.), 300.));
+    }
+
+    #[gpui::test]
+    fn heading_button_picks_and_keep_open_replace_items_preserves_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let picked = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let build_items = |count: usize, more: bool| {
+            let mut items = vec![
+                MenuItem::HeadingButton(
+                    "Usages of foo".into(),
+                    if more {
+                        format!("{count}+ usages")
+                    } else {
+                        format!("{count} usages")
+                    }
+                    .into(),
+                    RowButton::icon("open-tab", "panel-right", "Open in Usages Tab"),
+                ),
+                MenuItem::Separator,
+            ];
+            for n in 0..count {
+                items.push(MenuAction::new(n.to_string(), format!("row {n}")).into());
+            }
+            if more {
+                items.push(MenuAction::new("more", "More usages…").keep_open().into());
+            }
+            items
+        };
+        let picked_events = picked.clone();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| {
+                        Menu::new("Usages", build_items(30, true), window, cx).width(320.)
+                    });
+                    cx.subscribe_in(
+                        &menu,
+                        window,
+                        move |_: &mut MenuHost, menu, event, _, cx| {
+                            if let MenuEvent::Picked(id, _) = event {
+                                picked_events.borrow_mut().push(id.to_string());
+                                if id.as_ref() == "more" {
+                                    menu.update(cx, |m, cx| {
+                                        m.replace_items(build_items(60, false), cx)
+                                    });
+                                }
+                            }
+                        },
+                    )
+                    .detach();
+                    MenuHost {
+                        menu,
+                        anchor: point(px(100.), px(100.)),
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let button = visual
+            .debug_bounds("menu-button-open-tab")
+            .expect("heading button is drawn");
+        // Scroll down, then trigger the keep_open row: scroll offset stays put.
+        window
+            .update(visual, |host, window, cx| {
+                host.menu.update(cx, |menu, cx| {
+                    menu.scroll_handle().set_offset(point(px(0.), px(-120.)));
+                    assert!(menu.pick_by_id("more", window, cx));
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                let menu = host.menu.read(cx);
+                assert_eq!(menu.scroll_handle().offset().y, px(-120.));
+                assert_eq!(
+                    menu.heading_info(),
+                    Some((
+                        "Usages of foo".into(),
+                        "60 usages".into(),
+                        Some("open-tab".into())
+                    ))
+                );
+                assert_eq!(menu.action_rows().len(), 60);
+            })
+            .unwrap();
+        // Clicking the top-right heading button emits Picked with its id.
+        visual.simulate_click(button.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(*picked.borrow(), ["more", "open-tab"]);
     }
 }

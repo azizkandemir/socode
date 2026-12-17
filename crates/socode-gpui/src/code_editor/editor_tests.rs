@@ -716,7 +716,7 @@ fn links_underline_jump_list_several_targets_and_hand_usages_to_a_handler(cx: &m
     visual.update(|_, cx| {
         let handed = handed.clone();
         crate::code_editor::hub(cx).update(cx, |hub, _| {
-            hub.set_references_handler(Some(Rc::new(move |references, _, _| {
+            hub.set_references_handler(Some(Rc::new(move |references, _, _, _| {
                 handed.borrow_mut().push(references.clone());
                 true
             })))
@@ -772,7 +772,7 @@ fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAp
             i.move_to(text.len(), cx);
             let handed = handed.clone();
             crate::code_editor::hub(cx).update(cx, |hub, _| {
-                hub.set_references_handler(Some(Rc::new(move |references, _, _| {
+                hub.set_references_handler(Some(Rc::new(move |references, _, _, _| {
                     handed.borrow_mut().push(references.clone());
                     true
                 })));
@@ -888,6 +888,226 @@ fn links_definition_on_the_declaration_shows_usages_in_the_popup(cx: &mut TestAp
     window
         .update(visual, |i, _, _| {
             assert_eq!(i.picker_targets().map(<[_]>::len), Some(3));
+        })
+        .unwrap();
+}
+
+struct ManyUsages {
+    current: PathBuf,
+    count: usize,
+}
+impl LinkProvider for ManyUsages {
+    fn targets(&self, at: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
+        let Some(word) = links::word_at(&at.text, at.offset) else {
+            return Task::ready(Vec::new());
+        };
+        Task::ready(vec![LinkTarget {
+            path: self.current.clone(),
+            position: TargetPosition::Range(word),
+        }])
+    }
+}
+impl ReferencesProvider for ManyUsages {
+    fn references(&self, _: Position, _: &mut App) -> Task<Vec<LinkTarget>> {
+        Task::ready(
+            (1..=self.count)
+                .map(|line| LinkTarget {
+                    path: self.current.clone(),
+                    position: TargetPosition::LineColumn { line, column: 1 },
+                })
+                .collect(),
+        )
+    }
+}
+
+#[gpui::test]
+fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let mut text = String::from("class BaseResponse:\n");
+    for n in 2..=250 {
+        text.push_str(&format!("u{n} = BaseResponse()\n"));
+    }
+    let window = editor(cx);
+    let provider = Rc::new(ManyUsages {
+        current: current.clone(),
+        count: 250,
+    });
+    let handed: Rc<RefCell<Vec<(References, bool)>>> = Rc::default();
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.clone(), cx);
+            let at = text.find("BaseResponse").unwrap() + 2;
+            i.move_to(at, cx);
+            let handed = handed.clone();
+            crate::code_editor::hub(cx).update(cx, |hub, _| {
+                hub.set_references_handler(Some(Rc::new(move |references, force, _, _| {
+                    handed.borrow_mut().push((references.clone(), force));
+                    true
+                })));
+            });
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    // Fallback on the declaration opens the popup (not the handler) with the first 100 rows.
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    assert!(
+        handed.borrow().is_empty(),
+        "fallback must open the popup and not call the handler"
+    );
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("usages popup is open");
+            let menu = menu.read(cx);
+            assert_eq!(
+                menu.heading_info(),
+                Some((
+                    "Usages of BaseResponse".into(),
+                    "100+ usages".into(),
+                    Some("open-usages-tab".into()),
+                ))
+            );
+            let rows = menu.action_rows();
+            assert_eq!(rows.len(), 101, "100 usage rows plus More usages");
+            assert_eq!(rows[0].0, "0");
+            assert_eq!(rows[99].0, "99");
+            assert_eq!(
+                rows[100],
+                ("more-usages".to_owned(), "More usages…".to_owned())
+            );
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("menu-action-0").is_some());
+    assert!(visual.debug_bounds("menu-action-99").is_some());
+    assert!(visual.debug_bounds("menu-action-100").is_none());
+    assert!(visual.debug_bounds("menu-action-more-usages").is_some());
+    assert!(visual.debug_bounds("menu-button-open-usages-tab").is_some());
+
+    // Picking "More usages…" keeps the popup open, keeps scroll, and adds the next 100.
+    window
+        .update(visual, |i, window, cx| {
+            let menu = i.picker_menu().unwrap();
+            menu.update(cx, |menu, cx| {
+                menu.scroll_handle().set_offset(point(px(0.), px(-200.)));
+                assert!(menu.pick_by_id("more-usages", window, cx));
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, window, cx| {
+            let menu = i.picker_menu().expect("popup stays open after More usages");
+            assert_eq!(menu.read(cx).scroll_handle().offset().y, px(-200.));
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some((
+                    "Usages of BaseResponse".into(),
+                    "200+ usages".into(),
+                    Some("open-usages-tab".into()),
+                ))
+            );
+            let rows = menu.read(cx).action_rows();
+            assert_eq!(rows.len(), 201);
+            assert_eq!(rows[200].0, "more-usages");
+            // Picking "More usages…" a second time reveals all 250 and removes the row.
+            menu.update(cx, |menu, cx| {
+                assert!(menu.pick_by_id("more-usages", window, cx));
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, window, cx| {
+            let menu = i.picker_menu().expect("popup stays open with all 250");
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some((
+                    "Usages of BaseResponse".into(),
+                    "250 usages".into(),
+                    Some("open-usages-tab".into()),
+                ))
+            );
+            let rows = menu.read(cx).action_rows();
+            assert_eq!(rows.len(), 250);
+            assert!(!rows.iter().any(|(id, _)| id == "more-usages"));
+            // Picking the 150th target (index 149, line 150) closes the popup and jumps there.
+            menu.update(cx, |menu, cx| {
+                assert!(menu.pick_by_id("149", window, cx));
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert!(i.picker_targets().is_none());
+            let at = links::Location::of(&current, &i.content, i.cursor());
+            assert_eq!(at.line, 150);
+            // Re-place caret on the declaration to test Open in Usages Tab.
+            let def = text.find("BaseResponse").unwrap() + 2;
+            i.move_to(def, cx);
+        })
+        .unwrap();
+
+    // "Open in Usages Tab" hands all 250 targets to the handler with force=true and closes popup.
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("menu-button-open-usages-tab")
+        .expect("Open in Usages Tab button is drawn");
+    visual.simulate_click(button.center(), Modifiers::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| {
+            assert!(i.picker_targets().is_none());
+            let handed = handed.borrow();
+            assert_eq!(handed.len(), 1);
+            assert!(handed[0].1, "Open in Usages Tab forces the handler");
+            assert_eq!(handed[0].0.symbol, "BaseResponse");
+            assert_eq!(handed[0].0.targets.len(), 250);
+        })
+        .unwrap();
+
+    // Without a handler, the Open in Usages Tab control is absent; singular count says "1 usage".
+    let single = Rc::new(ManyUsages {
+        current: current.clone(),
+        count: 1,
+    });
+    window
+        .update(visual, |i, _, cx| {
+            crate::code_editor::hub(cx).update(cx, |hub, _| hub.set_references_handler(None));
+            i.set_editor_providers(
+                Providers {
+                    links: Some(single.clone()),
+                    references: Some(single.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("menu-button-open-usages-tab").is_none());
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("single-usage popup is open");
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some(("Usages of BaseResponse".into(), "1 usage".into(), None))
+            );
         })
         .unwrap();
 }
