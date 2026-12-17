@@ -16,18 +16,19 @@ Open a project's menu and choose **GitHub account…** to:
 - View every GitHub account known to `gh` across `github.com` and GitHub
   Enterprise hosts, along with its authentication status.
 - Choose **Default (GitHub CLI)** (existing behavior) or pick a specific
-  account for the project.
+  account for the project, review its commit name and editable email, and
+  click **Save**.
 - Click **Add account** to run `gh auth login` in an interactive terminal tab.
 - Click **Reauthenticate** on an expired, revoked, or missing account to run
   `gh auth login --hostname <host>` in a terminal tab.
 - Disconnect an individual account (`gh auth logout --hostname <host> --user <login>`)
   after confirmation without affecting other accounts.
-- Click **Reset to default** to clear the project override.
+- Click **Reset to default** (and **Save**) to clear the project override.
 
 Only a non-secret account reference (`host`, optional numeric GitHub `userId`,
-and `login`) is saved in the local workspace settings on this machine. Nothing
-is written to `.socode/`, so personal account selections are never committed to
-shared repository files.
+`login`, and the remembered repository-local `commitIdentity`) is saved in the
+local workspace settings on this machine. Nothing is written to `.socode/`, so
+personal account selections are never committed to shared repository files.
 
 ## Account Resolution and Isolation
 
@@ -70,11 +71,42 @@ directory — automatically resolve back to their main repository checkout and
 inherit the project's chosen GitHub account. There are no per-worktree account
 settings and no duplicated credentials.
 
-## Separation from Git Commit Identity
+## Git Commit Identity
 
-Selecting a GitHub account never modifies `user.name` or `user.email`, never
-sets `GIT_AUTHOR_*` or `GIT_COMMITTER_*`, never infers commit identity from
-the GitHub account, and never alters commit signing configuration.
+Saving a GitHub account for a project also sets that repository's local
+`user.name` and `user.email` through `git config --local` in the main checkout:
+
+- **How identity is resolved**: SOCode reads the account's profile via
+  `gh api --hostname <host> user` with the account's own token (without
+  requiring or requesting the `user:email` scope). The commit name uses the
+  profile `name` (falling back to `login`), and the email uses the public
+  profile `email` or falls back to `<id>+<login>@users.noreply.github.com` on
+  `github.com` (and `<id>+<login>@users.noreply.<host>` on GitHub Enterprise
+  hosts, which the dialog flags as derived so you can verify or edit it).
+- **Review before saving**: The dialog displays the commit name and an editable
+  email field before anything is written. Choosing an account or **Default
+  (GitHub CLI)** stays pending until you click **Save**.
+- **Shared across tools and worktrees**: Because the identity is stored via
+  `git config --local` in the main repository checkout (never `--global` and
+  never `extensions.worktreeConfig`), commits from SOCode, terminals, agent
+  subprocesses, external Git clients, and linked worktrees all carry the same
+  identity. Worktree branch prefixes configured to use the Git username also
+  follow the repository-local `user.name`.
+- **Existing local identities**: If the repository already has a different
+  repository-local identity, SOCode never overwrites it silently. The dialog
+  shows both identities and lets you choose between keeping the existing one
+  and using the account's.
+- **Clearing or changing the account**: SOCode remembers the name and email it
+  wrote next to the saved account in local workspace settings. Clearing to
+  **Default (GitHub CLI)** removes the two repository-local values, and
+  switching accounts replaces them, only when the repository still holds what
+  the previous account wrote. If you edited the repository-local identity by
+  hand in the meantime, SOCode leaves it alone and says so in the dialog.
+- **What stays unchanged**: Checkpoint commits keep
+  `SOCode <checkpoint@socode.local>`. Global and system Git configuration,
+  commit signing settings, remote URLs, and SSH configuration are never
+  modified. Projects without a selected account (and accounts saved before this
+  change until saved again in the dialog) have nothing written.
 
 ## Limitations
 
@@ -90,7 +122,9 @@ the GitHub account, and never alters commit signing configuration.
   configuration or affecting non-GitHub remotes.
 - **Terminals and agents**: SOCode does not inject GitHub tokens into
   interactive terminals or agent subprocesses. Terminals and agents keep the
-  shell's own GitHub CLI environment.
+  shell's own GitHub CLI environment, while commits made there automatically
+  use the repository-local `user.name` and `user.email` written when the
+  account was saved.
 - **Windows**: Explicit per-project GitHub account selection works through
   `gh auth token`, while the fallback login-shell `GH_CONFIG_DIR` discovery for
   default-mode projects remains a Unix-only mechanism.
