@@ -847,11 +847,14 @@ event; nothing waits on the UI thread.
 **Evaluate Expression dialog & Watch Expressions.** While paused, `Option+F8` / `Alt+F8`,
 the toolbar button, or **Evaluate Expression…** in the code editor's right-click menu
 (shown only while a debug session of the project is paused) opens the Evaluate Expression
-modal, prefilling from the focused editor's selection—or the expression under the caret via
-`expression_at` when there is no selection—without evaluating on open, sharing the session's
-expression history, and accepting multiline expressions (`Enter` inserts a newline;
-`Cmd+Enter` / `Ctrl+Enter` evaluates verbatim). Structured results render in **Tree** (lazy DAP
-variable tree), **JSON** (built on demand when opened, syntax-highlighted with
+modal, prefilling from the focused editor's selection, or from the expression under the
+caret via `expression_at` when there is no selection, without evaluating on open, sharing
+the session's expression history, and accepting multiline expressions (`Enter` inserts a
+newline; `Cmd+Enter` / `Ctrl+Enter` evaluates verbatim). With no selection, every way of
+opening the dialog (shortcut, toolbar button, editor menu) prefills the expression under
+the caret. Structured results render in **Tree** (lazy DAP variable tree; the `dict: 2`
+length on a collapsed debugpy row appears once its children have been loaded and is not
+fetched just to show it), **JSON** (built on demand when opened, syntax-highlighted with
 `editor_syntax`, offered only when the result is valid JSON or strictly plain DAP
 containers via `dap::evaluation_to_json_at_epoch` without running extra expressions),
 and **Raw** (unchanged adapter text) views with full-representation copying. Watch
