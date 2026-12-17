@@ -158,6 +158,25 @@ impl Shell {
             surface: None,
         }
     }
+    /// Move `project`'s checkout selection to `focus`, remembering the outgoing
+    /// scope's active pane for `select_worktree`.
+    pub(super) fn set_worktree_focus(&mut self, project: &str, focus: Option<WorktreeFocus>) {
+        if let Some(id) = self.workspace.active {
+            self.worktree_returns.insert(
+                (self.workspace.project.clone(), self.working_copy().into()),
+                id,
+            );
+        }
+        match focus {
+            Some(focus) => {
+                self.worktree_focus.insert(project.to_owned(), focus);
+            }
+            None => {
+                self.worktree_focus.remove(project);
+            }
+        }
+        self.navigation_revision += 1;
+    }
     pub(super) fn select_worktree(
         &mut self,
         focus: Option<WorktreeFocus>,
@@ -165,21 +184,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let project = self.workspace.project.clone();
-        if let Some(id) = self.workspace.active {
-            self.worktree_returns
-                .insert((project.clone(), self.working_copy().into()), id);
-        }
         let target = focus.as_ref().map_or(&project, |f| &f.path).clone();
-        match focus {
-            Some(focus) => {
-                self.unarchive_worktree(&focus.path, cx);
-                self.worktree_focus.insert(project.clone(), focus);
-            }
-            None => {
-                self.worktree_focus.remove(&project);
-            }
+        if let Some(focus) = &focus {
+            self.unarchive_worktree(&focus.path, cx);
         }
-        self.navigation_revision += 1;
+        self.set_worktree_focus(&project, focus);
         self.leave_app_views(cx);
         self.close_preview(cx);
         if let Some(monos) = self.monos.clone() {

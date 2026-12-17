@@ -172,6 +172,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.select_rail_session_worktree(session, cx);
         self.open(session, window, cx);
         if let Some(view) = self.sessions.get(&session).cloned() {
             view.update(cx, |chat, cx| {
@@ -191,6 +192,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.select_rail_session_worktree(session, cx);
         self.open(session, window, cx);
         if let Some(view) = self.sessions.get(&session).cloned() {
             view.update(cx, |chat, cx| chat.open_subagent(Some(id), cx));

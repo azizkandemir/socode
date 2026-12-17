@@ -125,6 +125,15 @@ pub(super) fn mark_last(row: &mut ProjectRailRow) {
     }
 }
 
+/// Index in `trees` of the listed worktree containing `copy`, or `None` when
+/// `copy` is `project`'s root or not inside any listed worktree.
+fn rail_worktree_index(project: &str, copy: &str, trees: &[RailWorktree]) -> Option<usize> {
+    if trees.is_empty() || path_key(copy) == path_key(project) {
+        return None;
+    }
+    trees.iter().position(|t| is_equal_or_inside(copy, &t.path))
+}
+
 /// A short, stable number for a worktree's element ids.
 pub(super) fn ordinal(path: &str) -> usize {
     use std::hash::{Hash, Hasher};
@@ -227,6 +236,42 @@ impl Shell {
                 .is_some_and(|t| t.ownership == Ownership::Main)
     }
 
+    /// The listed worktree `id` sits under in `project`'s rail tree, or `None`
+    /// when it is a direct child of the project.
+    fn session_rail_worktree(&self, project: &str, id: i64, cx: &App) -> Option<&RailWorktree> {
+        let trees = self
+            .rail_worktrees
+            .lists
+            .get(project)
+            .map_or(&[][..], |l| l.trees.as_slice());
+        let copy = self.session_working_copy(id, cx);
+        rail_worktree_index(project, copy, trees).map(|ix| &trees[ix])
+    }
+
+    /// Select the checkout `session` is listed under in the rail tree before
+    /// opening it; a no-op when that checkout is already selected.
+    pub(super) fn select_rail_session_worktree(&mut self, session: i64, cx: &App) {
+        if !self.session_summaries.contains_key(&session) || self.deleting.contains(&session) {
+            return;
+        }
+        let project = self.session_metadata(session, cx).summary.cwd.clone();
+        let target = self
+            .session_rail_worktree(&project, session, cx)
+            .map(|tree| WorktreeFocus {
+                path: tree.path.clone(),
+                branch: tree.branch.clone(),
+            });
+        let already = match (self.worktree_focus.get(&project), &target) {
+            (Some(current), Some(target)) => path_key(&current.path) == path_key(&target.path),
+            (None, None) => true,
+            _ => false,
+        };
+        if already {
+            return;
+        }
+        self.set_worktree_focus(&project, target);
+    }
+
     /// The rows for `project`'s worktrees, with the sessions of each open one, then
     /// its pending creations. Sessions working in a listed worktree leave `ids`.
     pub(super) fn project_rail_worktree_rows(
@@ -242,14 +287,10 @@ impl Shell {
             .map_or(&[][..], |l| l.trees.as_slice());
         let mut under: Vec<Vec<i64>> = vec![Vec::new(); trees.len()];
         if !trees.is_empty() {
-            let root = path_key(project);
             ids.retain(|id| {
                 let copy = self.session_working_copy(*id, cx);
-                if path_key(copy) == root {
-                    return true;
-                }
                 // A session whose worktree is gone stays with the project.
-                match trees.iter().position(|t| is_equal_or_inside(copy, &t.path)) {
+                match rail_worktree_index(project, copy, trees) {
                     Some(ix) => {
                         under[ix].push(*id);
                         false
@@ -1648,5 +1689,341 @@ mod tests {
             })
             .unwrap();
         assert!(visual.debug_bounds("rail-pending-worktree-902").is_none());
+    }
+
+    fn add_session_in(
+        shell: &mut Shell,
+        project: &str,
+        copy: Option<&str>,
+        cx: &mut Context<Shell>,
+    ) -> i64 {
+        let mut summary = locked(&shell.store)
+            .unwrap()
+            .create("codex", project)
+            .unwrap();
+        summary.has_messages = true;
+        let id = summary.id;
+        shell.add(summary, cx);
+        shell.session_summaries.get_mut(&id).unwrap().has_messages = true;
+        shell.session_worktrees.insert(id, copy.map(str::to_owned));
+        if let Some(view) = shell.sessions.get(&id) {
+            view.update(cx, |v, _| {
+                v.summary.has_messages = true;
+                v.settings.worktree_cwd = copy.map(str::to_owned);
+            });
+        }
+        id
+    }
+
+    #[gpui::test]
+    fn clicking_a_rail_session_selects_its_worktree_and_preserves_the_previous_layout(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        let (in_legacy, in_managed_other) = f
+            .window
+            .update(visual, |shell, _, cx| {
+                (
+                    add_session_in(shell, &f.main, Some(&f.legacy), cx),
+                    add_session_in(shell, &f.main, Some(&f.managed), cx),
+                )
+            })
+            .unwrap();
+        expand(&f, visual, &[f.managed.as_str(), f.legacy.as_str()]);
+
+        // Start in `f.legacy` with `in_legacy` open and active.
+        let legacy_tab = f
+            .window
+            .update(visual, |shell, w, cx| {
+                shell.select_rail_worktree(f.main.clone(), f.legacy.clone(), w, cx);
+                shell.open(in_legacy, w, cx);
+                assert_eq!(shell.worktree_focus[&f.main].path, f.legacy);
+                assert_eq!(shell.workspace.active, Some(in_legacy));
+                shell.workspace.tab_of(in_legacy).unwrap()
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        // Click the rail row of `f.in_worktree` (listed under `f.managed`).
+        let row = at(visual, format!("rail-session-{}", f.in_worktree))
+            .expect("worktree session row is drawn");
+        visual.simulate_click(row.center(), Default::default());
+        visual.run_until_parked();
+
+        let rev_before = f
+            .window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, f.main);
+                let focus = &shell.worktree_focus[&f.main];
+                assert_eq!(focus.path, f.managed);
+                assert_eq!(focus.branch.as_deref(), Some("managed-one"));
+                assert_eq!(shell.working_copy(), f.managed);
+                assert_eq!(shell.workspace.active, Some(f.in_worktree));
+                assert!(shell.in_sidebar_worktree_scope(f.in_worktree, cx));
+                assert!(!shell.in_sidebar_worktree_scope(f.direct, cx));
+                let tab = shell.workspace.tab_of(f.in_worktree).unwrap();
+                assert_ne!(tab, legacy_tab);
+                assert_eq!(
+                    shell.workspace.tab_workspaces.get(&tab).map(String::as_str),
+                    Some(f.managed.as_str())
+                );
+                assert_eq!(
+                    shell.title_tab_scope(tab, cx),
+                    Some(shell.scope_key(&f.main))
+                );
+                assert_eq!(shell.visible_tabs(cx), [TitleTab::Session(tab)]);
+                assert_eq!(shell.workspace.tab_of(in_legacy), Some(legacy_tab));
+                shell.navigation_revision
+            })
+            .unwrap();
+
+        // Clicking another session in the already-selected worktree keeps the
+        // focus and joins its group without an extra worktree switch.
+        let other_row = at(visual, format!("rail-session-{in_managed_other}"))
+            .expect("second managed session row is drawn");
+        visual.simulate_click(other_row.center(), Default::default());
+        visual.run_until_parked();
+
+        let managed_tab = f
+            .window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.worktree_focus[&f.main].path, f.managed);
+                assert_eq!(shell.workspace.active, Some(in_managed_other));
+                let tab = shell.workspace.tab_of(in_managed_other).unwrap();
+                assert_eq!(shell.workspace.tab_of(f.in_worktree), Some(tab));
+                assert_eq!(
+                    shell.workspace.group_tabs(in_managed_other),
+                    [f.in_worktree, in_managed_other]
+                );
+                assert_eq!(shell.visible_tabs(cx), [TitleTab::Session(tab)]);
+                assert_eq!(shell.navigation_revision, rev_before + 1);
+                tab
+            })
+            .unwrap();
+
+        // Returning to `f.legacy` brings back `in_legacy` in its intact layout.
+        let legacy_row = at(visual, format!("rail-worktree-{}", f.legacy)).unwrap();
+        visual.simulate_click(legacy_row.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.worktree_focus[&f.main].path, f.legacy);
+                assert_eq!(shell.workspace.active, Some(in_legacy));
+                assert_eq!(shell.workspace.tab_of(in_legacy), Some(legacy_tab));
+                assert_eq!(shell.visible_tabs(cx), [TitleTab::Session(legacy_tab)]);
+            })
+            .unwrap();
+
+        // Clicking a direct session of the project selects the main checkout.
+        let direct_row =
+            at(visual, format!("rail-session-{}", f.direct)).expect("direct session row is drawn");
+        visual.simulate_click(direct_row.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, cx| {
+                assert!(!shell.worktree_focus.contains_key(&f.main));
+                assert_eq!(shell.working_copy(), f.main);
+                assert_eq!(shell.workspace.active, Some(f.direct));
+                let tab = shell.workspace.tab_of(f.direct).unwrap();
+                assert_ne!(tab, legacy_tab);
+                assert_ne!(tab, managed_tab);
+                assert_eq!(
+                    shell.workspace.tab_workspaces.get(&tab).map(String::as_str),
+                    Some(f.main.as_str())
+                );
+                assert_eq!(
+                    shell.title_tab_scope(tab, cx),
+                    Some(shell.scope_key(&f.main))
+                );
+            })
+            .unwrap();
+
+        // Cross-project: from another project, clicking a worktree session
+        // switches to its project and selects that worktree.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.select_project("/work/another-project".into(), w, cx);
+                assert_eq!(shell.workspace.project, "/work/another-project");
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let managed_session_row = at(visual, format!("rail-session-{}", f.in_worktree)).unwrap();
+        visual.simulate_click(managed_session_row.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.project, f.main);
+                assert_eq!(shell.worktree_focus[&f.main].path, f.managed);
+                assert_eq!(shell.workspace.active, Some(f.in_worktree));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn clicking_a_subdirectory_unlisted_folder_or_subagent_rail_row_selects_its_checkout(
+        cx: &mut TestAppContext,
+    ) {
+        use socode_core::tool::tasks::{AgentRun, AgentStep, Panel};
+        use socode_core::tool::{ToolCall, ToolState};
+        use socode_core::transcript::Row;
+
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        let sub_dir = format!("{}/nested/sub", f.managed);
+        let (sub_session, unlisted_session) = f
+            .window
+            .update(visual, |shell, _, cx| {
+                let sub = add_session_in(shell, &f.main, Some(&sub_dir), cx);
+                let unlisted = add_session_in(shell, &f.main, Some(&f.external), cx);
+                shell
+                    .groups
+                    .entry(f.main.clone())
+                    .or_default()
+                    .create_folder(&[f.direct], "notes".into());
+                (sub, unlisted)
+            })
+            .unwrap();
+        expand(&f, visual, &[f.managed.as_str(), f.legacy.as_str()]);
+
+        // Start in `f.legacy`.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.select_rail_worktree(f.main.clone(), f.legacy.clone(), w, cx);
+                assert_eq!(shell.worktree_focus[&f.main].path, f.legacy);
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        // A session in a subdirectory of `f.managed` selects `f.managed`.
+        let sub_row = at(visual, format!("rail-session-{sub_session}"))
+            .expect("subdirectory session row is listed under managed");
+        visual.simulate_click(sub_row.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.worktree_focus[&f.main].path, f.managed);
+                assert_eq!(shell.workspace.active, Some(sub_session));
+                let tab = shell.workspace.tab_of(sub_session).unwrap();
+                assert_eq!(
+                    shell.title_tab_scope(tab, cx),
+                    Some(shell.scope_key(&f.main))
+                );
+            })
+            .unwrap();
+
+        // A session whose worktree is not listed selects the main checkout.
+        let unlisted_row = at(visual, format!("rail-session-{unlisted_session}"))
+            .expect("unlisted worktree session is listed directly under the project");
+        visual.simulate_click(unlisted_row.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, _| {
+                assert!(!shell.worktree_focus.contains_key(&f.main));
+                assert_eq!(shell.workspace.active, Some(unlisted_session));
+            })
+            .unwrap();
+
+        // A folder's session selects the main checkout when a worktree was focused.
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.select_rail_worktree(f.main.clone(), f.legacy.clone(), w, cx);
+                assert_eq!(shell.worktree_focus[&f.main].path, f.legacy);
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let folder_session =
+            at(visual, format!("rail-session-{}", f.direct)).expect("folder session row is drawn");
+        visual.simulate_click(folder_session.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, _| {
+                assert!(!shell.worktree_focus.contains_key(&f.main));
+                assert_eq!(shell.workspace.active, Some(f.direct));
+            })
+            .unwrap();
+
+        // A subagent row selects its parent session's checkout (`f.managed`).
+        f.window
+            .update(visual, |shell, w, cx| {
+                let mut call = ToolCall::new("wt-call-1", "Agent");
+                call.input = serde_json::json!({
+                    "description": "Check worktree",
+                    "prompt": "Inspect",
+                    "subagent_type": "Explore",
+                })
+                .to_string();
+                call.panel = Some(Panel::Agent(AgentRun {
+                    ids: vec!["task-wt-call-1".into()],
+                    agent_type: Some("Explore".into()),
+                    steps: vec![AgentStep {
+                        id: "s1".into(),
+                        kind: "tool".into(),
+                        text: "Read".into(),
+                        state: Some(ToolState::Running),
+                        ..AgentStep::default()
+                    }],
+                    ..AgentRun::default()
+                }));
+                let view = shell.sessions[&f.in_worktree].clone();
+                view.update(cx, |chat, cx| {
+                    chat.transcript.update(cx, |t, cx| {
+                        let at = t.source_len();
+                        t.streaming(true, cx);
+                        t.patch_view_for_tests(
+                            at,
+                            vec![
+                                Row {
+                                    role: "user".into(),
+                                    text: "Check".into(),
+                                    first: true,
+                                    sent_at: None,
+                                },
+                                Row {
+                                    role: "tool".into(),
+                                    text: serde_json::to_string(&call).unwrap(),
+                                    first: true,
+                                    sent_at: None,
+                                },
+                            ],
+                            cx,
+                        );
+                    });
+                    chat.publish_subagents(cx);
+                });
+                shell.expanded_subagents.insert(f.in_worktree);
+                shell.select_rail_worktree(f.main.clone(), f.legacy.clone(), w, cx);
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let subagent_row = at(visual, "rail-subagent-wt-call-1".into())
+            .expect("subagent row under managed session is drawn");
+        visual.simulate_click(subagent_row.center(), Default::default());
+        visual.run_until_parked();
+
+        f.window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.worktree_focus[&f.main].path, f.managed);
+                assert_eq!(shell.workspace.active, Some(f.in_worktree));
+                assert_eq!(
+                    shell.sessions[&f.in_worktree]
+                        .read(cx)
+                        .open_subagent_id(cx)
+                        .as_deref(),
+                    Some("wt-call-1")
+                );
+            })
+            .unwrap();
     }
 }
