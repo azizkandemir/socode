@@ -2,22 +2,24 @@
 //! settings page (`code_shell::settings`).
 //!
 //! Stores only the non-secret `ProjectGitHubAccount` reference (`host`,
-//! optional numeric `userId`, `login`) in the local workspace settings — never
-//! in `.socode/` and never any token. Every `gh` lookup and logout runs off
-//! the UI thread on the background executor.
+//! optional numeric `userId`, `login`, and the remembered repository-local
+//! `commitIdentity`) in the local workspace settings — never in `.socode/` and
+//! never any token. Every `gh` lookup, logout, and `git config --local` call
+//! runs off the UI thread on the background executor.
 
 use crate::{
     code_shell::{
         context::{self, Checkout},
         settings::{self as pages, PageContext, PageHost, SettingsPage, page_frame},
     },
+    input::{self, Input},
     project_settings::button,
     right_panel::spinner,
     theme::*,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role,
-    SharedString, Task, Window, div, prelude::*, px, rgb,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    Role, SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use socode_core::{
     code::{
@@ -25,7 +27,8 @@ use socode_core::{
         services::services,
     },
     github_auth::{
-        self, AccountList, AccountState, GitHubAccount, ProjectGitHubAccount,
+        self, AccountList, AccountState, CommitEmailSource, CommitIdentity, CommitIdentityOutcome,
+        ExistingIdentityPolicy, GitHubAccount, LocalCommitIdentity, ProjectGitHubAccount,
         ProjectRemoteDiagnostics,
     },
 };
@@ -66,6 +69,14 @@ pub(crate) fn sync_saved(settings: &HashMap<String, HashMap<String, serde_json::
 struct Loaded {
     list: AccountList,
     remotes: ProjectRemoteDiagnostics,
+    local_identity: LocalCommitIdentity,
+    local_identity_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IdentityConflict {
+    existing: LocalCommitIdentity,
+    hand_edited: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,15 +85,42 @@ struct AccountKey {
     login: String,
 }
 
+fn same_account_choice(a: Option<&ProjectGitHubAccount>, b: Option<&ProjectGitHubAccount>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            if !a.host.eq_ignore_ascii_case(&b.host) {
+                return false;
+            }
+            if let (Some(id_a), Some(id_b)) = (a.user_id, b.user_id) {
+                return id_a == id_b;
+            }
+            a.login.eq_ignore_ascii_case(&b.login)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) struct Page {
     project: String,
     host: PageHost,
     checkout: Checkout,
-    /// `None` means "Default (GitHub CLI)".
-    selected: Option<ProjectGitHubAccount>,
+    /// Last saved project setting (`None` means "Default (GitHub CLI)").
+    saved: Option<ProjectGitHubAccount>,
+    /// Current pending choice in the dialog (`None` means "Default (GitHub CLI)").
+    pending: Option<ProjectGitHubAccount>,
+    /// Editable commit email input for the pending account.
+    email_input: Entity<Input>,
+    /// Last email programmatically populated into `email_input`.
+    last_synced_email: String,
+    /// True once the user edits `email_input` for the current pending choice.
+    email_edited: bool,
+    /// Explicit user decision when the repository already has a different local identity.
+    conflict_choice: ExistingIdentityPolicy,
     /// `None` while the initial background probe is in flight.
     loaded: Option<Loaded>,
     loading: bool,
+    saving: bool,
     dropdown_open: bool,
     /// Highlighted row inside the open dropdown (`0` = Default, `1..` = accounts).
     dropdown_focus: usize,
@@ -96,7 +134,9 @@ pub(crate) struct Page {
     notice: Option<(bool, SharedString)>,
     focus: FocusHandle,
     probe_task: Option<Task<()>>,
+    save_task: Option<Task<()>>,
     action_tasks: Vec<Task<()>>,
+    _events: Vec<Subscription>,
 }
 
 impl Focusable for Page {
@@ -113,17 +153,45 @@ impl Page {
                 project: page.project.clone(),
                 folder: page.project.clone(),
             });
-        let selected = page
+        let saved = page
             .value
             .and_then(|value| serde_json::from_value::<ProjectGitHubAccount>(value).ok())
             .and_then(|account| account.normalized().ok());
+        let initial_email = saved
+            .as_ref()
+            .and_then(|account| account.commit_identity.as_ref())
+            .map(|id| id.email.clone())
+            .unwrap_or_default();
+        let email_input = cx.new(|cx| {
+            let mut field = Input::field("Commit email", "you@example.com", content(0.35), cx);
+            if !initial_email.is_empty() {
+                field.set_text(initial_email.clone(), cx);
+            }
+            field
+        });
+        let events = vec![
+            cx.subscribe(&email_input, |this, _, _: &input::Changed, cx| {
+                let current = this.email_input.read(cx).content.to_string();
+                if current != this.last_synced_email {
+                    this.email_edited = true;
+                }
+                this.notice = None;
+                cx.notify();
+            }),
+        ];
         let mut this = Self {
             project: page.project,
             host: page.host,
             checkout,
-            selected,
+            pending: saved.clone(),
+            saved,
+            email_input,
+            last_synced_email: initial_email,
+            email_edited: false,
+            conflict_choice: ExistingIdentityPolicy::KeepExisting,
             loaded: None,
             loading: false,
+            saving: false,
             dropdown_open: false,
             dropdown_focus: 0,
             confirm_disconnect: None,
@@ -132,40 +200,62 @@ impl Page {
             notice: None,
             focus: cx.focus_handle(),
             probe_task: None,
+            save_task: None,
             action_tasks: Vec::new(),
+            _events: events,
         };
         this.refresh(cx);
         this
     }
 
-    /// Loads `gh` accounts and project remote diagnostics off the UI thread.
+    /// Loads `gh` accounts, project remote diagnostics, and repository-local
+    /// commit identity off the UI thread.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let project = self.project.clone();
         let probe = cx.background_executor().spawn(async move {
             let list = github_auth::list_accounts();
             let hosts: Vec<String> = list.accounts.iter().map(|a| a.host.clone()).collect();
-            let remotes =
-                github_auth::inspect_project_remotes(PathBuf::from(&project).as_path(), &hosts);
-            Loaded { list, remotes }
+            let project_path = PathBuf::from(&project);
+            let remotes = github_auth::inspect_project_remotes(&project_path, &hosts);
+            let (local_identity, local_identity_error) = if remotes.is_git_repo {
+                match github_auth::read_local_commit_identity(&project_path) {
+                    Ok(identity) => (identity, None),
+                    Err(error) => (LocalCommitIdentity::default(), Some(error)),
+                }
+            } else {
+                (LocalCommitIdentity::default(), None)
+            };
+            Loaded {
+                list,
+                remotes,
+                local_identity,
+                local_identity_error,
+            }
         });
         self.probe_task = Some(cx.spawn(async move |this, cx| {
             let loaded = probe.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.loaded = Some(loaded);
+                if !this.email_edited {
+                    let default_email = this.default_email_for_pending();
+                    this.set_email_text(default_email, cx);
+                }
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn persist_selection(
-        &mut self,
-        selection: Option<ProjectGitHubAccount>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_email_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.last_synced_email = text.clone();
+        self.email_edited = false;
+        self.email_input
+            .update(cx, |field, cx| field.set_text(text, cx));
+    }
+
+    fn select_pending(&mut self, selection: Option<ProjectGitHubAccount>, cx: &mut Context<Self>) {
         let normalized = match selection {
             Some(account) => match account.normalized() {
                 Ok(account) => Some(account),
@@ -177,14 +267,13 @@ impl Page {
             },
             None => None,
         };
-        let value = normalized
-            .as_ref()
-            .and_then(|account| serde_json::to_value(account).ok());
-        self.selected = normalized;
+        self.pending = normalized;
         self.dropdown_open = false;
         self.confirm_disconnect = None;
         self.notice = None;
-        self.host.save(value, window, cx);
+        self.conflict_choice = ExistingIdentityPolicy::KeepExisting;
+        let email = self.default_email_for_pending();
+        self.set_email_text(email, cx);
         cx.notify();
     }
 
@@ -195,19 +284,272 @@ impl Page {
             .unwrap_or(&[])
     }
 
-    /// Finds the live `GitHubAccount` matching `self.selected`, if still in `gh`.
-    fn matched_selected(&self) -> Option<&GitHubAccount> {
-        let selected = self.selected.as_ref()?;
+    /// Finds the live `GitHubAccount` matching `self.pending`, if still in `gh`.
+    fn matched_pending(&self) -> Option<&GitHubAccount> {
+        let pending = self.pending.as_ref()?;
         self.accounts()
             .iter()
-            .find(|account| selected.matches_account(account))
+            .find(|account| pending.matches_account(account))
+    }
+
+    fn default_email_for_pending(&self) -> String {
+        let Some(pending) = self.pending.as_ref() else {
+            return String::new();
+        };
+        if same_account_choice(self.saved.as_ref(), Some(pending)) {
+            if let Some(saved_id) = self
+                .saved
+                .as_ref()
+                .and_then(|saved| saved.commit_identity.as_ref())
+            {
+                return saved_id.email.clone();
+            }
+        }
+        self.matched_pending()
+            .and_then(|account| account.resolved_commit_identity().email)
+            .unwrap_or_default()
+    }
+
+    fn pending_name_and_source(&self) -> Option<(String, CommitEmailSource)> {
+        let pending = self.pending.as_ref()?;
+        if let Some(account) = self.matched_pending() {
+            let resolved = account.resolved_commit_identity();
+            return Some((resolved.name, resolved.email_source));
+        }
+        if same_account_choice(self.saved.as_ref(), Some(pending)) {
+            if let Some(saved_id) = self
+                .saved
+                .as_ref()
+                .and_then(|saved| saved.commit_identity.as_ref())
+            {
+                return Some((saved_id.name.clone(), CommitEmailSource::Unavailable));
+            }
+        }
+        Some((pending.login.clone(), CommitEmailSource::Unavailable))
+    }
+
+    fn identity_conflict(&self, cx: &App) -> Option<IdentityConflict> {
+        self.pending.as_ref()?;
+        let loaded = self.loaded.as_ref()?;
+        if !loaded.remotes.is_git_repo || loaded.local_identity.is_empty() {
+            return None;
+        }
+        let remembered = self
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.commit_identity.as_ref());
+        if remembered.is_some_and(|prev| loaded.local_identity.matches(prev)) {
+            return None;
+        }
+        if let Some((name, _)) = self.pending_name_and_source() {
+            let email = self.email_input.read(cx).content.trim().to_owned();
+            if !email.is_empty()
+                && loaded
+                    .local_identity
+                    .matches(&CommitIdentity { name, email })
+            {
+                return None;
+            }
+        }
+        Some(IdentityConflict {
+            existing: loaded.local_identity.clone(),
+            hand_edited: remembered.is_some(),
+        })
+    }
+
+    fn has_unsaved_changes(&self, cx: &App) -> bool {
+        if !same_account_choice(self.saved.as_ref(), self.pending.as_ref()) {
+            return true;
+        }
+        let Some(saved) = self.saved.as_ref() else {
+            return false;
+        };
+        if self.identity_conflict(cx).is_some() {
+            return self.conflict_choice == ExistingIdentityPolicy::ReplaceExisting;
+        }
+        match &saved.commit_identity {
+            None => self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| loaded.remotes.is_git_repo),
+            Some(saved_id) => {
+                let name = self
+                    .pending_name_and_source()
+                    .map(|(name, _)| name)
+                    .unwrap_or_else(|| saved_id.name.clone());
+                let email = self.email_input.read(cx).content.trim();
+                name != saved_id.name || email != saved_id.email
+            }
+        }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.loading {
+            return;
+        }
+        let is_git_repo = self
+            .loaded
+            .as_ref()
+            .map(|loaded| loaded.remotes.is_git_repo)
+            .unwrap_or(true);
+        let previous_remembered = self
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.commit_identity.clone());
+        let conflict = self.identity_conflict(cx);
+        let keep_existing_conflict =
+            conflict.is_some() && self.conflict_choice == ExistingIdentityPolicy::KeepExisting;
+        let conflict_was_hand_edited = conflict.as_ref().is_some_and(|c| c.hand_edited);
+
+        let (pending_account, desired_identity, policy) = match &self.pending {
+            None => (None, None, ExistingIdentityPolicy::KeepExisting),
+            Some(selection) => {
+                let normalized_account = match selection.clone().normalized() {
+                    Ok(account) => account,
+                    Err(error) => {
+                        self.notice = Some((true, error.into()));
+                        cx.notify();
+                        return;
+                    }
+                };
+                if !is_git_repo || keep_existing_conflict {
+                    (
+                        Some(normalized_account),
+                        None,
+                        ExistingIdentityPolicy::KeepExisting,
+                    )
+                } else {
+                    let name = self
+                        .pending_name_and_source()
+                        .map(|(name, _)| name)
+                        .unwrap_or_else(|| normalized_account.login.clone());
+                    let email = self.email_input.read(cx).content.trim().to_owned();
+                    let identity = match (CommitIdentity { name, email }).normalized() {
+                        Ok(identity) => identity,
+                        Err(error) => {
+                            self.notice = Some((true, error.into()));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    (
+                        Some(normalized_account),
+                        Some(identity),
+                        self.conflict_choice,
+                    )
+                }
+            }
+        };
+
+        self.saving = true;
+        self.dropdown_open = false;
+        self.notice = None;
+        cx.notify();
+
+        let project = self.project.clone();
+        let bg = cx.background_executor().spawn(async move {
+            let project_path = PathBuf::from(&project);
+            let apply_result = if !is_git_repo {
+                Ok(CommitIdentityOutcome::Unchanged)
+            } else if keep_existing_conflict {
+                github_auth::read_local_commit_identity(&project_path).map(|local| {
+                    if conflict_was_hand_edited {
+                        CommitIdentityOutcome::KeptHandEdited(local)
+                    } else {
+                        CommitIdentityOutcome::KeptExisting(local)
+                    }
+                })
+            } else {
+                github_auth::apply_project_commit_identity(
+                    &project_path,
+                    previous_remembered.as_ref(),
+                    desired_identity.as_ref(),
+                    policy,
+                )
+            };
+            let refreshed_local = if is_git_repo {
+                github_auth::read_local_commit_identity(&project_path)
+            } else {
+                Ok(LocalCommitIdentity::default())
+            };
+            (apply_result, refreshed_local)
+        });
+
+        self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (apply_result, refreshed_local) = bg.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                if let Some(loaded) = this.loaded.as_mut() {
+                    match refreshed_local {
+                        Ok(local) => {
+                            loaded.local_identity = local;
+                            loaded.local_identity_error = None;
+                        }
+                        Err(error) => {
+                            loaded.local_identity_error = Some(error);
+                        }
+                    }
+                }
+                match apply_result {
+                    Err(error) => {
+                        this.notice = Some((true, error.into()));
+                    }
+                    Ok(outcome) => {
+                        let to_save = pending_account.map(|mut account| {
+                            account.commit_identity = match &outcome {
+                                CommitIdentityOutcome::Written(id) => Some(id.clone()),
+                                _ => None,
+                            };
+                            account
+                        });
+                        let value = to_save
+                            .as_ref()
+                            .and_then(|account| serde_json::to_value(account).ok());
+                        this.saved = to_save.clone();
+                        this.pending = to_save;
+                        this.conflict_choice = ExistingIdentityPolicy::KeepExisting;
+                        if let CommitIdentityOutcome::Written(id) = &outcome {
+                            this.set_email_text(id.email.clone(), cx);
+                        } else if this.pending.is_none() {
+                            this.set_email_text(String::new(), cx);
+                        }
+                        this.host.save(value, window, cx);
+                        this.notice = Some((
+                            false,
+                            match outcome {
+                                CommitIdentityOutcome::Written(id) => format!(
+                                    "Saved. Repository commit identity set to {} <{}>.",
+                                    id.name, id.email
+                                )
+                                .into(),
+                                CommitIdentityOutcome::Removed(_) => {
+                                    "Saved. Removed repository-local commit identity.".into()
+                                }
+                                CommitIdentityOutcome::KeptHandEdited(existing) => format!(
+                                    "Saved. Left the repository's hand-edited commit identity ({}) unchanged.",
+                                    existing.display_summary()
+                                )
+                                .into(),
+                                CommitIdentityOutcome::KeptExisting(existing) => format!(
+                                    "Saved. Kept the existing repository commit identity ({}).",
+                                    existing.display_summary()
+                                )
+                                .into(),
+                                CommitIdentityOutcome::Unchanged => "Saved.".into(),
+                            },
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn toggle_dropdown(&mut self, cx: &mut Context<Self>) {
         self.dropdown_open = !self.dropdown_open;
         if self.dropdown_open {
             self.dropdown_focus = self
-                .selected
+                .pending
                 .as_ref()
                 .and_then(|selected| {
                     self.accounts()
@@ -250,7 +592,7 @@ impl Page {
                         .get(self.dropdown_focus - 1)
                         .map(GitHubAccount::reference)
                 };
-                self.persist_selection(picked, window, cx);
+                self.select_pending(picked, cx);
                 window.prevent_default();
                 cx.stop_propagation();
             }
@@ -444,12 +786,12 @@ impl Page {
     }
 
     fn selector_section(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let matched = self.matched_selected();
-        let trigger_label: String = match &self.selected {
+        let matched = self.matched_pending();
+        let trigger_label: String = match &self.pending {
             None => "Default (GitHub CLI)".into(),
             Some(selected) => selected.display_label(),
         };
-        let trigger_status: Option<AnyElement> = match (&self.selected, matched, &self.loaded) {
+        let trigger_status: Option<AnyElement> = match (&self.pending, matched, &self.loaded) {
             (None, _, _) => None,
             (Some(_), Some(account), _) => {
                 Some(Self::status_badge(account.state).into_any_element())
@@ -558,7 +900,7 @@ impl Page {
         );
 
         if self.dropdown_open {
-            let default_selected = self.selected.is_none();
+            let default_selected = self.pending.is_none();
             let mut options = Vec::new();
             options.push(
                 div()
@@ -600,15 +942,13 @@ impl Page {
                                 ),
                             ),
                     )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.persist_selection(None, window, cx)),
-                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.select_pending(None, cx)))
                     .into_any_element(),
             );
             for (ix, account) in self.accounts().iter().enumerate() {
                 let row_ix = ix + 1;
                 let is_selected = self
-                    .selected
+                    .pending
                     .as_ref()
                     .is_some_and(|sel| sel.matches_account(account));
                 let reference = account.reference();
@@ -667,8 +1007,8 @@ impl Page {
                                 }),
                         )
                         .child(Self::status_badge(state))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.persist_selection(Some(reference.clone()), window, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_pending(Some(reference.clone()), cx)
                         }))
                         .into_any_element(),
                 );
@@ -690,7 +1030,7 @@ impl Page {
         }
 
         // Action buttons: Add account / Reset to default.
-        let has_override = self.selected.is_some();
+        let has_override = self.pending.is_some();
         section = section.child(
             div()
                 .pl(px(80.))
@@ -712,12 +1052,332 @@ impl Page {
                 )
                 .child(div().flex_1())
                 .when(has_override, |d| {
-                    d.child(button("github-account-reset", "Reset to default").on_click(
-                        cx.listener(|this, _, window, cx| this.persist_selection(None, window, cx)),
-                    ))
+                    d.child(
+                        button("github-account-reset", "Reset to default")
+                            .on_click(cx.listener(|this, _, _, cx| this.select_pending(None, cx))),
+                    )
                 }),
         );
         section
+    }
+
+    fn identity_choice_row(
+        id: &'static str,
+        title: &'static str,
+        detail: String,
+        selected: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{title}: {detail}")))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(content(if selected { 0.24 } else { 0.08 }))
+            .bg(content(if selected { 0.08 } else { 0.02 }))
+            .hover(|s| s.bg(content(0.07)))
+            .cursor_pointer()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .mt(px(2.))
+                    .size(px(12.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(content(if selected { 0.75 } else { 0.3 }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(selected, |d| {
+                        d.child(div().size(px(6.)).rounded_full().bg(content(0.9)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.92))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(content(0.55))
+                            .truncate()
+                            .child(detail),
+                    ),
+            )
+    }
+
+    fn commit_identity_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut container = div().flex().flex_col().gap_1().child(
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(0.55))
+                .child("Commit identity"),
+        );
+
+        let card = || {
+            div()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(content(0.08))
+                .bg(content(0.03))
+                .flex()
+                .flex_col()
+                .gap_2()
+        };
+
+        let Some(loaded) = &self.loaded else {
+            return container.child(
+                card().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child(spinner("github-identity-loading", "loader", 13.))
+                        .child("Reading repository Git configuration…"),
+                ),
+            );
+        };
+
+        if !loaded.remotes.is_git_repo {
+            return container.child(
+                card().child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.55))
+                        .child("This project folder is not a Git repository; no commit identity will be written."),
+                ),
+            );
+        }
+
+        let mut content_box = card();
+        if let Some(error) = &loaded.local_identity_error {
+            content_box = content_box.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(RED))
+                    .child(format!("Could not read local Git identity: {error}")),
+            );
+        }
+
+        let remembered = self
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.commit_identity.as_ref());
+
+        let Some(_) = &self.pending else {
+            let message: String = if let Some(prev) = remembered {
+                if loaded.local_identity.matches(prev) {
+                    format!(
+                        "Saving will remove repository-local user.name and user.email ({} <{}>) and use Git's default identity.",
+                        prev.name, prev.email
+                    )
+                } else if !loaded.local_identity.is_empty() {
+                    format!(
+                        "This repository's local commit identity ({}) was changed outside SOCode and will be left alone.",
+                        loaded.local_identity.display_summary()
+                    )
+                } else {
+                    "Uses Git's default commit identity. Nothing is written to repository config."
+                        .into()
+                }
+            } else if !loaded.local_identity.is_empty() {
+                format!(
+                    "Existing repository-local commit identity ({}) will be left alone.",
+                    loaded.local_identity.display_summary()
+                )
+            } else {
+                "Uses Git's default commit identity. Nothing is written to repository config."
+                    .into()
+            };
+            content_box = content_box.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(content(0.75))
+                    .child(message),
+            );
+            return container.child(content_box);
+        };
+
+        let (name, email_source) = self
+            .pending_name_and_source()
+            .unwrap_or_else(|| (String::new(), CommitEmailSource::Unavailable));
+        let current_email = self.email_input.read(cx).content.trim().to_owned();
+
+        if let Some(conflict) = self.identity_conflict(cx) {
+            let heading = if conflict.hand_edited {
+                "This repository's local commit identity was changed outside SOCode. Choose which identity to keep:"
+            } else {
+                "This repository already has a different local commit identity. Choose which identity to keep:"
+            };
+            let account_summary = if current_email.is_empty() {
+                format!("{name} (enter an email below)")
+            } else {
+                format!("{name} <{current_email}>")
+            };
+            content_box = content_box
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            icon("alert-circle", 14.)
+                                .mt(px(1.))
+                                .flex_shrink_0()
+                                .text_color(rgb(AMBER)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(content(0.85))
+                                .child(heading),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            Self::identity_choice_row(
+                                "github-identity-keep-existing",
+                                "Keep existing repository identity",
+                                conflict.existing.display_summary(),
+                                self.conflict_choice == ExistingIdentityPolicy::KeepExisting,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.conflict_choice = ExistingIdentityPolicy::KeepExisting;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            Self::identity_choice_row(
+                                "github-identity-use-account",
+                                "Use account identity",
+                                account_summary,
+                                self.conflict_choice == ExistingIdentityPolicy::ReplaceExisting,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.conflict_choice = ExistingIdentityPolicy::ReplaceExisting;
+                                cx.notify();
+                            })),
+                        ),
+                );
+        }
+
+        let name_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.7))
+                    .child("Name"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(content(0.95))
+                    .child(name),
+            );
+
+        let email_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.7))
+                    .child("Email"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(content(0.12))
+                    .bg(content(0.04))
+                    .child(div().flex_1().min_w_0().child(self.email_input.clone())),
+            );
+
+        let email_hint: Option<&'static str> = if !self.email_edited {
+            match email_source {
+                CommitEmailSource::EnterpriseNoreply => Some(
+                    "Derived noreply address for this GitHub Enterprise host — check that it matches your server, or edit it above.",
+                ),
+                CommitEmailSource::GitHubNoreply => Some(
+                    "GitHub noreply address (profile email is private). Edit above to use another verified email.",
+                ),
+                CommitEmailSource::Unavailable if current_email.is_empty() => Some(
+                    "No public email or user ID was returned by GitHub. Enter the email address to use for commits.",
+                ),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        content_box =
+            content_box
+                .child(name_row)
+                .child(email_row)
+                .when_some(email_hint, |d, text| {
+                    d.child(
+                        div()
+                            .pl(px(64.))
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(if email_source == CommitEmailSource::EnterpriseNoreply {
+                                gpui::Hsla::from(rgb(AMBER))
+                            } else {
+                                content(0.5)
+                            })
+                            .child(text),
+                    )
+                });
+
+        container = container.child(content_box);
+        container
     }
 
     fn diagnostic_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -744,8 +1404,8 @@ impl Page {
             banners.push(Self::banner(RED, error.clone(), Vec::new()).into_any_element());
         }
 
-        if let Some(selected) = &self.selected {
-            match self.matched_selected() {
+        if let Some(selected) = &self.pending {
+            match self.matched_pending() {
                 None => {
                     let host = selected.host.clone();
                     banners.push(
@@ -763,9 +1423,9 @@ impl Page {
                                     }))
                                     .into_any_element(),
                                 button("github-reset-missing", "Reset to default")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.persist_selection(None, window, cx)
-                                    }))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.select_pending(None, cx)),
+                                    )
                                     .into_any_element(),
                             ],
                         )
@@ -794,9 +1454,9 @@ impl Page {
                                     }))
                                     .into_any_element(),
                                 button("github-reset-expired", "Reset to default")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.persist_selection(None, window, cx)
-                                    }))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.select_pending(None, cx)),
+                                    )
                                     .into_any_element(),
                             ],
                         )
@@ -831,7 +1491,7 @@ impl Page {
                     format!(
                         "SSH remote detected ({}). SSH keys decide Git fetch, pull and push \
                          identity; selecting a GitHub account here does not change SSH \
-                         authentication and applies to GitHub CLI and API operations.",
+                         authentication and applies to GitHub CLI, API operations and local commit identity.",
                         names.join(", ")
                     ),
                     Vec::new(),
@@ -841,13 +1501,13 @@ impl Page {
         }
 
         let non_gh_https = loaded.remotes.non_gh_https_github_remotes();
-        if !non_gh_https.is_empty() && self.selected.is_some() {
+        if !non_gh_https.is_empty() && self.pending.is_some() {
             banners.push(
                 Self::banner(
                     AMBER,
                     "Your Git HTTPS credential helper is not set to GitHub CLI. For this project's \
                      HTTPS Git operations, SOCode scopes `gh auth git-credential` to each command \
-                     without modifying your Git configuration.",
+                     without modifying your Git credential configuration.",
                     Vec::new(),
                 )
                 .into_any_element(),
@@ -904,8 +1564,12 @@ impl Page {
                     host: account.host.clone(),
                     login: account.login.clone(),
                 };
-                let is_selected = self
-                    .selected
+                let is_saved = self
+                    .saved
+                    .as_ref()
+                    .is_some_and(|sel| sel.matches_account(account));
+                let is_pending = self
+                    .pending
                     .as_ref()
                     .is_some_and(|sel| sel.matches_account(account));
                 let confirming = self.confirm_disconnect.as_ref() == Some(&key);
@@ -961,11 +1625,11 @@ impl Page {
                                 }))
                                 .into_any_element(),
                         );
-                    } else if !is_selected {
+                    } else if !is_pending {
                         row_actions.push(
                             button(("github-acct-use", ix), "Use")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.persist_selection(Some(reference.clone()), window, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_pending(Some(reference.clone()), cx)
                                 }))
                                 .into_any_element(),
                         );
@@ -1031,7 +1695,7 @@ impl Page {
                                             .text_color(content(0.5))
                                             .child(account.host.clone()),
                                     )
-                                    .when(is_selected, |d| {
+                                    .when(is_saved, |d| {
                                         d.child(
                                             div()
                                                 .px(px(5.))
@@ -1041,6 +1705,18 @@ impl Page {
                                                 .text_size(px(10.))
                                                 .text_color(content(0.85))
                                                 .child("Project"),
+                                        )
+                                    })
+                                    .when(is_pending && !is_saved, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(content(0.12))
+                                                .text_size(px(10.))
+                                                .text_color(rgb(AMBER))
+                                                .child("Pending"),
                                         )
                                     })
                                     .when(account.active, |d| {
@@ -1117,33 +1793,62 @@ impl Render for Page {
             .flex()
             .flex_col()
             .gap_3()
-            .child(hint("Account used for GitHub operations in this project."))
+            .child(hint(
+                "Account used for GitHub operations and Git commit identity in this project.",
+            ))
             .child(self.selector_section(cx))
+            .child(self.commit_identity_section(cx))
             .children(self.diagnostic_banners(cx))
-            .child(self.accounts_section(cx))
-            .when_some(self.notice.clone(), |d, (is_error, message)| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if is_error {
-                            gpui::Hsla::from(rgb(RED))
-                        } else {
-                            content(0.75)
-                        })
-                        .child(message),
-                )
-            });
+            .child(self.accounts_section(cx));
+
+        let unsaved = self.has_unsaved_changes(cx);
+        let save_disabled = self.saving || self.loading;
+        let save_button = button(
+            "github-account-save",
+            if self.saving { "Saving…" } else { "Save" },
+        )
+        .when(unsaved && !save_disabled, |d| {
+            d.bg(content(0.12))
+                .border_color(content(0.24))
+                .text_color(content(0.95))
+        })
+        .when(save_disabled, |d| d.opacity(0.5))
+        .when(!save_disabled, |d| {
+            d.cursor_pointer()
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+        });
 
         let footer = div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .child(hint(
-                "GitHub authentication does not change your Git commit author identity.",
-            ))
-            .child(hint(
-                "Applies to SOCode's own Git and GitHub operations. Terminals and agents keep the shell's GitHub CLI environment.",
-            ));
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when_some(self.notice.clone(), |d, (is_error, message)| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(if is_error {
+                                    gpui::Hsla::from(rgb(RED))
+                                } else {
+                                    content(0.85)
+                                })
+                                .child(message),
+                        )
+                    })
+                    .child(hint(
+                        "Saving an account sets repository-local user.name and user.email (shared by linked worktrees). Checkpoint commits keep SOCode <checkpoint@socode.local>.",
+                    ))
+                    .child(hint(
+                        "Applies to SOCode's own Git and GitHub operations. Terminals and agents keep the shell's GitHub CLI environment.",
+                    )),
+            )
+            .child(div().flex_shrink_0().child(save_button));
 
         page_frame("github-account-settings", body, Some(footer))
     }
@@ -1223,7 +1928,10 @@ mod tests {
                     host: "github.com".into(),
                     user_id: Some(101),
                     login: "personal-user".into(),
-                    commit_identity: None,
+                    commit_identity: Some(CommitIdentity {
+                        name: "Personal User".into(),
+                        email: "personal@example.invalid".into(),
+                    }),
                 })
                 .unwrap(),
             )]),
@@ -1253,9 +1961,17 @@ mod tests {
         assert_eq!(acct_a.host, "github.com");
         assert_eq!(acct_a.user_id, Some(101));
         assert_eq!(acct_a.login, "personal-user");
+        assert_eq!(
+            acct_a.commit_identity,
+            Some(CommitIdentity {
+                name: "Personal User".into(),
+                email: "personal@example.invalid".into(),
+            })
+        );
         assert_eq!(acct_b.host, "ghe.corp.invalid");
         assert_eq!(acct_b.user_id, Some(202));
         assert_eq!(acct_b.login, "corp-user");
+        assert_eq!(acct_b.commit_identity, None);
 
         // Clean up global store.
         sync_saved(&HashMap::new());
@@ -1273,5 +1989,238 @@ mod tests {
             assert_eq!(page.icon, "inbox-github");
             assert!(page.languages.is_empty());
         });
+    }
+
+    fn init_isolated_repo(dir: &std::path::Path, local: Option<(&str, &str)>) {
+        let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", null_cfg)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        if let Some((name, email)) = local {
+            run(&["config", "--local", "user.name", name]);
+            run(&["config", "--local", "user.email", email]);
+        }
+    }
+
+    fn fake_account(
+        login: &str,
+        id: u64,
+        name: Option<&str>,
+        email: Option<&str>,
+    ) -> GitHubAccount {
+        GitHubAccount {
+            host: "github.com".into(),
+            login: login.into(),
+            user_id: Some(id),
+            active: true,
+            state: AccountState::SignedIn,
+            error: None,
+            token_source: Some("keyring".into()),
+            git_protocol: Some("https".into()),
+            scopes: Vec::new(),
+            name: name.map(str::to_owned),
+            email: email.map(str::to_owned),
+            avatar_url: None,
+        }
+    }
+
+    fn test_page(
+        project: String,
+        value: Option<serde_json::Value>,
+        loaded: Loaded,
+        cx: &mut Context<Page>,
+    ) -> Page {
+        let page = PageContext {
+            project: project.clone(),
+            value,
+            host: PageHost {
+                project,
+                page: PAGE,
+            },
+        };
+        let mut this = Page::new(page, cx);
+        // Cancel the real background `gh` probe and inject synthetic state so
+        // tests never touch the user's real GitHub CLI configuration.
+        this.probe_task = None;
+        this.loading = false;
+        this.loaded = Some(loaded);
+        let default_email = this.default_email_for_pending();
+        this.set_email_text(default_email, cx);
+        this
+    }
+
+    #[gpui::test]
+    fn dialog_keeps_selection_pending_allows_email_edit_handles_conflicts_and_reports_write_errors(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_isolated_repo(&repo, None);
+
+        let alice = fake_account("alice", 101, Some("Alice Example"), None);
+        let loaded = Loaded {
+            list: AccountList {
+                gh_installed: true,
+                accounts: vec![alice.clone()],
+                error: None,
+            },
+            remotes: ProjectRemoteDiagnostics {
+                is_git_repo: true,
+                remotes: Vec::new(),
+            },
+            local_identity: LocalCommitIdentity::default(),
+            local_identity_error: None,
+        };
+        let project = repo.to_string_lossy().into_owned();
+        let window = cx.add_window(|_, cx| test_page(project.clone(), None, loaded.clone(), cx));
+
+        // 1. Selecting an account leaves it pending without touching git config.
+        window
+            .update(cx, |page, _, cx| {
+                page.select_pending(Some(alice.reference()), cx);
+                assert!(page.saved.is_none());
+                assert!(page.pending.is_some());
+                assert_eq!(
+                    page.email_input.read(cx).content.as_ref(),
+                    "101+alice@users.noreply.github.com"
+                );
+                assert!(page.has_unsaved_changes(cx));
+                // Edit the email to a verified custom address before saving.
+                page.email_input.update(cx, |field, cx| {
+                    field.set_text("alice+verified@example.invalid".into(), cx)
+                });
+            })
+            .unwrap();
+        assert!(
+            github_auth::read_local_commit_identity(&repo)
+                .unwrap()
+                .is_empty()
+        );
+
+        // 2. Saving writes the edited identity and remembers it on the saved account.
+        window
+            .update(cx, |page, window, cx| page.save(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |page, _, cx| {
+                assert!(!page.saving);
+                assert_eq!(
+                    page.saved.as_ref().and_then(|s| s.commit_identity.clone()),
+                    Some(CommitIdentity {
+                        name: "Alice Example".into(),
+                        email: "alice+verified@example.invalid".into(),
+                    })
+                );
+                assert!(!page.has_unsaved_changes(cx));
+            })
+            .unwrap();
+        assert_eq!(
+            github_auth::read_local_commit_identity(&repo).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Alice Example".into()),
+                email: Some("alice+verified@example.invalid".into()),
+            }
+        );
+
+        // 3. Existing different local identity raises a conflict defaulting to KeepExisting.
+        let repo_conflict = dir.path().join("repo-conflict");
+        std::fs::create_dir_all(&repo_conflict).unwrap();
+        init_isolated_repo(
+            &repo_conflict,
+            Some(("Existing Author", "existing@example.invalid")),
+        );
+        let loaded_conflict = Loaded {
+            local_identity: github_auth::read_local_commit_identity(&repo_conflict).unwrap(),
+            ..loaded.clone()
+        };
+        let conflict_window = cx.add_window(|_, cx| {
+            test_page(
+                repo_conflict.to_string_lossy().into_owned(),
+                None,
+                loaded_conflict,
+                cx,
+            )
+        });
+        conflict_window
+            .update(cx, |page, _, cx| {
+                page.select_pending(Some(alice.reference()), cx);
+                assert_eq!(page.conflict_choice, ExistingIdentityPolicy::KeepExisting);
+                let conflict = page
+                    .identity_conflict(cx)
+                    .expect("conflict should be shown");
+                assert!(!conflict.hand_edited);
+                assert_eq!(conflict.existing.name.as_deref(), Some("Existing Author"));
+            })
+            .unwrap();
+        conflict_window
+            .update(cx, |page, window, cx| page.save(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        // Existing local identity was NOT overwritten and commit_identity is None.
+        assert_eq!(
+            github_auth::read_local_commit_identity(&repo_conflict).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Existing Author".into()),
+                email: Some("existing@example.invalid".into()),
+            }
+        );
+        conflict_window
+            .update(cx, |page, _, _| {
+                assert_eq!(
+                    page.saved.as_ref().and_then(|s| s.commit_identity.as_ref()),
+                    None
+                );
+            })
+            .unwrap();
+
+        // 4. Failed write reports Git's error message and re-reads real local config.
+        let lock_file = repo.join(".git").join("config.lock");
+        std::fs::write(&lock_file, "").unwrap();
+        window
+            .update(cx, |page, window, cx| {
+                page.select_pending(None, cx);
+                page.save(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        std::fs::remove_file(&lock_file).unwrap();
+        window
+            .update(cx, |page, _, _| {
+                let (is_error, msg) = page.notice.as_ref().expect("write failure notice expected");
+                assert!(*is_error);
+                assert!(
+                    msg.to_ascii_lowercase().contains("lock")
+                        || msg.to_ascii_lowercase().contains("config"),
+                    "expected Git's error message, got: {msg}"
+                );
+                // Saved account was not cleared on failed write, and real local config was re-read.
+                assert!(page.saved.is_some());
+                assert_eq!(
+                    page.loaded
+                        .as_ref()
+                        .unwrap()
+                        .local_identity
+                        .email
+                        .as_deref(),
+                    Some("alice+verified@example.invalid")
+                );
+            })
+            .unwrap();
     }
 }
