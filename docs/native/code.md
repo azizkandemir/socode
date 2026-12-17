@@ -551,8 +551,8 @@ and features meet.
 | `completion` | `CompletionProvider` | 100 ms after a word character or one of its trigger characters, or Ctrl+Space, and only when its last answer does not cover the word being typed; answers the caret has left are dropped; items are narrowed and ordered by the editor |
 | `hover` | `HoverProvider` | mouse at rest 350 ms on a word, or F1 at the caret |
 | `signature` | `SignatureProvider` | on `(` and `,`, then at every caret move until it answers `None`; Ctrl+Shift+Space (Cmd+Shift+Space is the quick composer's) |
-| `links` | `LinkProvider` | Cmd-hover (underline), Cmd-click, F12, context menu |
-| `references` | `ReferencesProvider` | Shift+F12, context menu |
+| `links` | `LinkProvider` | Cmd-hover (underline), Cmd-click, F12, Cmd+B (Ctrl+B off macOS; falls back to the sidebar when no provider is installed), context menu; when every definition target lies on the clicked/caret word itself, falls back to `ReferencesProvider` in the usages popup |
+| `references` | `ReferencesProvider` | Shift+F12, context menu, and Go to Definition on a declaration |
 | `breakpoints`, `run_markers` | `GutterProvider` | a press in its gutter column (`menu` first: a `GutterMenu` the editor opens at the press, else `click`); an edit moved its marks |
 | `header` | `HeaderProvider` | every draw of the header: buttons, optional crumbs |
 
@@ -754,11 +754,18 @@ markers for Go, Rust and JavaScript (their file tasks are in the header menu).
   except where it is only named (an import, a decorator). Documentation is resolved once
   the selection has rested 120 ms. A completion that times out (5 s) mutes the unprompted
   requests for 15 s.
-- **Usages tab** (`usages.rs`, panel tab `code-usages`). The hub's references handler
-  takes results of more than 6 places: grouped by file, line number and line text with
-  the symbol marked, the symbol and counts in its header, Up / Down / Enter, a close
-  button. A row opens through `code_editor::open_location` and records a history jump.
-  Smaller results stay in the editor's own list.
+- **Usages popup and tab** (`usages.rs`, panel tab `code-usages`). Cmd+click, F12 or
+  Cmd+B (Ctrl+B off macOS) on a definition opens the symbol's usages in a scrollable popup
+  beside the symbol, however many there are: a heading with `Usages of <symbol>` and the
+  count (`1 usage`, `7 usages`, or `100+ usages` while more remain), the first 100 rows,
+  a `"More usages…"` row at the end that appends the next 100 in place without losing the
+  scroll position, and a top-right `"Open in Usages Tab"` icon button (when a references
+  handler is installed) that closes the popup and moves the whole result into the Usages tab
+  regardless of size. "Find Usages" (Shift+F12 and the context menu) still sends results
+  of more than 6 places straight to the Usages tab and opens the same popup for up to 6.
+  In the Usages tab results are grouped by file, line number and line text with the symbol
+  marked, the symbol and counts in its header, Up / Down / Enter, and a close button; a
+  row opens through `code_editor::open_location` and records a history jump.
 - **Outline tab** (`outline.rs`, `code-outline`, always there). The focused file's
   `FileEditor::outline()` (Tree-sitter): follows `FocusedFileChanged`, marks the caret's
   innermost symbol, filters by substring keeping enclosing symbols, a row or Enter

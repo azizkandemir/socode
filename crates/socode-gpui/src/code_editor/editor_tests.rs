@@ -1112,6 +1112,61 @@ fn usages_popup_pages_by_100_and_opens_the_usages_tab(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+#[gpui::test]
+fn links_cmd_b_jumps_to_definition_or_shows_usages(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let other = dir.path().join("lib.py");
+    std::fs::write(&other, "def many():\n    pass\n").unwrap();
+    let text = "def helper():\n    pass\n\nprint(helper(), helper)\n";
+    let window = editor(cx);
+    let provider = Rc::new(FakeLinks {
+        other,
+        current: current.clone(),
+    });
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.into(), cx);
+            i.move_to(text.find("print(").unwrap() + 8, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let key = format!("{}-b", modifier());
+    // On a usage, Cmd+B jumps to the definition.
+    visual.simulate_keystrokes(&key);
+    visual.run_until_parked();
+    let def_helper = text.find("helper").unwrap();
+    window
+        .update(visual, |i, _, _| {
+            assert_eq!(i.cursor(), def_helper);
+            assert!(i.picker_targets().is_none());
+        })
+        .unwrap();
+    // On the definition itself, Cmd+B shows its usages in the popup.
+    visual.simulate_keystrokes(&key);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            let menu = i.picker_menu().expect("Cmd+B on declaration opens usages");
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some(("Usages of helper".into(), "3 usages".into(), None))
+            );
+        })
+        .unwrap();
+}
+
 #[derive(Default)]
 struct FakeGutter {
     clicks: RefCell<Vec<GutterClick>>,
