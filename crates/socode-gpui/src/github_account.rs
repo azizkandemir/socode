@@ -1223,6 +1223,7 @@ mod tests {
                     host: "github.com".into(),
                     user_id: Some(101),
                     login: "personal-user".into(),
+                    commit_identity: None,
                 })
                 .unwrap(),
             )]),
@@ -1235,6 +1236,7 @@ mod tests {
                     host: "ghe.corp.invalid".into(),
                     user_id: Some(202),
                     login: "corp-user".into(),
+                    commit_identity: None,
                 })
                 .unwrap(),
             )]),
