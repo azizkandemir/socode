@@ -21,6 +21,9 @@ use std::{
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 /// Coalesces the signature requests of a burst of typing.
 const SIGNATURE_DELAY: Duration = Duration::from_millis(40);
+/// Wait before showing a loading popup for definition/usages requests so fast
+/// answers do not flicker.
+const NAVIGATION_LOADING_DELAY: Duration = Duration::from_millis(180);
 /// How many usage rows the popup builds at a time; "More usages…" adds the
 /// next page below the ones shown.
 const USAGES_PAGE: usize = 100;
@@ -28,6 +31,7 @@ const USAGES_PAGE: usize = 100;
 const PICKER_MAX_HEIGHT: f32 = 380.;
 const PICKER_WIDTH: f32 = 460.;
 const USAGES_WIDTH: f32 = 560.;
+const NOTE_POPUP_WIDTH: f32 = 320.;
 const MORE_USAGES_ID: &str = "more-usages";
 const OPEN_USAGES_TAB_ID: &str = "open-usages-tab";
 
@@ -51,6 +55,7 @@ pub(super) struct Picker {
     origin: usize,
     pub(super) targets: Vec<ResolvedTarget>,
     usages: Option<UsagesPicker>,
+    pub(super) loading: bool,
     _events: Subscription,
 }
 /// The menu a gutter provider asked for, open at the press.
@@ -340,12 +345,129 @@ impl Input {
     fn on_definition(&self, at: usize, targets: &[ResolvedTarget]) -> bool {
         !targets.is_empty() && targets.iter().all(|target| self.target_on_word(at, target))
     }
+    fn picker_position(&self, anchor: usize) -> Point<Pixels> {
+        self.bounds.map_or_else(Point::default, |bounds| {
+            let word = links::word_at(&self.content, anchor).map_or(anchor, |range| range.start);
+            bounds.origin + self.code_position(word) - point(self.scroll_x, self.scroll_y)
+                + point(px(0.), px(self.line_height))
+        })
+    }
+    fn clear_navigation_loading(&mut self, cx: &mut Context<Self>) {
+        let Some(ext) = self.code.as_mut().and_then(|code| code.ext.as_mut()) else {
+            return;
+        };
+        ext.navigation_loading = None;
+        ext.navigation_origin = None;
+        if ext.picker.as_ref().is_some_and(|picker| picker.loading) {
+            ext.picker = None;
+            cx.notify();
+        }
+    }
+    fn cancel_navigation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ext) = self.code.as_mut().and_then(|code| code.ext.as_mut()) else {
+            return false;
+        };
+        let active = ext.navigation.take().is_some()
+            | ext.navigation_loading.take().is_some()
+            | ext.navigation_origin.take().is_some()
+            | ext.picker.as_ref().is_some_and(|picker| picker.loading);
+        if ext.picker.as_ref().is_some_and(|picker| picker.loading) {
+            ext.picker = None;
+        }
+        if active {
+            cx.notify();
+        }
+        active
+    }
+    fn open_loading_picker(
+        &mut self,
+        anchor: usize,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.picker_position(anchor);
+        // Embedded so the editor keeps focus while waiting: Escape, caret
+        // moves and edits still reach the editor and cancel the request.
+        let menu = cx.new(|cx| {
+            Menu::embedded("Loading", vec![MenuItem::Note(message)], cx).width(NOTE_POPUP_WIDTH)
+        });
+        let events = cx.subscribe_in(&menu, window, |this, _, _: &MenuEvent, _, cx| {
+            this.cancel_navigation(cx);
+        });
+        if let Some(code) = &mut self.code {
+            code.ext_mut().picker = Some(Picker {
+                menu,
+                position,
+                origin: anchor,
+                targets: Vec::new(),
+                usages: None,
+                loading: true,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+    fn begin_navigation_loading(
+        &mut self,
+        anchor: usize,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = (self.cursor(), self.content.clone());
+        let already_loading = self
+            .code
+            .as_ref()
+            .and_then(|code| code.ext.as_ref())
+            .and_then(|ext| ext.picker.as_ref())
+            .is_some_and(|picker| picker.loading);
+        if let Some(code) = &mut self.code {
+            let ext = code.ext_mut();
+            ext.navigation_loading = None;
+            ext.navigation_origin = Some(origin.clone());
+        }
+        if already_loading {
+            self.open_loading_picker(anchor, message, window, cx);
+            return;
+        }
+        let timer = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(NAVIGATION_LOADING_DELAY)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let still_waiting = this
+                    .code
+                    .as_ref()
+                    .and_then(|code| code.ext.as_ref())
+                    .is_some_and(|ext| {
+                        ext.navigation.is_some() && ext.navigation_origin.as_ref() == Some(&origin)
+                    })
+                    && this.cursor() == origin.0
+                    && this.content == origin.1;
+                if still_waiting {
+                    this.open_loading_picker(anchor, message, window, cx);
+                }
+            });
+        });
+        if let Some(code) = &mut self.code {
+            code.ext_mut().navigation_loading = Some(timer);
+        }
+    }
     fn definition_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(provider) = self.link_provider() else {
             return;
         };
         let ask_at = self.symbol_offset(at).unwrap_or(at);
         let open = self.open_buffers(cx);
+        let symbol = links::word_at(&self.content, at)
+            .map(|range| self.content[range].to_owned())
+            .unwrap_or_default();
+        let loading: SharedString = if symbol.is_empty() {
+            "Looking up…".into()
+        } else {
+            format!("Looking up {symbol}…").into()
+        };
         let task = self.ask(
             ask_at,
             Duration::ZERO,
@@ -362,6 +484,10 @@ impl Input {
                     this.usages_at(at, true, window, cx);
                     return;
                 }
+                if let Some(ext) = this.code.as_mut().and_then(|code| code.ext.as_mut()) {
+                    ext.navigation = None;
+                }
+                this.clear_navigation_loading(cx);
                 match targets.as_slice() {
                     [] => {}
                     [only] => this.jump(at, &only.location, window, cx),
@@ -372,6 +498,7 @@ impl Input {
         if let Some(code) = &mut self.code {
             code.ext_mut().navigation = Some(task);
         }
+        self.begin_navigation_loading(at, loading, window, cx);
     }
     pub(in crate::input) fn navigation_provider(&self) -> Option<Rc<dyn NavigationProvider>> {
         let ext = self.code.as_ref()?.ext.as_ref()?;
@@ -449,6 +576,11 @@ impl Input {
         let symbol = links::word_at(&self.content, at)
             .map(|range| self.content[range].to_owned())
             .unwrap_or_default();
+        let loading: SharedString = if symbol.is_empty() {
+            "Finding usages…".into()
+        } else {
+            format!("Finding usages of {symbol}…").into()
+        };
         let origin = Location::of(&path, &self.content, at);
         let task = self.ask(
             ask_at,
@@ -461,6 +593,10 @@ impl Input {
                     .spawn(async move { links::resolve(targets.await, open) })
             },
             move |this, mut targets: Vec<ResolvedTarget>, window, cx| {
+                if let Some(ext) = this.code.as_mut().and_then(|code| code.ext.as_mut()) {
+                    ext.navigation = None;
+                }
+                this.clear_navigation_loading(cx);
                 if prefer_popup {
                     // When invoked on the declaration itself, drop it even if
                     // the server ignored `includeDeclaration: false`.
@@ -485,6 +621,7 @@ impl Input {
         if let Some(code) = &mut self.code {
             code.ext_mut().navigation = Some(task);
         }
+        self.begin_navigation_loading(at, loading, window, cx);
     }
     /// Goes to a place and records the move from the symbol at `origin`, in
     /// this file directly and in another through the application's file
@@ -526,7 +663,16 @@ impl Input {
                 .map(|(n, target)| target_row(n, target, &root))
                 .collect()
         };
-        self.open_picker_with(anchor, label, items, targets, None, window, cx);
+        self.open_picker_with(
+            anchor,
+            label,
+            PICKER_WIDTH,
+            items,
+            targets,
+            None,
+            window,
+            cx,
+        );
     }
     fn open_usages_picker(
         &mut self,
@@ -539,6 +685,24 @@ impl Input {
         let Some(code) = &self.code else {
             return;
         };
+        if references.targets.is_empty() {
+            let note: SharedString = if references.symbol.is_empty() {
+                "No usages found".into()
+            } else {
+                format!("No usages of {} found", references.symbol).into()
+            };
+            self.open_picker_with(
+                anchor,
+                "Usages",
+                NOTE_POPUP_WIDTH,
+                vec![MenuItem::Note(note)],
+                Vec::new(),
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
         let root = code.document().root.clone();
         let shown = USAGES_PAGE.min(references.targets.len());
         let usages = UsagesPicker {
@@ -551,6 +715,7 @@ impl Input {
         self.open_picker_with(
             anchor,
             "Usages",
+            USAGES_WIDTH,
             items,
             references.targets,
             Some(usages),
@@ -563,22 +728,14 @@ impl Input {
         &mut self,
         anchor: usize,
         label: &'static str,
+        width: f32,
         items: Vec<MenuItem>,
         targets: Vec<ResolvedTarget>,
         usages: Option<UsagesPicker>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let position = self.bounds.map_or_else(Point::default, |bounds| {
-            let word = links::word_at(&self.content, anchor).map_or(anchor, |range| range.start);
-            bounds.origin + self.code_position(word) - point(self.scroll_x, self.scroll_y)
-                + point(px(0.), px(self.line_height))
-        });
-        let width = if usages.is_some() {
-            USAGES_WIDTH
-        } else {
-            PICKER_WIDTH
-        };
+        let position = self.picker_position(anchor);
         let menu = cx.new(|cx| Menu::new(label, items, window, cx).width(width));
         let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
             if let MenuEvent::Picked(id, _) = event
@@ -632,6 +789,7 @@ impl Input {
                 origin: anchor,
                 targets,
                 usages,
+                loading: false,
                 _events: events,
             });
         }
@@ -680,12 +838,20 @@ impl Input {
     #[cfg(test)]
     pub(crate) fn picker_targets(&self) -> Option<&[ResolvedTarget]> {
         let picker = self.code.as_ref()?.ext.as_ref()?.picker.as_ref()?;
-        Some(&picker.targets)
+        (!picker.loading).then_some(picker.targets.as_slice())
     }
     #[cfg(test)]
     pub(crate) fn picker_menu(&self) -> Option<Entity<Menu>> {
         let picker = self.code.as_ref()?.ext.as_ref()?.picker.as_ref()?;
         Some(picker.menu.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn picker_loading(&self, cx: &App) -> Option<String> {
+        let picker = self.code.as_ref()?.ext.as_ref()?.picker.as_ref()?;
+        picker
+            .loading
+            .then(|| picker.menu.read(cx).notes().into_iter().next())
+            .flatten()
     }
 
     fn probe_hover(
@@ -870,12 +1036,13 @@ impl Input {
         Some(&popup.signature)
     }
 
-    /// Escape closes the hover and signature popovers before anything else.
+    /// Escape closes in-flight navigation and the hover/signature popovers before anything else.
     pub(super) fn dismiss_popovers(&mut self, cx: &mut Context<Self>) -> bool {
+        let nav = self.cancel_navigation(cx);
         let Some(ext) = self.code.as_mut().and_then(|code| code.ext.as_mut()) else {
-            return false;
+            return nav;
         };
-        let open = ext.hover.is_some() || ext.signature.is_some();
+        let open = nav || ext.hover.is_some() || ext.signature.is_some();
         ext.hover = None;
         ext.hover_pinned = false;
         ext.hover_probe = None;

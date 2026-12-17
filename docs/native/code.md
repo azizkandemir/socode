@@ -756,16 +756,26 @@ markers for Go, Rust and JavaScript (their file tasks are in the header menu).
   requests for 15 s.
 - **Usages popup and tab** (`usages.rs`, panel tab `code-usages`). Cmd+click, F12 or
   Cmd+B (Ctrl+B off macOS) on a definition opens the symbol's usages in a scrollable popup
-  beside the symbol, however many there are: a heading with `Usages of <symbol>` and the
-  count (`1 usage`, `7 usages`, or `100+ usages` while more remain), the first 100 rows,
-  a `"More usages…"` row at the end that appends the next 100 in place without losing the
-  scroll position, and a top-right `"Open in Usages Tab"` icon button (when a references
-  handler is installed) that closes the popup and moves the whole result into the Usages tab
-  regardless of size. "Find Usages" (Shift+F12 and the context menu) still sends results
-  of more than 6 places straight to the Usages tab and opens the same popup for up to 6.
-  In the Usages tab results are grouped by file, line number and line text with the symbol
-  marked, the symbol and counts in its header, Up / Down / Enter, and a close button; a
-  row opens through `code_editor::open_location` and records a history jump.
+  beside the symbol, however many there are. Both the popup and the Usages tab exclude the
+  declaration itself (`includeDeclaration: false`, plus dropping the symbol's own word on
+  the fallback in case a server ignores the flag). If no usages remain, a small popup beside
+  the symbol says `No usages of <symbol> found` (closed by Escape or clicking outside).
+  While a definition or usages request takes longer than 180 ms, a compact loading popup
+  (`Looking up <symbol>…` or `Finding usages of <symbol>…`) appears at the same anchor and
+  is replaced by the result or dismissed on a jump, Escape, caret move, edit or drop.
+  Non-empty usages popups have a heading with `Usages of <symbol>` and the count (`1 usage`,
+  `7 usages`, or `100+ usages` while more remain), a top-right `"Open in Usages Tab"` icon
+  button (when a references handler is installed) that closes the popup and moves the whole
+  result into the Usages tab regardless of size, single-line rows in columns (the file's
+  material icon, file name, right-aligned dimmed line number, and the line's text, showing
+  the first 100 with a `"More usages…"` row that appends the next 100 in place without
+  losing the scroll position), and a bottom footer showing the highlighted row's
+  root-relative path as the highlight moves with mouse or keyboard. "Find Usages"
+  (Shift+F12 and the context menu) still sends results of more than 6 places straight to
+  the Usages tab and opens the same popup for up to 6. In the Usages tab results are
+  grouped by file, line number and line text with the symbol marked, the symbol and counts
+  in its header, Up / Down / Enter, and a close button; a row opens through
+  `code_editor::open_location` and records a history jump.
 - **Outline tab** (`outline.rs`, `code-outline`, always there). The focused file's
   `FileEditor::outline()` (Tree-sitter): follows `FocusedFileChanged`, marks the caret's
   innermost symbol, filters by substring keeping enclosing symbols, a row or Enter

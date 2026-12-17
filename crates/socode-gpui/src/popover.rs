@@ -1345,6 +1345,16 @@ impl Menu {
             .and_then(|action| action.footer.as_ref())
             .map(ToString::to_string)
     }
+    #[cfg(test)]
+    pub(crate) fn notes(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Note(text) => Some(text.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
     fn open_submenu(
         &mut self,
         ix: usize,

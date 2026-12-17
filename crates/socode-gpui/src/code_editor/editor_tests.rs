@@ -1266,6 +1266,215 @@ fn links_cmd_b_jumps_to_definition_or_shows_usages(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+#[gpui::test]
+fn links_empty_usages_and_loading_popups(cx: &mut TestAppContext) {
+    struct DelayedLinks {
+        defs: RefCell<Vec<async_channel::Receiver<Vec<LinkTarget>>>>,
+        refs: RefCell<Vec<async_channel::Receiver<Vec<LinkTarget>>>>,
+    }
+    impl LinkProvider for DelayedLinks {
+        fn targets(&self, _: Position, cx: &mut App) -> Task<Vec<LinkTarget>> {
+            let rx = self.defs.borrow_mut().remove(0);
+            cx.background_executor()
+                .spawn(async move { rx.recv().await.unwrap_or_default() })
+        }
+    }
+    impl ReferencesProvider for DelayedLinks {
+        fn references(&self, _: Position, cx: &mut App) -> Task<Vec<LinkTarget>> {
+            let rx = self.refs.borrow_mut().remove(0);
+            cx.background_executor()
+                .spawn(async move { rx.recv().await.unwrap_or_default() })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("app.py");
+    let text = "def unused():\n    pass\n\ndef helper():\n    pass\n\nhelper()\n";
+    let window = editor(cx);
+    let provider = Rc::new(DelayedLinks {
+        defs: RefCell::new(Vec::new()),
+        refs: RefCell::new(Vec::new()),
+    });
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_document(Rc::new(DocumentInfo::new(&current, dir.path())), None);
+            i.set_editor_providers(
+                Providers {
+                    links: Some(provider.clone()),
+                    references: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(text.into(), cx);
+            i.move_to(text.find("unused").unwrap() + 2, cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    let push = |slot: &RefCell<Vec<async_channel::Receiver<Vec<LinkTarget>>>>| {
+        let (tx, rx) = async_channel::bounded(1);
+        slot.borrow_mut().push(rx);
+        tx
+    };
+    let loc = |line, column| LinkTarget {
+        path: current.clone(),
+        position: TargetPosition::LineColumn { line, column },
+    };
+
+    // Empty usages (after dropping the declaration): shows a compact "No usages" popup.
+    let def_tx = push(&provider.defs);
+    let ref_tx = push(&provider.refs);
+    def_tx.try_send(vec![loc(1, 5)]).unwrap();
+    ref_tx.try_send(vec![loc(1, 5)]).unwrap();
+    visual.simulate_keystrokes("f12");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(0));
+            let menu = i.picker_menu().expect("no-usages popup is open");
+            assert_eq!(menu.read(cx).heading_info(), None);
+            assert_eq!(menu.read(cx).notes(), ["No usages of unused found"]);
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| assert!(i.picker_menu().is_none()))
+        .unwrap();
+
+    // Slow definition -> loading popup appears only after the delay, transitions to
+    // "Finding usages…", and is replaced by the result.
+    let def_helper = text.find("helper").unwrap();
+    window
+        .update(visual, |i, _, cx| i.move_to(def_helper + 2, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let def_tx = push(&provider.defs);
+    let ref_tx = push(&provider.refs);
+    visual.simulate_keystrokes("f12");
+    settle(visual, 50);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None, "no flicker before delay");
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+    settle(visual, 160);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx).as_deref(), Some("Looking up helper…"));
+            assert!(i.picker_targets().is_none());
+        })
+        .unwrap();
+    // Definition answers with the declaration itself -> switches to Finding usages…
+    def_tx.try_send(vec![loc(4, 5)]).unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(
+                i.picker_loading(cx).as_deref(),
+                Some("Finding usages of helper…")
+            );
+        })
+        .unwrap();
+    // Usages answer replaces the loading popup with the real result (declaration excluded).
+    ref_tx.try_send(vec![loc(4, 5), loc(7, 1)]).unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert_eq!(i.picker_targets().map(<[_]>::len), Some(1));
+            let menu = i.picker_menu().unwrap();
+            assert_eq!(
+                menu.read(cx).heading_info(),
+                Some(("Usages of helper".into(), "1 usage".into(), None))
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    // Escape closes the loading popup and cancels the in-flight request.
+    let ref_tx = push(&provider.refs);
+    visual.simulate_keystrokes("shift-f12");
+    settle(visual, 200);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(
+                i.picker_loading(cx).as_deref(),
+                Some("Finding usages of helper…")
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+    let _ = ref_tx.try_send(vec![loc(7, 1)]);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| assert!(i.picker_menu().is_none()))
+        .unwrap();
+
+    // Caret move during loading closes the loading popup and cancels the request.
+    let ref_tx = push(&provider.refs);
+    visual.simulate_keystrokes("shift-f12");
+    settle(visual, 200);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(
+                i.picker_loading(cx).as_deref(),
+                Some("Finding usages of helper…")
+            );
+        })
+        .unwrap();
+    visual.simulate_keystrokes("right");
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx), None);
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+    let _ = ref_tx.try_send(vec![loc(7, 1)]);
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, _| assert!(i.picker_menu().is_none()))
+        .unwrap();
+
+    // Slow definition that jumps removes the loading popup once it lands.
+    let call = text.rfind("helper").unwrap();
+    window
+        .update(visual, |i, _, cx| i.move_to(call + 2, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let def_tx = push(&provider.defs);
+    visual.simulate_keystrokes("f12");
+    settle(visual, 200);
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.picker_loading(cx).as_deref(), Some("Looking up helper…"));
+        })
+        .unwrap();
+    def_tx.try_send(vec![loc(4, 5)]).unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |i, _, cx| {
+            assert_eq!(i.cursor(), def_helper);
+            assert_eq!(i.picker_loading(cx), None);
+            assert!(i.picker_menu().is_none());
+        })
+        .unwrap();
+}
+
 #[derive(Default)]
 struct FakeGutter {
     clicks: RefCell<Vec<GutterClick>>,
