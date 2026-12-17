@@ -775,19 +775,26 @@ pub(crate) struct AppliedAuth {
     pub token: SecretToken,
 }
 
+/// Where a project's GitHub account is chosen, for messages that end with it.
+const ACCOUNT_SETTING: &str = "the project menu → GitHub account…";
+
 impl AppliedAuth {
-    /// Strips any accidental token occurrence from `error` and appends an
-    /// actionable reauthentication hint when the failure looks auth-related.
+    /// Strips any accidental token occurrence from `error` and, when GitHub
+    /// refused the project's account, names that account and where to change it.
     pub(crate) fn sanitize_error(&self, error: String) -> String {
         let clean = sanitize_secret(&error, &self.token);
-        if looks_like_auth_failure(&clean) {
+        let account = self.account.display_label();
+        if looks_like_permission_denial(&clean) {
             format!(
-                "{clean}\n\nAuthentication failed for GitHub account {} on {}. \
-                 Reauthenticate with `gh auth login --hostname {}` or choose another account \
-                 in Project Settings → GitHub account.",
-                self.account.display_label(),
-                self.account.host,
-                self.account.host,
+                "{clean}\n\nThis project uses GitHub account {account}, which GitHub refused \
+                 for this repository. Choose another account from {ACCOUNT_SETTING}"
+            )
+        } else if looks_like_auth_failure(&clean) {
+            format!(
+                "{clean}\n\nAuthentication failed for GitHub account {account} on {host}. \
+                 Reauthenticate with `gh auth login --hostname {host}` or choose another account \
+                 from {ACCOUNT_SETTING}",
+                host = self.account.host,
             )
         } else {
             clean
@@ -800,6 +807,17 @@ pub(crate) fn sanitize_optional_error(applied: Option<&AppliedAuth>, error: Stri
         Some(applied) => applied.sanitize_error(error),
         None => error,
     }
+}
+
+/// The account signed in but may not do this here: Git's "Permission to
+/// owner/repo.git denied to login." and the HTTP 403 that carries it (a rate
+/// limit is a 403 too, and not about the account).
+fn looks_like_permission_denial(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    !lower.contains("rate limit")
+        && ((lower.contains("permission to") && lower.contains("denied to"))
+            || lower.contains("returned error: 403")
+            || lower.contains("http 403"))
 }
 
 fn looks_like_auth_failure(text: &str) -> bool {
@@ -843,7 +861,7 @@ pub(crate) fn resolve_auth_in(
         if !host.eq_ignore_ascii_case(&account.host) {
             return Err(format!(
                 "This project uses GitHub account {} for {}, which cannot authenticate to {host}. \
-                 Choose an account for {host} or reset to default in Project Settings → GitHub account.",
+                 Choose an account for {host} or reset to default from {ACCOUNT_SETTING}",
                 account.display_label(),
                 account.host,
             ));
@@ -852,7 +870,7 @@ pub(crate) fn resolve_auth_in(
     if env.resolve_binary().is_none() {
         return Err(format!(
             "GitHub CLI (`gh`) is not installed, so this project's GitHub account {} cannot be used. \
-             Install GitHub CLI or reset to default in Project Settings → GitHub account.",
+             Install GitHub CLI or reset to default from {ACCOUNT_SETTING}",
             account.display_label()
         ));
     }
@@ -898,7 +916,7 @@ pub(crate) fn resolve_auth_in(
             };
             Err(format!(
                 "{reason} Reauthenticate with `gh auth login --hostname {}` or choose another \
-                 account in Project Settings → GitHub account.",
+                 account from {ACCOUNT_SETTING}",
                 account.host
             ))
         }
@@ -1126,7 +1144,7 @@ pub(crate) fn prepare_git_remote_auth_in(
     }) {
         return Err(format!(
             "This project uses GitHub account {} for {}, which cannot authenticate to {other_github_host}. \
-             Choose an account for {other_github_host} or reset to default in Project Settings → GitHub account.",
+             Choose an account for {other_github_host} or reset to default from {ACCOUNT_SETTING}",
             account.display_label(),
             account.host,
         ));
@@ -2068,6 +2086,35 @@ exit 1
         assert!(sanitized.contains("[REDACTED]"));
         assert!(sanitized.contains("gh auth login --hostname github.com"));
         assert!(sanitized.contains("@alice"));
+        assert!(sanitized.ends_with(ACCOUNT_SETTING));
+    }
+
+    #[test]
+    fn sanitize_error_names_the_refused_account_on_403_but_not_on_a_rate_limit() {
+        let applied = AppliedAuth {
+            account: ProjectGitHubAccount {
+                host: "github.com".into(),
+                user_id: Some(7),
+                login: "alice".into(),
+            },
+            token: SecretToken::new("gho_leaked_secret_xyz".into()).unwrap(),
+        };
+        let push = "remote: Permission to acme/demo.git denied to alice.\n\
+                    fatal: unable to access 'https://github.com/acme/demo.git/': \
+                    The requested URL returned error: 403";
+        let sanitized = applied.sanitize_error(push.into());
+        assert!(sanitized.starts_with(push), "{sanitized}");
+        assert!(sanitized.contains("GitHub account @alice, which GitHub refused"));
+        assert!(sanitized.ends_with(ACCOUNT_SETTING));
+        assert!(!sanitized.contains("gh auth login"));
+
+        let api = "gh: Resource not accessible by integration (HTTP 403)";
+        assert!(applied
+            .sanitize_error(api.into())
+            .contains("which GitHub refused"));
+
+        let rate = "HTTP 403: API rate limit exceeded for user ID 7.";
+        assert_eq!(applied.sanitize_error(rate.into()), rate);
     }
 
     #[test]
