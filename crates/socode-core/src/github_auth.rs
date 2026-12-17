@@ -109,7 +109,32 @@ pub struct GitHubAccount {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+}
+
+/// How an account's default commit email was obtained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitEmailSource {
+    /// Public email returned by `gh api user`.
+    PublicProfile,
+    /// Derived `<id>+<login>@users.noreply.github.com`.
+    GitHubNoreply,
+    /// Derived `<id>+<login>@users.noreply.<host>` for a GitHub Enterprise host.
+    EnterpriseNoreply,
+    /// Neither a public email nor a numeric user id was available.
+    Unavailable,
+}
+
+/// Default commit author identity resolved from a `GitHubAccount`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAccountIdentity {
+    pub name: String,
+    pub email: Option<String>,
+    pub email_source: CommitEmailSource,
 }
 
 impl GitHubAccount {
@@ -119,6 +144,54 @@ impl GitHubAccount {
             host: self.host.clone(),
             user_id: self.user_id,
             login: self.login.clone(),
+        }
+    }
+
+    /// Resolves the default Git commit author name and email for this account:
+    /// profile `name` falling back to `login`, and public profile `email`
+    /// falling back to the account's noreply address when `user_id` is known.
+    pub fn resolved_commit_identity(&self) -> ResolvedAccountIdentity {
+        let name = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.login)
+            .to_owned();
+        if let Some(email) = self
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ResolvedAccountIdentity {
+                name,
+                email: Some(email.to_owned()),
+                email_source: CommitEmailSource::PublicProfile,
+            };
+        }
+        if let Some(id) = self.user_id {
+            let host = self.host.trim().to_ascii_lowercase();
+            if host.is_empty() || host == DEFAULT_GITHUB_HOST {
+                return ResolvedAccountIdentity {
+                    name,
+                    email: Some(format!(
+                        "{id}+{}@users.noreply.{DEFAULT_GITHUB_HOST}",
+                        self.login
+                    )),
+                    email_source: CommitEmailSource::GitHubNoreply,
+                };
+            }
+            return ResolvedAccountIdentity {
+                name,
+                email: Some(format!("{id}+{}@users.noreply.{host}", self.login)),
+                email_source: CommitEmailSource::EnterpriseNoreply,
+            };
+        }
+        ResolvedAccountIdentity {
+            name,
+            email: None,
+            email_source: CommitEmailSource::Unavailable,
         }
     }
 }
@@ -400,8 +473,9 @@ pub(crate) fn token_env_var_for_host(host: &str) -> &'static str {
     }
 }
 
-/// Fetches numeric `user_id` and `avatar_url` for signed-in accounts using
-/// each account's own token in an isolated child subprocess.
+/// Fetches numeric `user_id`, profile `name`, public `email` and `avatar_url`
+/// for signed-in accounts using each account's own token in an isolated child
+/// subprocess.
 fn enrich_accounts_in(env: &GhEnv, accounts: &mut [GitHubAccount]) {
     let targets: Vec<(usize, String, String)> = accounts
         .iter()
@@ -428,8 +502,25 @@ fn enrich_accounts_in(env: &GhEnv, accounts: &mut [GitHubAccount]) {
         if let Some(profile) = profile {
             if let Some(account) = accounts.get_mut(ix) {
                 account.user_id = Some(profile.id);
-                if !profile.avatar_url.is_empty() {
-                    account.avatar_url = Some(profile.avatar_url);
+                account.name = profile
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                account.email = profile
+                    .email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(url) = profile
+                    .avatar_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    account.avatar_url = Some(url.to_owned());
                 }
             }
         }
@@ -440,7 +531,11 @@ fn enrich_accounts_in(env: &GhEnv, accounts: &mut [GitHubAccount]) {
 struct UserProfile {
     id: u64,
     #[serde(default)]
-    avatar_url: String,
+    name: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    avatar_url: Option<String>,
 }
 
 fn fetch_user_profile_in(env: &GhEnv, host: &str, login: &str) -> Option<UserProfile> {
@@ -534,6 +629,8 @@ pub(crate) fn parse_auth_status_hosts(json: &str) -> Result<Vec<GitHubAccount>, 
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty()),
                 scopes,
+                name: None,
+                email: None,
                 avatar_url: None,
             });
         }
@@ -1592,6 +1689,8 @@ mod tests {
             token_source: None,
             git_protocol: None,
             scopes: Vec::new(),
+            name: None,
+            email: None,
             avatar_url: None,
         };
         let other = GitHubAccount {
@@ -1661,11 +1760,11 @@ if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
 fi
 if [ "$1" = "api" ] && [ "$4" = "user" ]; then
   if [ "${{GH_TOKEN:-}}" = "gho_fake_alice_token" ]; then
-    echo '{{"id":101,"login":"alice","avatar_url":"https://example.invalid/alice.png"}}'
+    echo '{{"id":101,"login":"alice","name":"Alice Example","email":"alice@example.invalid","avatar_url":"https://example.invalid/alice.png"}}'
     exit 0
   fi
   if [ "${{GH_TOKEN:-}}" = "gho_fake_bob_token" ]; then
-    echo '{{"id":202,"login":"bob","avatar_url":"https://example.invalid/bob.png"}}'
+    echo '{{"id":202,"login":"bob","name":null,"email":null,"avatar_url":"https://example.invalid/bob.png"}}'
     exit 0
   fi
   exit 1
@@ -1696,12 +1795,35 @@ exit 1
         assert_eq!(listed.accounts.len(), 2);
         assert_eq!(listed.accounts[0].login, "alice");
         assert_eq!(listed.accounts[0].user_id, Some(101));
+        assert_eq!(listed.accounts[0].name.as_deref(), Some("Alice Example"));
+        assert_eq!(
+            listed.accounts[0].email.as_deref(),
+            Some("alice@example.invalid")
+        );
+        assert_eq!(
+            listed.accounts[0].resolved_commit_identity(),
+            ResolvedAccountIdentity {
+                name: "Alice Example".into(),
+                email: Some("alice@example.invalid".into()),
+                email_source: CommitEmailSource::PublicProfile,
+            }
+        );
         assert_eq!(
             listed.accounts[0].avatar_url.as_deref(),
             Some("https://example.invalid/alice.png")
         );
         assert_eq!(listed.accounts[1].login, "bob");
         assert_eq!(listed.accounts[1].user_id, Some(202));
+        assert_eq!(listed.accounts[1].name, None);
+        assert_eq!(listed.accounts[1].email, None);
+        assert_eq!(
+            listed.accounts[1].resolved_commit_identity(),
+            ResolvedAccountIdentity {
+                name: "bob".into(),
+                email: Some("202+bob@users.noreply.github.com".into()),
+                email_source: CommitEmailSource::GitHubNoreply,
+            }
+        );
 
         // Serialized accounts and project references must never contain tokens.
         let serialized = serde_json::to_string(&listed).unwrap();
@@ -1717,6 +1839,78 @@ exit 1
         // Never invoked gh auth switch.
         let calls = fs::read_to_string(&log_file).unwrap();
         assert!(!calls.contains("auth switch"));
+    }
+
+    #[test]
+    fn resolved_commit_identity_handles_profile_fallbacks_and_enterprise_hosts() {
+        let base = GitHubAccount {
+            host: "github.com".into(),
+            login: "personal-dev".into(),
+            user_id: Some(42),
+            active: true,
+            state: AccountState::SignedIn,
+            error: None,
+            token_source: None,
+            git_protocol: None,
+            scopes: Vec::new(),
+            name: Some("  Ada Lovelace  ".into()),
+            email: Some("  ada@example.invalid  ".into()),
+            avatar_url: None,
+        };
+        assert_eq!(
+            base.resolved_commit_identity(),
+            ResolvedAccountIdentity {
+                name: "Ada Lovelace".into(),
+                email: Some("ada@example.invalid".into()),
+                email_source: CommitEmailSource::PublicProfile,
+            }
+        );
+
+        let blank_profile = GitHubAccount {
+            name: Some("   ".into()),
+            email: Some("".into()),
+            ..base.clone()
+        };
+        assert_eq!(
+            blank_profile.resolved_commit_identity(),
+            ResolvedAccountIdentity {
+                name: "personal-dev".into(),
+                email: Some("42+personal-dev@users.noreply.github.com".into()),
+                email_source: CommitEmailSource::GitHubNoreply,
+            }
+        );
+
+        let enterprise = GitHubAccount {
+            host: "GHE.Corp.Invalid".into(),
+            login: "corp-user".into(),
+            user_id: Some(909),
+            name: Some("Corp User".into()),
+            email: None,
+            ..base.clone()
+        };
+        assert_eq!(
+            enterprise.resolved_commit_identity(),
+            ResolvedAccountIdentity {
+                name: "Corp User".into(),
+                email: Some("909+corp-user@users.noreply.ghe.corp.invalid".into()),
+                email_source: CommitEmailSource::EnterpriseNoreply,
+            }
+        );
+
+        let no_user_id = GitHubAccount {
+            user_id: None,
+            name: None,
+            email: None,
+            ..base
+        };
+        assert_eq!(
+            no_user_id.resolved_commit_identity(),
+            ResolvedAccountIdentity {
+                name: "personal-dev".into(),
+                email: None,
+                email_source: CommitEmailSource::Unavailable,
+            }
+        );
     }
 
     fn init_temp_git_repo(dir: &Path, remote_url: &str) {
