@@ -5,7 +5,7 @@
 //! The list comes from `git worktree list` joined with the stored metadata. It is
 //! read in the background, only for a project whose row is drawn and open, and kept
 //! per project until a create, a delete or a Settings change marks it stale.
-use super::project_rail::ProjectRailRow;
+use super::project_rail::{ProjectRailRow, RailTerminal};
 use super::*;
 use crate::worktree_switcher::WorktreeFocus;
 use socode_core::{
@@ -227,12 +227,14 @@ impl Shell {
                 .is_some_and(|t| t.ownership == Ownership::Main)
     }
 
-    /// The rows for `project`'s worktrees, with the sessions of each open one, then
-    /// its pending creations. Sessions working in a listed worktree leave `ids`.
+    /// The rows for `project`'s worktrees, with the sessions and terminals of
+    /// each open one, then its pending creations. Sessions and terminals
+    /// working in a listed worktree leave `ids` and `terminals`.
     pub(super) fn project_rail_worktree_rows(
         &self,
         project: &str,
         ids: &mut Vec<i64>,
+        terminals: &mut Vec<(RailTerminal, &str)>,
         cx: &App,
     ) -> Vec<ProjectRailRow> {
         let trees = self
@@ -241,6 +243,7 @@ impl Shell {
             .get(project)
             .map_or(&[][..], |l| l.trees.as_slice());
         let mut under: Vec<Vec<i64>> = vec![Vec::new(); trees.len()];
+        let mut under_terminals: Vec<Vec<RailTerminal>> = vec![Vec::new(); trees.len()];
         if !trees.is_empty() {
             let root = path_key(project);
             ids.retain(|id| {
@@ -257,9 +260,22 @@ impl Shell {
                     None => true,
                 }
             });
+            terminals.retain(|(source, cwd)| {
+                if path_key(cwd) == root {
+                    return true;
+                }
+                // A terminal whose worktree is gone or archived stays with the project.
+                match trees.iter().position(|t| is_equal_or_inside(cwd, &t.path)) {
+                    Some(ix) if !self.worktree_archived(&trees[ix].path) => {
+                        under_terminals[ix].push(source.clone());
+                        false
+                    }
+                    _ => true,
+                }
+            });
         }
         let mut rows = Vec::new();
-        for (tree, sessions) in trees.iter().zip(under) {
+        for ((tree, sessions), tree_terminals) in trees.iter().zip(under).zip(under_terminals) {
             if self.worktree_archived(&tree.path) {
                 continue;
             }
@@ -291,6 +307,16 @@ impl Shell {
                         last: false,
                     });
                 }
+                rows.extend(
+                    tree_terminals
+                        .into_iter()
+                        .map(|source| ProjectRailRow::Terminal {
+                            project: project.to_owned(),
+                            source,
+                            nested: true,
+                            last: false,
+                        }),
+                );
             }
         }
         rows.extend(self.pending_worktrees_for(project).into_iter().map(|p| {
@@ -1648,5 +1674,375 @@ mod tests {
             })
             .unwrap();
         assert!(visual.debug_bounds("rail-pending-worktree-902").is_none());
+    }
+
+    #[gpui::test]
+    fn a_worktrees_terminals_are_listed_under_it_and_direct_ones_stay_on_the_project(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::shell::bind_keys(cx);
+            crate::terminal::bind(cx);
+        });
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        let sub = format!("{}/sub", f.managed);
+        let pane_worktree = -1_i64;
+        let pane_main = -2_i64;
+        f.window
+            .update(visual, |shell, _, _| {
+                shell.workspace.docks.insert(
+                    f.main.clone(),
+                    crate::workspace::TerminalDock {
+                        open: false,
+                        terminals: vec![
+                            f.main.clone(),
+                            f.managed.clone(),
+                            sub.clone(),
+                            f.external.clone(),
+                        ],
+                        active: 0,
+                        ..Default::default()
+                    },
+                );
+                shell.workspace.terminal_panes.insert(
+                    pane_worktree,
+                    crate::workspace::TerminalPane {
+                        owner: f.in_worktree,
+                        cwd: f.managed.clone(),
+                    },
+                );
+                shell.workspace.terminal_panes.insert(
+                    pane_main,
+                    crate::workspace::TerminalPane {
+                        owner: f.direct,
+                        cwd: f.main.clone(),
+                    },
+                );
+                shell.workspace.tabs.push(pane_worktree);
+                shell.workspace.tabs.push(pane_main);
+            })
+            .unwrap();
+        expand(&f, visual, &[f.managed.as_str()]);
+
+        let children = |visual: &mut VisualTestContext| {
+            f.window
+                .update(visual, |shell, _, cx| {
+                    shell.project_rail_tree_children(&f.main, cx)
+                })
+                .unwrap()
+        };
+        let rows = children(visual);
+        let pos = |pred: &dyn Fn(&ProjectRailRow) -> bool| rows.iter().position(pred);
+        let managed = pos(&|r| {
+            matches!(r, ProjectRailRow::Worktree { path, sessions: 1, .. } if *path == f.managed)
+        })
+        .expect("the worktree keeps counting sessions only");
+        let session = pos(
+            &|r| matches!(r, ProjectRailRow::WorktreeSession { id, .. } if *id == f.in_worktree),
+        )
+        .unwrap();
+        let legacy =
+            pos(&|r| matches!(r, ProjectRailRow::Worktree { path, .. } if *path == f.legacy))
+                .unwrap();
+        let dock_worktree = pos(&|r| {
+            matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: RailTerminal::Dock(1),
+                    nested: true,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+        let dock_sub = pos(&|r| {
+            matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: RailTerminal::Dock(2),
+                    nested: true,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+        let title_worktree = pos(&|r| {
+            matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: RailTerminal::Pane(p),
+                    nested: true,
+                    ..
+                } if *p == pane_worktree
+            )
+        })
+        .unwrap();
+        let dock_main = pos(&|r| {
+            matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: RailTerminal::Dock(0),
+                    nested: false,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+        let dock_external = pos(&|r| {
+            matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: RailTerminal::Dock(3),
+                    nested: false,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+        let title_main = pos(&|r| {
+            matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: RailTerminal::Pane(p),
+                    nested: false,
+                    ..
+                } if *p == pane_main
+            )
+        })
+        .unwrap();
+
+        assert_eq!(session, managed + 1);
+        assert_eq!(dock_worktree, session + 1);
+        assert_eq!(dock_sub, dock_worktree + 1);
+        assert_eq!(title_worktree, dock_sub + 1);
+        let last_worktree_row = title_worktree.max(legacy);
+        assert!(
+            dock_main > last_worktree_row
+                && dock_external > last_worktree_row
+                && title_main > last_worktree_row,
+            "main-checkout and unlisted-worktree terminals stay direct children of the project"
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r, ProjectRailRow::Terminal { .. }))
+                .count(),
+            6,
+            "each terminal is listed once"
+        );
+
+        // Nested terminals are indented like the worktree's sessions.
+        let nested_session_bounds = at(visual, format!("rail-session-{}", f.in_worktree)).unwrap();
+        let nested_dock_bounds = at(visual, format!("rail-terminal-{}-1", f.main)).unwrap();
+        let direct_dock_bounds = at(visual, format!("rail-terminal-{}-0", f.main)).unwrap();
+        let nested_pane_bounds = at(visual, format!("rail-terminal-pane-{pane_worktree}")).unwrap();
+        let direct_pane_bounds = at(visual, format!("rail-terminal-pane-{pane_main}")).unwrap();
+        assert_eq!(nested_dock_bounds.left(), nested_session_bounds.left());
+        assert!(nested_dock_bounds.left() > direct_dock_bounds.left());
+        assert_eq!(nested_pane_bounds.left(), nested_session_bounds.left());
+        assert!(nested_pane_bounds.left() > direct_pane_bounds.left());
+
+        // Clicking a nested dock terminal focuses its original dock index.
+        visual.simulate_click(nested_dock_bounds.center(), Default::default());
+        visual.run_until_parked();
+        f.window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.project, f.main);
+                let dock = &shell.workspace.docks[&f.main];
+                assert!(dock.open);
+                assert_eq!(dock.active, 1);
+            })
+            .unwrap();
+
+        // Clicking a nested title terminal opens that pane.
+        let nested_pane_bounds = at(visual, format!("rail-terminal-pane-{pane_worktree}")).unwrap();
+        visual.simulate_click(nested_pane_bounds.center(), Default::default());
+        visual.run_until_parked();
+        f.window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.active, Some(pane_worktree));
+            })
+            .unwrap();
+
+        // Collapsing the worktree hides its terminals together with its sessions.
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell.toggle_rail_worktree_expanded(&f.managed, cx);
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let collapsed = children(visual);
+        for hidden in [
+            RailTerminal::Dock(1),
+            RailTerminal::Dock(2),
+            RailTerminal::Pane(pane_worktree),
+        ] {
+            assert!(
+                !collapsed.iter().any(|r| matches!(
+                    r,
+                    ProjectRailRow::Terminal { source, .. } if *source == hidden
+                )),
+                "collapsed worktree hides {hidden:?}"
+            );
+        }
+        for direct_source in [
+            RailTerminal::Dock(0),
+            RailTerminal::Dock(3),
+            RailTerminal::Pane(pane_main),
+        ] {
+            assert!(collapsed.iter().any(|r| matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source,
+                    nested: false,
+                    ..
+                } if *source == direct_source
+            )));
+        }
+
+        // Expanding it again restores its terminals.
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell.toggle_rail_worktree_expanded(&f.managed, cx);
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(children(visual).iter().any(|r| matches!(
+            r,
+            ProjectRailRow::Terminal {
+                source: RailTerminal::Dock(1),
+                nested: true,
+                ..
+            }
+        )));
+
+        // Once the worktree is no longer listed, its terminals fall back under the project.
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .rail_worktrees
+                    .lists
+                    .get_mut(&f.main)
+                    .unwrap()
+                    .trees
+                    .clear();
+                shell.projects_frame.update(cx, |_, cx| cx.notify());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let fallback = children(visual);
+        for source in [
+            RailTerminal::Dock(0),
+            RailTerminal::Dock(1),
+            RailTerminal::Dock(2),
+            RailTerminal::Dock(3),
+            RailTerminal::Pane(pane_worktree),
+            RailTerminal::Pane(pane_main),
+        ] {
+            assert!(fallback.iter().any(|r| matches!(
+                r,
+                ProjectRailRow::Terminal {
+                    source: s,
+                    nested: false,
+                    ..
+                } if *s == source
+            )));
+        }
+    }
+
+    #[gpui::test]
+    fn worktree_terminals_follow_more_and_carry_last_when_final(cx: &mut TestAppContext) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        f.window
+            .update(visual, |shell, _, cx| {
+                for _ in 0..10 {
+                    let mut summary = locked(&shell.store)
+                        .unwrap()
+                        .create("codex", &f.main)
+                        .unwrap();
+                    summary.has_messages = true;
+                    let id = summary.id;
+                    shell.add(summary, cx);
+                    shell.session_summaries.get_mut(&id).unwrap().has_messages = true;
+                    shell.session_worktrees.insert(id, Some(f.managed.clone()));
+                    if let Some(view) = shell.sessions.get(&id) {
+                        view.update(cx, |v, _| {
+                            v.summary.has_messages = true;
+                            v.settings.worktree_cwd = Some(f.managed.clone());
+                        });
+                    }
+                }
+                shell.workspace.docks.insert(
+                    f.main.clone(),
+                    crate::workspace::TerminalDock {
+                        open: false,
+                        terminals: vec![f.managed.clone()],
+                        active: 0,
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        expand(&f, visual, &[f.managed.as_str()]);
+        // Keep only `f.managed` so its terminal is the project's final row.
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .rail_worktrees
+                    .lists
+                    .get_mut(&f.main)
+                    .unwrap()
+                    .trees
+                    .retain(|t| t.path == f.managed);
+                shell.projects_frame.update(cx, |_, cx| cx.notify());
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let rows = f
+            .window
+            .update(visual, |shell, _, cx| {
+                shell.project_rail_tree_children(&f.main, cx)
+            })
+            .unwrap();
+        let more = rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    ProjectRailRow::More {
+                        hidden: 3,
+                        worktree: Some(path),
+                        ..
+                    } if *path == f.managed
+                )
+            })
+            .expect("the worktree still trims its sessions behind More");
+        assert_eq!(more + 2, rows.len());
+        assert!(matches!(
+            rows.last(),
+            Some(ProjectRailRow::Terminal {
+                source: RailTerminal::Dock(0),
+                nested: true,
+                last: true,
+                ..
+            })
+        ));
+        // Only the final row carries `last`.
+        assert!(rows[..rows.len() - 1].iter().all(|r| !matches!(
+            r,
+            ProjectRailRow::Session { last: true, .. }
+                | ProjectRailRow::Terminal { last: true, .. }
+                | ProjectRailRow::More { last: true, .. }
+                | ProjectRailRow::Worktree { last: true, .. }
+                | ProjectRailRow::WorktreeSession { last: true, .. }
+                | ProjectRailRow::Folder { last: true, .. }
+                | ProjectRailRow::PendingWorktree { last: true, .. }
+                | ProjectRailRow::NewSession { last: true, .. }
+                | ProjectRailRow::Subagent { last: true, .. }
+        )));
     }
 }

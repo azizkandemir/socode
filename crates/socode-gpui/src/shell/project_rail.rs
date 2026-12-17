@@ -26,6 +26,7 @@ pub(super) enum ProjectRailRow {
     Terminal {
         project: String,
         source: RailTerminal,
+        nested: bool,
         last: bool,
     },
     /// "N more…": the project's sessions past the tree's limit, or (with

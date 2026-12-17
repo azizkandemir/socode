@@ -72,8 +72,9 @@ impl Shell {
     }
 
     /// The tree's rows under an open project: its own sessions, its worktrees
-    /// (each with the sessions working there), creations in progress, then
-    /// its terminals. A session listed under a worktree is not listed again.
+    /// (each with the sessions and terminals working there), creations in
+    /// progress, then its own terminals. Rows listed under a worktree are not
+    /// listed again.
     pub(super) fn project_rail_tree_children(&self, path: &str, cx: &App) -> Vec<ProjectRailRow> {
         let rows = self.project_rail_children_with(path, true, cx);
         self.with_subagent_rows(rows, cx)
@@ -110,24 +111,20 @@ impl Shell {
         ids.sort_by_key(|id| {
             std::cmp::Reverse((self.session_metadata(*id, cx).summary.updated_at, *id))
         });
-        // Sessions working in a listed worktree go under its row.
-        let worktree_rows = if worktrees {
-            self.project_rail_worktree_rows(path, &mut ids, cx)
-        } else {
-            Vec::new()
-        };
-        // Sessions filed in a folder go under its row, ahead of the rest.
-        let folder_rows = self.project_rail_folder_rows(path, &mut ids);
-        let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
-        let more = hidden > 0 || extra > 0;
-        let docked = self
+        let mut terminals: Vec<(RailTerminal, &str)> = self
             .workspace
             .docks
             .get(path)
-            .map_or(0, |dock| dock.terminals.len());
-        let mut terminals: Vec<RailTerminal> = (0..docked).map(RailTerminal::Dock).collect();
+            .map(|dock| {
+                dock.terminals
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, cwd)| (RailTerminal::Dock(ix), cwd.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
         // Terminals pulled out of the dock live on their owner's project.
-        let mut panes: Vec<i64> = self
+        let mut panes: Vec<(i64, &str)> = self
             .workspace
             .terminal_panes
             .iter()
@@ -138,10 +135,24 @@ impl Shell {
                         .get(&t.owner)
                         .is_some_and(|owner| owner.cwd == path)
             })
-            .map(|(pane, _)| *pane)
+            .map(|(pane, t)| (*pane, t.cwd.as_str()))
             .collect();
-        panes.sort_unstable_by(|a, b| b.cmp(a));
-        terminals.extend(panes.into_iter().map(RailTerminal::Pane));
+        panes.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        terminals.extend(
+            panes
+                .into_iter()
+                .map(|(pane, cwd)| (RailTerminal::Pane(pane), cwd)),
+        );
+        // Sessions and terminals working in a listed worktree go under its row.
+        let worktree_rows = if worktrees {
+            self.project_rail_worktree_rows(path, &mut ids, &mut terminals, cx)
+        } else {
+            Vec::new()
+        };
+        // Sessions filed in a folder go under its row, ahead of the rest.
+        let folder_rows = self.project_rail_folder_rows(path, &mut ids);
+        let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
+        let more = hidden > 0 || extra > 0;
 
         let project = path.to_owned();
         let total = folder_rows.len()
@@ -179,10 +190,11 @@ impl Shell {
             }
             rows.push(row);
         }
-        for source in terminals {
+        for (source, _) in terminals {
             rows.push(ProjectRailRow::Terminal {
                 project: project.clone(),
                 source,
+                nested: false,
                 last: last(rows.len()),
             });
         }
@@ -522,8 +534,9 @@ impl Shell {
             ProjectRailRow::Terminal {
                 project,
                 source,
+                nested,
                 last,
-            } => self.project_rail_terminal_row(project, source, last, cx),
+            } => self.project_rail_terminal_row(project, source, nested, last, cx),
             ProjectRailRow::More {
                 project,
                 hidden,
@@ -886,6 +899,7 @@ impl Shell {
         &mut self,
         project: String,
         source: RailTerminal,
+        nested: bool,
         last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -950,6 +964,7 @@ impl Shell {
                 selected,
             )
             .debug_selector(move || selector.clone())
+            .when(nested, |d| d.ml(px(NESTED_INDENT)))
             .child(
                 div()
                     .size(px(14.))
