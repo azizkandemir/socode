@@ -713,17 +713,42 @@ impl CommitForm {
         }
     }
 
-    pub(crate) fn open_menu(
-        &mut self,
-        surface: Surface,
-        row: usize,
-        at: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let members = self.members(row);
+    fn selected_indices(&self) -> Vec<usize> {
+        (0..self.files.len())
+            .filter(|&ix| {
+                let relative = &self.files[ix].relative;
+                self.selection.contains(relative)
+                    || self.selected.as_deref() == Some(relative.as_str())
+            })
+            .collect()
+    }
+
+    /// The files an action applies to: for a row click, the multi-selection
+    /// when the row is a file inside a selection of two or more, otherwise the
+    /// row's own members; for a keyboard shortcut (`row == None`), the whole
+    /// selection.
+    pub(crate) fn action_members(&self, row: Option<usize>) -> Vec<usize> {
+        let selected = self.selected_indices();
+        match row {
+            None => selected,
+            Some(row) => {
+                if selected.len() >= 2
+                    && let Some(Row::Tree(TreeRow::File { ix, .. })) = self.rows.get(row)
+                    && selected.contains(ix)
+                {
+                    selected
+                } else {
+                    self.members(row)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn menu_items(&self, row: usize) -> Vec<MenuItem> {
+        let members = self.action_members(Some(row));
         let (tracked, untracked) = plan(&self.files, &members);
-        let one_file = matches!(self.rows.get(row), Some(Row::Tree(TreeRow::File { .. })));
+        let one_file = members.len() == 1
+            && matches!(self.rows.get(row), Some(Row::Tree(TreeRow::File { .. })));
         let mut items: Vec<MenuItem> = Vec::new();
         if !tracked.is_empty() {
             items.push(
@@ -747,6 +772,18 @@ impl CommitForm {
         items.push(MenuItem::Separator);
         let all_checked = self.state(&members) == Check::All;
         items.push(MenuAction::new("check", if all_checked { "Uncheck" } else { "Check" }).into());
+        items
+    }
+
+    pub(crate) fn open_menu(
+        &mut self,
+        surface: Surface,
+        row: usize,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.menu_items(row);
         self.menu = None;
         let menu = cx.new(|cx| Menu::new("Change actions", items, window, cx));
         let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
@@ -776,7 +813,7 @@ impl CommitForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let members = self.members(row);
+        let members = self.action_members(Some(row));
         match id {
             "jump" => {
                 if let Some(&ix) = members.first() {
@@ -962,7 +999,7 @@ impl CommitForm {
         cx.notify();
     }
 
-    /// ⌘⌥A, ⌘⌥Z and Escape over a confirmation, on the selected file.
+    /// ⌘⌥A, ⌘⌥Z and Escape over a confirmation, on the selected files.
     /// Returns whether the key was used.
     pub(crate) fn key(
         &mut self,
@@ -979,16 +1016,16 @@ impl CommitForm {
         if !(keys.modifiers.platform && keys.modifiers.alt) {
             return false;
         }
-        let Some(ix) = self
-            .selected
-            .as_ref()
-            .and_then(|file| self.files.iter().position(|f| &f.relative == file))
-        else {
+        let members = self.action_members(None);
+        if members.is_empty() {
             return false;
-        };
+        }
         match keys.key.as_str() {
-            "a" => self.add_to_git(&[ix], cx),
-            "z" => self.ask_rollback(surface, &[ix], is_untracked(&self.files[ix]), cx),
+            "a" => self.add_to_git(&members, cx),
+            "z" => {
+                let (tracked, _) = plan(&self.files, &members);
+                self.ask_rollback(surface, &members, tracked.is_empty(), cx);
+            }
             _ => return false,
         }
         true
@@ -1975,6 +2012,172 @@ mod tests {
             .update(cx, |form, _, _| {
                 assert!(form.selection.is_empty());
                 assert_eq!(form.selected, None);
+            })
+            .unwrap();
+    }
+
+    fn action_ids(items: Vec<MenuItem>) -> Vec<String> {
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(action) => Some(action.id.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn shortcut(key: &str) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    platform: true,
+                    alt: true,
+                    ..Default::default()
+                },
+                key: key.to_owned(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    #[gpui::test]
+    fn menu_acts_on_multi_selection_or_single_outside_row(cx: &mut gpui::TestAppContext) {
+        let dir = repo();
+        std::fs::write(dir.path().join("c.txt"), "charlie\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["add", "c.txt"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+
+        let cmd = gpui::Modifiers::command();
+        window
+            .update(cx, |form, window, cx| {
+                let a = file_ix(form, "a.txt");
+                let b = file_ix(form, "b.txt");
+                form.click_file(a, gpui::Modifiers::none(), Surface::Panel, cx);
+                form.click_file(b, cmd, Surface::Panel, cx);
+
+                let row_a = row_of(form, "a.txt");
+                let row_c = row_of(form, "c.txt");
+                let row_loose = row_of(form, "loose.txt");
+
+                // Right-clicking a row in a multi-selection omits one-file actions and acts on the whole set.
+                assert_eq!(action_ids(form.menu_items(row_a)), ["rollback", "check"]);
+                form.run_menu_action("rollback", Surface::Panel, row_a, window, cx);
+                let pending = form.pending.as_ref().expect("rollback pending");
+                let paths: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
+                assert_eq!(paths, ["a.txt", "b.txt"]);
+                form.pending = None;
+
+                // Right-clicking a tracked row outside the set acts on that row only and does not change selection.
+                assert_eq!(
+                    action_ids(form.menu_items(row_c)),
+                    [
+                        "rollback",
+                        "diff",
+                        "jump",
+                        "copy-path",
+                        "copy-relative",
+                        "check",
+                    ]
+                );
+                form.run_menu_action("rollback", Surface::Panel, row_c, window, cx);
+                let pending = form.pending.as_ref().expect("single rollback pending");
+                let paths: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
+                assert_eq!(paths, ["c.txt"]);
+                assert_eq!(
+                    form.selection,
+                    HashSet::from(["a.txt".to_owned(), "b.txt".to_owned()])
+                );
+                form.pending = None;
+
+                // Right-clicking an unversioned row outside the set acts on that row only and does not change selection.
+                assert_eq!(
+                    action_ids(form.menu_items(row_loose)),
+                    [
+                        "add",
+                        "ignore",
+                        "delete",
+                        "diff",
+                        "jump",
+                        "copy-path",
+                        "copy-relative",
+                        "check",
+                    ]
+                );
+                form.run_menu_action("delete", Surface::Panel, row_loose, window, cx);
+                let pending = form.pending.as_ref().expect("delete pending");
+                assert_eq!(pending.untracked, ["loose.txt"]);
+                assert!(pending.tracked.is_empty());
+                assert_eq!(
+                    form.selection,
+                    HashSet::from(["a.txt".to_owned(), "b.txt".to_owned()])
+                );
+                form.pending = None;
+
+                // Check/uncheck on a row inside the set toggles the whole set.
+                form.run_menu_action("check", Surface::Panel, row_a, window, cx);
+                assert!(!form.checked.contains("a.txt") && !form.checked.contains("b.txt"));
+                assert!(form.checked.contains("c.txt"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn shortcuts_act_on_the_whole_selection(cx: &mut gpui::TestAppContext) {
+        let dir = repo();
+        std::fs::write(dir.path().join("loose2.txt"), "y\n").unwrap();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+
+        let cmd = gpui::Modifiers::command();
+        window
+            .update(cx, |form, _, cx| {
+                let a = file_ix(form, "a.txt");
+                let b = file_ix(form, "b.txt");
+                let loose = file_ix(form, "loose.txt");
+                let loose2 = file_ix(form, "loose2.txt");
+
+                // ⌘⌥Z with two tracked files selected opens rollback for both.
+                form.click_file(a, gpui::Modifiers::none(), Surface::Panel, cx);
+                form.click_file(b, cmd, Surface::Panel, cx);
+                assert!(form.key(Surface::Panel, &shortcut("z"), cx));
+                let pending = form.pending.as_ref().expect("rollback pending");
+                let paths: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
+                assert_eq!(paths, ["a.txt", "b.txt"]);
+                assert!(pending.untracked.is_empty());
+                form.pending = None;
+
+                // ⌘⌥Z on a selection of only unversioned files opens delete confirmation for all of them.
+                form.click_file(loose, gpui::Modifiers::none(), Surface::Panel, cx);
+                form.click_file(loose2, cmd, Surface::Panel, cx);
+                assert!(form.key(Surface::Panel, &shortcut("z"), cx));
+                let pending = form.pending.as_ref().expect("delete pending");
+                assert!(pending.tracked.is_empty());
+                assert_eq!(pending.untracked, ["loose.txt", "loose2.txt"]);
+                form.pending = None;
+
+                // ⌘⌥A on a selection of unversioned files stages all of them.
+                assert!(form.key(Surface::Panel, &shortcut("a"), cx));
+                assert_eq!(form.busy, Some("rollback"));
+            })
+            .unwrap();
+        settle(cx);
+        window
+            .update(cx, |form, _, _| {
+                assert_eq!(form.busy, None);
+                for name in ["loose.txt", "loose2.txt"] {
+                    let f = form.files.iter().find(|f| f.relative == name).unwrap();
+                    assert_eq!(f.status, "added");
+                }
             })
             .unwrap();
     }
