@@ -9,9 +9,9 @@ use crate::{
     theme::{self, background_base, content},
 };
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, DisplayId, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, Pixels, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions, actions, div, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, DisplayId, FocusHandle, Focusable, KeyBinding, Pixels,
+    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    actions, div, point, prelude::*, px, size,
 };
 use std::path::PathBuf;
 
@@ -140,19 +140,6 @@ impl DiffWindow {
         &self.diff_view
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = &event.keystroke;
-        let close = keys.key == "escape"
-            || (keys.modifiers.secondary()
-                && !keys.modifiers.alt
-                && !keys.modifiers.shift
-                && keys.key == "w");
-        if close {
-            cx.stop_propagation();
-            window.remove_window();
-        }
-    }
-
     fn open_path(&mut self, event: &OpenPath, _: &mut Window, cx: &mut Context<Self>) {
         let windows = cx.windows();
         let shell = self
@@ -209,7 +196,6 @@ impl Render for DiffWindow {
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
             .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
             .on_action(cx.listener(|_, _: &crate::Quit, _, cx| Self::quit(cx)))
-            .on_key_down(cx.listener(Self::key))
             .size_full()
             .flex()
             .flex_col()
