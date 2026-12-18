@@ -126,12 +126,28 @@ pub(crate) fn group_rows(files: &[ChangedFile], collapsed: &HashSet<String>) -> 
 /// What a rollback or a delete would touch, before the user agrees.
 pub(crate) struct Pending {
     pub(crate) surface: Surface,
-    /// Tracked files: changes are dropped (or an added file leaves the index).
+    /// Tracked changed files offered by the rollback dialog, sorted as in `files`.
     pub(crate) tracked: Vec<(String, String)>,
+    /// Which paths in `tracked` are checked for rollback.
+    pub(crate) checked: HashSet<String>,
     /// Unversioned files, deleted from the disk.
     pub(crate) untracked: Vec<String>,
     /// Also remove newly added files from the disk, not just from the index.
     pub(crate) delete_added: bool,
+}
+impl Pending {
+    pub(crate) fn checked_paths(&self) -> Vec<String> {
+        self.tracked
+            .iter()
+            .filter(|(path, _)| self.checked.contains(path))
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+    pub(crate) fn has_checked_added(&self) -> bool {
+        self.tracked
+            .iter()
+            .any(|(path, status)| status == "added" && self.checked.contains(path))
+    }
 }
 
 /// The files at `members` split into tracked and unversioned ones.
@@ -319,6 +335,27 @@ impl CommitForm {
                 .iter()
                 .find(|f| self.selection.contains(&f.relative))
                 .map(|f| f.relative.clone());
+        }
+        if let Some(pending) = self.pending.as_mut()
+            && pending.untracked.is_empty()
+        {
+            pending.tracked.retain_mut(|(path, status)| {
+                if let Some(file) = files
+                    .iter()
+                    .find(|f| !is_untracked(f) && f.relative == *path)
+                {
+                    *status = file.status.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+            pending
+                .checked
+                .retain(|path| pending.tracked.iter().any(|(p, _)| p == path));
+            if pending.tracked.is_empty() {
+                self.pending = None;
+            }
         }
         self.files = files;
         self.rebuild_rows();
@@ -934,40 +971,73 @@ impl CommitForm {
             return;
         }
         let (tracked, untracked) = plan(&self.files, members);
-        let pending = Pending {
-            surface,
-            tracked: if delete {
-                Vec::new()
-            } else {
-                tracked
-                    .iter()
-                    .map(|&ix| {
-                        (
-                            self.files[ix].relative.clone(),
-                            self.files[ix].status.clone(),
-                        )
-                    })
-                    .collect()
-            },
-            untracked: if delete {
-                untracked
-                    .iter()
-                    .map(|&ix| self.files[ix].relative.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            },
-            delete_added: false,
+        let pending = if delete {
+            let untracked: Vec<String> = untracked
+                .iter()
+                .map(|&ix| self.files[ix].relative.clone())
+                .collect();
+            if untracked.is_empty() {
+                return;
+            }
+            Pending {
+                surface,
+                tracked: Vec::new(),
+                checked: HashSet::new(),
+                untracked,
+                delete_added: false,
+            }
+        } else {
+            if tracked.is_empty() {
+                return;
+            }
+            let checked: HashSet<String> = tracked
+                .iter()
+                .map(|&ix| self.files[ix].relative.clone())
+                .collect();
+            let all_tracked: Vec<(String, String)> = self
+                .files
+                .iter()
+                .filter(|f| !is_untracked(f))
+                .map(|f| (f.relative.clone(), f.status.clone()))
+                .collect();
+            if all_tracked.is_empty() {
+                return;
+            }
+            Pending {
+                surface,
+                tracked: all_tracked,
+                checked,
+                untracked: Vec::new(),
+                delete_added: false,
+            }
         };
-        if pending.tracked.is_empty() && pending.untracked.is_empty() {
+        self.pending = Some(pending);
+        cx.notify();
+    }
+
+    /// Toggles whether `path` is checked in the open rollback dialog.
+    pub(crate) fn toggle_pending(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.as_mut() else {
+            return;
+        };
+        if !pending.tracked.iter().any(|(p, _)| p == path) {
             return;
         }
-        self.pending = Some(pending);
+        if !pending.checked.remove(path) {
+            pending.checked.insert(path.to_owned());
+        }
         cx.notify();
     }
 
     /// Does what the confirmation described.
     pub(crate) fn confirm_rollback(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
+        let paths = pending.checked_paths();
+        if paths.is_empty() && pending.untracked.is_empty() {
+            return;
+        }
         let Some(pending) = self.pending.take() else {
             return;
         };
@@ -975,8 +1045,7 @@ impl CommitForm {
         self.error = None;
         let cwd = PathBuf::from(&self.cwd);
         let work = cx.background_executor().spawn(async move {
-            if !pending.tracked.is_empty() {
-                let paths: Vec<String> = pending.tracked.iter().map(|(p, _)| p.clone()).collect();
+            if !paths.is_empty() {
                 scm::rollback_files(&cwd, &paths, pending.delete_added)?;
             }
             for path in &pending.untracked {
@@ -1333,137 +1402,204 @@ impl CommitForm {
             return None;
         }
         let deleting = !pending.untracked.is_empty();
-        let added = pending.tracked.iter().any(|(_, status)| status == "added");
-        let names: Vec<(String, &str)> = if deleting {
-            pending
-                .untracked
-                .iter()
-                .map(|p| (p.clone(), "unversioned"))
-                .collect()
-        } else {
-            pending
-                .tracked
-                .iter()
-                .map(|(p, status)| {
-                    (
-                        p.clone(),
-                        match status.as_str() {
-                            "added" => "added",
-                            "deleted" => "deleted",
-                            _ => "modified",
-                        },
-                    )
-                })
-                .collect()
-        };
-        let count = names.len();
-        let title = format!(
-            "{} {count} file{}?",
-            if deleting { "Delete" } else { "Roll back" },
-            if count == 1 { "" } else { "s" }
-        );
-        let body = if deleting {
-            "These files are not under version control. They are removed from the disk and cannot be restored."
-        } else {
-            "Your changes to these files are discarded and they go back to the last commit. This cannot be undone."
-        };
         let delete_added = pending.delete_added;
-        let card = modal::card().w(px(480.)).child(
-            modal::card_body()
-                .gap(px(10.))
-                .child(modal::title(title))
-                .child(modal::body(body))
-                .child(
-                    div()
-                        .max_h(px(180.))
-                        .overflow_hidden()
-                        .rounded(px(6.))
-                        .bg(content(0.05))
-                        .py(px(6.))
-                        .children(names.iter().take(8).map(|(path, status)| {
-                            div()
-                                .px(px(10.))
-                                .py(px(2.))
-                                .flex()
-                                .gap(px(8.))
-                                .text_size(px(12.))
-                                .child(div().flex_1().min_w_0().truncate().child(path.clone()))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(content(0.4))
-                                        .child(*status),
-                                )
-                        }))
-                        .when(count > 8, |d| {
-                            d.child(
+        let cancel = crate::project_settings::button("commit-rollback-cancel", "Cancel").on_click(
+            window.listener_for(form, |this, _: &ClickEvent, _, cx| {
+                this.pending = None;
+                cx.notify();
+            }),
+        );
+        let card = if deleting {
+            let count = pending.untracked.len();
+            let title = format!("Delete {count} file{}?", if count == 1 { "" } else { "s" });
+            let body = "These files are not under version control. They are removed from the disk and cannot be restored.";
+            modal::card().w(px(480.)).child(
+                modal::card_body()
+                    .gap(px(10.))
+                    .child(modal::title(title))
+                    .child(modal::body(body))
+                    .child(
+                        div()
+                            .max_h(px(180.))
+                            .overflow_hidden()
+                            .rounded(px(6.))
+                            .bg(content(0.05))
+                            .py(px(6.))
+                            .children(pending.untracked.iter().take(8).map(|path| {
                                 div()
                                     .px(px(10.))
-                                    .pt(px(2.))
-                                    .text_size(px(11.))
-                                    .text_color(content(0.45))
-                                    .child(format!("and {} more", count - 8)),
-                            )
-                        }),
-                )
-                .when(added && !deleting, |d| {
-                    d.child(
-                        div()
-                            .id("commit-rollback-delete-added")
-                            .role(Role::Switch)
-                            .aria_label("Also delete the new files from disk")
-                            .aria_selected(delete_added)
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(12.))
-                            .text_color(content(0.8))
-                            .child(Self::checkbox(
-                                "commit-rollback-delete-added-box",
-                                if delete_added {
-                                    Check::All
-                                } else {
-                                    Check::None
-                                },
-                            ))
-                            .child("Also delete the new files from disk")
-                            .on_click(window.listener_for(form, |this, _: &ClickEvent, _, cx| {
-                                if let Some(p) = this.pending.as_mut() {
-                                    p.delete_added = !p.delete_added;
-                                }
-                                cx.notify();
-                            })),
+                                    .py(px(2.))
+                                    .flex()
+                                    .gap(px(8.))
+                                    .text_size(px(12.))
+                                    .child(div().flex_1().min_w_0().truncate().child(path.clone()))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(content(0.4))
+                                            .child("unversioned"),
+                                    )
+                            }))
+                            .when(count > 8, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(10.))
+                                        .pt(px(2.))
+                                        .text_size(px(11.))
+                                        .text_color(content(0.45))
+                                        .child(format!("and {} more", count - 8)),
+                                )
+                            }),
                     )
-                })
-                .child(
+                    .child(div().flex().justify_end().gap(px(8.)).child(cancel).child(
+                        modal::danger_button("commit-rollback-confirm", "Delete").on_click(
+                            window.listener_for(form, |this, _: &ClickEvent, _, cx| {
+                                this.confirm_rollback(cx)
+                            }),
+                        ),
+                    )),
+            )
+        } else {
+            let total = pending.tracked.len();
+            let checked_count = pending
+                .tracked
+                .iter()
+                .filter(|(path, _)| pending.checked.contains(path))
+                .count();
+            let can_confirm = checked_count > 0;
+            let added = pending.has_checked_added();
+            let rows: Vec<_> = pending
+                .tracked
+                .iter()
+                .enumerate()
+                .map(|(ix, (path, status))| {
+                    let is_checked = pending.checked.contains(path);
+                    let tint = status_color(status);
+                    let status_label = match status.as_str() {
+                        "added" => "added",
+                        "deleted" => "deleted",
+                        _ => "modified",
+                    };
+                    let toggle_path = path.clone();
                     div()
+                        .id(("commit-rollback-row", ix))
+                        .role(Role::CheckBox)
+                        .aria_label(gpui::SharedString::from(path.clone()))
+                        .aria_selected(is_checked)
+                        .cursor_pointer()
+                        .px(px(10.))
+                        .py(px(4.))
                         .flex()
-                        .justify_end()
+                        .items_center()
                         .gap(px(8.))
+                        .text_size(px(12.))
+                        .hover(|s| s.bg(content(0.06)))
+                        .child(Self::checkbox(
+                            ("commit-rollback-row-box", ix),
+                            if is_checked { Check::All } else { Check::None },
+                        ))
                         .child(
-                            crate::project_settings::button("commit-rollback-cancel", "Cancel")
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when_some(tint, |d, tint| d.text_color(tint))
+                                .child(path.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(content(0.4))
+                                .child(status_label),
+                        )
+                        .on_click(
+                            window.listener_for(form, move |this, _: &ClickEvent, _, cx| {
+                                this.toggle_pending(&toggle_path, cx)
+                            }),
+                        )
+                })
+                .collect();
+            let confirm = modal::disabled(
+                modal::danger_button("commit-rollback-confirm", "Roll back"),
+                !can_confirm,
+            )
+            .when(can_confirm, |d| {
+                d.on_click(window.listener_for(form, |this, _: &ClickEvent, _, cx| {
+                    this.confirm_rollback(cx)
+                }))
+            });
+            modal::card().w(px(480.)).child(
+                modal::card_body()
+                    .gap(px(10.))
+                    .child(modal::title("Roll back changes"))
+                    .child(modal::body(
+                        "Your changes to the checked files are discarded and they go back to the last commit. This cannot be undone.",
+                    ))
+                    .child(
+                        div()
+                            .id("commit-rollback-list")
+                            .max_h(px(260.))
+                            .overflow_y_scroll()
+                            .rounded(px(6.))
+                            .bg(content(0.05))
+                            .py(px(4.))
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(content(0.55))
+                            .child(format!(
+                                "{checked_count} of {total} file{} checked",
+                                if total == 1 { "" } else { "s" }
+                            )),
+                    )
+                    .when(added, |d| {
+                        d.child(
+                            div()
+                                .id("commit-rollback-delete-added")
+                                .role(Role::Switch)
+                                .aria_label("Also delete the new files from disk")
+                                .aria_selected(delete_added)
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(12.))
+                                .text_color(content(0.8))
+                                .child(Self::checkbox(
+                                    "commit-rollback-delete-added-box",
+                                    if delete_added {
+                                        Check::All
+                                    } else {
+                                        Check::None
+                                    },
+                                ))
+                                .child("Also delete the new files from disk")
                                 .on_click(window.listener_for(
                                     form,
                                     |this, _: &ClickEvent, _, cx| {
-                                        this.pending = None;
+                                        if let Some(p) = this.pending.as_mut() {
+                                            p.delete_added = !p.delete_added;
+                                        }
                                         cx.notify();
                                     },
                                 )),
                         )
-                        .child(
-                            modal::danger_button(
-                                "commit-rollback-confirm",
-                                if deleting { "Delete" } else { "Roll back" },
-                            )
-                            .on_click(
-                                window.listener_for(form, |this, _: &ClickEvent, _, cx| {
-                                    this.confirm_rollback(cx)
-                                }),
-                            ),
-                        ),
-                ),
-        );
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(cancel)
+                            .child(confirm),
+                    ),
+            )
+        };
         let weak = form.downgrade();
         Some(
             modal::overlay("commit-rollback", card, move |_, cx| {
@@ -1707,9 +1843,13 @@ mod tests {
                 form.run_menu_action("rollback", Surface::Dialog, row, window, cx);
                 let pending = form.pending.as_ref().expect("a confirmation");
                 assert_eq!(pending.surface, Surface::Dialog);
+                assert_eq!(pending.checked_paths(), ["a.txt"]);
                 assert_eq!(
                     pending.tracked,
-                    [("a.txt".to_owned(), "modified".to_owned())]
+                    [
+                        ("a.txt".to_owned(), "modified".to_owned()),
+                        ("b.txt".to_owned(), "deleted".to_owned()),
+                    ]
                 );
                 assert_eq!(
                     std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
@@ -2073,8 +2213,7 @@ mod tests {
                 assert_eq!(action_ids(form.menu_items(row_a)), ["rollback", "check"]);
                 form.run_menu_action("rollback", Surface::Panel, row_a, window, cx);
                 let pending = form.pending.as_ref().expect("rollback pending");
-                let paths: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
-                assert_eq!(paths, ["a.txt", "b.txt"]);
+                assert_eq!(pending.checked_paths(), ["a.txt", "b.txt"]);
                 form.pending = None;
 
                 // Right-clicking a tracked row outside the set acts on that row only and does not change selection.
@@ -2091,8 +2230,7 @@ mod tests {
                 );
                 form.run_menu_action("rollback", Surface::Panel, row_c, window, cx);
                 let pending = form.pending.as_ref().expect("single rollback pending");
-                let paths: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
-                assert_eq!(paths, ["c.txt"]);
+                assert_eq!(pending.checked_paths(), ["c.txt"]);
                 assert_eq!(
                     form.selection,
                     HashSet::from(["a.txt".to_owned(), "b.txt".to_owned()])
@@ -2151,8 +2289,7 @@ mod tests {
                 form.click_file(b, cmd, Surface::Panel, cx);
                 assert!(form.key(Surface::Panel, &shortcut("z"), cx));
                 let pending = form.pending.as_ref().expect("rollback pending");
-                let paths: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
-                assert_eq!(paths, ["a.txt", "b.txt"]);
+                assert_eq!(pending.checked_paths(), ["a.txt", "b.txt"]);
                 assert!(pending.untracked.is_empty());
                 form.pending = None;
 
@@ -2178,6 +2315,138 @@ mod tests {
                     let f = form.files.iter().find(|f| f.relative == name).unwrap();
                     assert_eq!(f.status, "added");
                 }
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn rollback_dialog_lists_all_tracked_changes_and_restores_only_checked_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        std::fs::write(dir.path().join("c.txt"), "charlie\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["add", "c.txt"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+
+        let cmd = gpui::Modifiers::command();
+        window
+            .update(cx, |form, _, cx| {
+                let a = file_ix(form, "a.txt");
+                let b = file_ix(form, "b.txt");
+                // Select a.txt and b.txt; c.txt is modified/added too, loose.txt is unversioned.
+                form.click_file(a, gpui::Modifiers::none(), Surface::Panel, cx);
+                form.click_file(b, cmd, Surface::Panel, cx);
+                assert!(form.key(Surface::Panel, &shortcut("z"), cx));
+
+                let pending = form.pending.as_ref().expect("rollback dialog");
+                // Dialog lists EVERY tracked change in `files` order, never unversioned files.
+                let listed: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
+                assert_eq!(listed, ["a.txt", "b.txt", "c.txt"]);
+                // Only the files rollback was asked for start checked.
+                assert_eq!(pending.checked_paths(), ["a.txt", "b.txt"]);
+                // Added file c.txt is unchecked, so delete_added switch is not shown yet.
+                assert!(!pending.has_checked_added());
+
+                // Checking c.txt turns on the added-file indicator; unchecking all disables confirm.
+                form.toggle_pending("c.txt", cx);
+                assert!(form.pending.as_ref().unwrap().has_checked_added());
+                form.toggle_pending("a.txt", cx);
+                form.toggle_pending("b.txt", cx);
+                form.toggle_pending("c.txt", cx);
+                assert!(form.pending.as_ref().unwrap().checked_paths().is_empty());
+
+                // Confirming with nothing checked does nothing and keeps the dialog open.
+                form.confirm_rollback(cx);
+                assert_eq!(form.busy, None);
+                assert!(form.pending.is_some());
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+                    "changed\n"
+                );
+                assert!(!dir.path().join("b.txt").exists());
+
+                // Now check only b.txt and confirm: b.txt is restored, a.txt keeps its changes.
+                form.toggle_pending("b.txt", cx);
+                assert_eq!(form.pending.as_ref().unwrap().checked_paths(), ["b.txt"]);
+                form.confirm_rollback(cx);
+                assert_eq!(form.busy, Some("rollback"));
+                assert!(form.pending.is_none());
+            })
+            .unwrap();
+        settle(cx);
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "changed\n",
+            "unchecked file keeps its changes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+            "bravo\n",
+            "checked file is restored"
+        );
+        assert!(dir.path().join("c.txt").exists());
+        assert!(dir.path().join("loose.txt").exists());
+    }
+
+    #[gpui::test]
+    fn refresh_drops_resolved_files_from_open_rollback_dialog_and_closes_when_empty(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+
+        window
+            .update(cx, |form, _, cx| {
+                let a = file_ix(form, "a.txt");
+                form.click_file(a, gpui::Modifiers::none(), Surface::Panel, cx);
+                assert!(form.key(Surface::Panel, &shortcut("z"), cx));
+                let pending = form.pending.as_ref().expect("rollback dialog");
+                assert_eq!(pending.tracked.len(), 2);
+                assert_eq!(pending.checked_paths(), ["a.txt"]);
+            })
+            .unwrap();
+
+        // Externally restore a.txt: it leaves the selection and the open dialog.
+        std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+        window
+            .update(cx, |form, _, cx| {
+                form.git.update(cx, |git, cx| git.changed(cx));
+            })
+            .unwrap();
+        settle(cx);
+
+        window
+            .update(cx, |form, _, _| {
+                assert!(form.selection.is_empty());
+                let pending = form.pending.as_ref().expect("b.txt is still changed");
+                let listed: Vec<&str> = pending.tracked.iter().map(|(p, _)| p.as_str()).collect();
+                assert_eq!(listed, ["b.txt"]);
+                assert!(pending.checked.is_empty());
+            })
+            .unwrap();
+
+        // Externally restore b.txt too: no tracked changes left, so the dialog closes.
+        std::fs::write(dir.path().join("b.txt"), "bravo\n").unwrap();
+        window
+            .update(cx, |form, _, cx| {
+                form.git.update(cx, |git, cx| git.changed(cx));
+            })
+            .unwrap();
+        settle(cx);
+
+        window
+            .update(cx, |form, _, _| {
+                assert!(form.pending.is_none());
             })
             .unwrap();
     }
