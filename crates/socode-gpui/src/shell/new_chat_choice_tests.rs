@@ -137,6 +137,64 @@ fn explicit_provider_takes_the_project_then_default_model() {
     );
 }
 
+#[test]
+fn global_settings_default_moves_to_front_of_recents_and_stays_capped() {
+    let mut prefs = Preferences {
+        default_models: [("claude".into(), "opus".into())].into(),
+        recent_models: vec![
+            recent("antigravity", Some("gemini-4-neon")),
+            recent("codex", Some("gpt-5")),
+            recent("grok", Some("grok-1")),
+            recent("claude", Some("opus")),
+            recent("pi", Some("pi-1")),
+            recent("cursor", Some("cursor-1")),
+        ],
+        ..Default::default()
+    };
+    // "Use by default" deduplicates an existing recent and moves it to the front.
+    prefs.set_default_provider(Kind::Claude);
+    assert_eq!(prefs.default_provider.as_deref(), Some("claude"));
+    assert_eq!(prefs.recent_models.len(), 6);
+    assert_eq!(prefs.recent_models[0], recent("claude", Some("opus")));
+    assert_eq!(
+        prefs
+            .recent_models
+            .iter()
+            .filter(|c| *c == &recent("claude", Some("opus")))
+            .count(),
+        1
+    );
+    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
+
+    // Adding a 7th distinct entry caps the list at six.
+    prefs.set_default_provider(Kind::Hermes);
+    assert_eq!(prefs.default_provider.as_deref(), Some("hermes"));
+    assert_eq!(prefs.recent_models.len(), 6);
+    assert_eq!(prefs.recent_models[0], recent("hermes", None));
+    assert!(
+        !prefs
+            .recent_models
+            .contains(&recent("cursor", Some("cursor-1")))
+    );
+    assert_eq!(pick(&prefs, LOCAL), (Kind::Hermes, None));
+
+    // Changing a provider's global default model also moves it to the front.
+    prefs.set_default_model(Kind::Antigravity, "gemini-4-neon".into());
+    assert_eq!(
+        prefs.default_models.get("antigravity").map(String::as_str),
+        Some("gemini-4-neon")
+    );
+    assert_eq!(prefs.recent_models.len(), 6);
+    assert_eq!(
+        prefs.recent_models[0],
+        recent("antigravity", Some("gemini-4-neon"))
+    );
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        (Kind::Antigravity, Some("gemini-4-neon".into()))
+    );
+}
+
 // --- Through the real Shell ---
 
 use gpui::TestAppContext;

@@ -178,7 +178,7 @@ impl SettingsView {
                             let scope = this.provider_scope.clone();
                             this.update(cx, |p| {
                                 if scope == "global" {
-                                    p.default_provider = Some(kind.id().into());
+                                    p.set_default_provider(kind);
                                 } else {
                                     p.project_providers.entry(scope).or_default().provider =
                                         Some(kind.id().into());
@@ -206,7 +206,7 @@ impl SettingsView {
                             let scope = this.provider_scope.clone();
                             this.update(cx, |p| {
                                 if scope == "global" {
-                                    p.default_models.insert(kind.id().into(), model);
+                                    p.set_default_model(kind, model);
                                 } else {
                                     p.project_providers
                                         .entry(scope)

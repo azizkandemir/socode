@@ -76,13 +76,7 @@ pub(crate) fn cached_model_name(kind: Kind, id: Option<&str>) -> SharedString {
 pub(crate) fn remember_model(kind: Kind, model: Option<String>, cx: &mut gpui::App) {
     if cx.has_global::<crate::settings::Preferences>() {
         cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
-            let choice = crate::settings::ModelChoice {
-                provider: kind.id().into(),
-                model,
-            };
-            prefs.recent_models.retain(|old| old != &choice);
-            prefs.recent_models.insert(0, choice);
-            prefs.recent_models.truncate(6);
+            prefs.remember_model(kind, model);
         });
     }
 }

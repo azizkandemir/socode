@@ -673,6 +673,30 @@ impl Preferences {
         hidden.dedup();
         hidden
     }
+    /// saveRecentModelChoice: the pick moves to the front of the six recents.
+    pub(crate) fn remember_model(&mut self, kind: Kind, model: Option<String>) {
+        let choice = ModelChoice {
+            provider: kind.id().into(),
+            model,
+        };
+        self.recent_models.retain(|old| old != &choice);
+        self.recent_models.insert(0, choice);
+        self.recent_models.truncate(6);
+    }
+    /// Global Settings > Providers "Use by default": updates the default
+    /// provider and moves it to the front of recents so it decides the next
+    /// new session.
+    pub(crate) fn set_default_provider(&mut self, kind: Kind) {
+        self.default_provider = Some(kind.id().into());
+        let model = self.default_models.get(kind.id()).cloned();
+        self.remember_model(kind, model);
+    }
+    /// Global Settings > Providers model select: updates the provider's
+    /// default model and moves it to the front of recents.
+    pub(crate) fn set_default_model(&mut self, kind: Kind, model: String) {
+        self.default_models.insert(kind.id().into(), model.clone());
+        self.remember_model(kind, Some(model));
+    }
 }
 
 #[cfg(test)]
