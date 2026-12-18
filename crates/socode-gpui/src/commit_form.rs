@@ -1369,7 +1369,7 @@ impl Render for CommitForm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn file(relative: &str, status: &str) -> ChangedFile {
