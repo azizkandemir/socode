@@ -662,7 +662,15 @@ impl CommitForm {
         }
         if one_file {
             items.push(MenuItem::Separator);
-            items.push(MenuAction::new("diff", "Show Diff").into());
+            items.push(
+                MenuAction::new("diff", "Show Diff")
+                    .shortcut(if cfg!(target_os = "macos") {
+                        "⌘⌥D"
+                    } else {
+                        "Ctrl+Alt+D"
+                    })
+                    .into(),
+            );
             items.push(MenuAction::new("jump", "Jump to Source").into());
             items.push(MenuAction::new("copy-path", "Copy Path").into());
             items.push(MenuAction::new("copy-relative", "Copy Relative Path").into());
@@ -717,7 +725,7 @@ impl CommitForm {
             "ignore" => self.ignore_locally(&members, cx),
             "diff" => {
                 if let Some(&ix) = members.first() {
-                    self.select(ix, surface, cx);
+                    self.open_diff_window(ix, window, cx);
                 }
             }
             "copy-path" | "copy-relative" => {
@@ -885,12 +893,23 @@ impl CommitForm {
         cx.notify();
     }
 
-    /// ⌘⌥A, ⌘⌥Z and Escape over a confirmation, on the selected file.
+    fn open_diff_window(&self, ix: usize, window: &Window, cx: &mut Context<Self>) {
+        if self.cwd.is_empty() {
+            return;
+        }
+        let Some(file) = self.files.get(ix) else {
+            return;
+        };
+        crate::diff_window::open(self.cwd.clone(), file.relative.clone(), window, cx);
+    }
+
+    /// ⌘⌥A, ⌘⌥D, ⌘⌥Z and Escape over a confirmation, on the selected file.
     /// Returns whether the key was used.
     pub(crate) fn key(
         &mut self,
         surface: Surface,
         event: &KeyDownEvent,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &event.keystroke;
@@ -899,7 +918,7 @@ impl CommitForm {
             cx.notify();
             return true;
         }
-        if !(keys.modifiers.platform && keys.modifiers.alt) {
+        if !(keys.modifiers.secondary() && keys.modifiers.alt) {
             return false;
         }
         let Some(ix) = self
@@ -911,6 +930,7 @@ impl CommitForm {
         };
         match keys.key.as_str() {
             "a" => self.add_to_git(&[ix], cx),
+            "d" => self.open_diff_window(ix, window, cx),
             "z" => self.ask_rollback(surface, &[ix], is_untracked(&self.files[ix]), cx),
             _ => return false,
         }
@@ -1676,5 +1696,149 @@ pub(crate) mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn show_diff_menu_action_opens_a_separate_window_without_selecting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+        let selected_events = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let count = selected_events.clone();
+        window
+            .update(cx, |_, _, cx| {
+                let form = cx.entity();
+                cx.subscribe(&form, move |_, _, event: &CommitFormEvent, _| {
+                    if matches!(event, CommitFormEvent::Selected(_)) {
+                        count.set(count.get() + 1);
+                    }
+                })
+                .detach();
+            })
+            .unwrap();
+        let initial_windows = cx.update(|cx| cx.windows().len());
+        window
+            .update(cx, |form, window, cx| {
+                let row = row_of(form, "a.txt");
+                form.run_menu_action("diff", Surface::Panel, row, window, cx);
+                assert_eq!(form.selected, None);
+            })
+            .unwrap();
+        settle(cx);
+        assert_eq!(selected_events.get(), 0, "Show Diff must not emit Selected");
+        let diff_windows: Vec<gpui::WindowHandle<crate::diff_window::DiffWindow>> =
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<crate::diff_window::DiffWindow>())
+                    .collect()
+            });
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            initial_windows + 1,
+            "Show Diff must open a new window"
+        );
+        assert_eq!(diff_windows.len(), 1);
+        diff_windows[0]
+            .update(cx, |diff_window, _, cx| {
+                let view = diff_window.diff_view().read(cx);
+                assert!(view.is_split());
+                assert!(view.allow_split);
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "a.txt");
+                assert_eq!(
+                    (view.files()[0].additions, view.files()[0].deletions),
+                    (1, 1)
+                );
+            })
+            .unwrap();
+
+        // Deleted files open too, and multiple diff windows can be open at once.
+        window
+            .update(cx, |form, window, cx| {
+                let row = row_of(form, "b.txt");
+                form.run_menu_action("diff", Surface::Dialog, row, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+        let diff_windows: Vec<gpui::WindowHandle<crate::diff_window::DiffWindow>> =
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<crate::diff_window::DiffWindow>())
+                    .collect()
+            });
+        assert_eq!(diff_windows.len(), 2);
+        diff_windows[1]
+            .update(cx, |diff_window, _, cx| {
+                let view = diff_window.diff_view().read(cx);
+                assert!(view.is_split());
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "b.txt");
+                assert_eq!(
+                    (view.files()[0].additions, view.files()[0].deletions),
+                    (0, 1)
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn cmd_option_d_opens_diff_window_and_existing_shortcuts_still_work(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+        let initial_windows = cx.update(|cx| cx.windows().len());
+        let chord = |key: &str| KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    platform: cfg!(target_os = "macos"),
+                    control: !cfg!(target_os = "macos"),
+                    alt: true,
+                    ..Default::default()
+                },
+                key: key.into(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window
+            .update(cx, |form, window, cx| {
+                form.selected = Some("a.txt".into());
+                assert!(form.key(Surface::Panel, &chord("d"), window, cx));
+                assert!(form.key(Surface::Dialog, &chord("d"), window, cx));
+                assert!(form.key(Surface::Panel, &chord("z"), window, cx));
+                assert!(form.pending.is_some());
+                form.pending = None;
+                form.selected = Some("loose.txt".into());
+                assert!(form.key(Surface::Dialog, &chord("a"), window, cx));
+                assert_eq!(form.busy, Some("rollback"));
+            })
+            .unwrap();
+        settle(cx);
+        let diff_windows: Vec<gpui::WindowHandle<crate::diff_window::DiffWindow>> =
+            cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<crate::diff_window::DiffWindow>())
+                    .collect()
+            });
+        assert_eq!(cx.update(|cx| cx.windows().len()), initial_windows + 2);
+        assert_eq!(diff_windows.len(), 2);
+        for diff_window in diff_windows {
+            diff_window
+                .update(cx, |diff_window, _, cx| {
+                    let view = diff_window.diff_view().read(cx);
+                    assert!(view.is_split());
+                    assert_eq!(view.files().len(), 1);
+                    assert_eq!(view.files()[0].path, "a.txt");
+                })
+                .unwrap();
+        }
     }
 }

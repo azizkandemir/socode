@@ -41,6 +41,7 @@ mod debug_ui;
 mod dev_reload;
 mod dialog_resize;
 mod diff_view;
+mod diff_window;
 mod editor_analysis;
 mod editor_scrollbar;
 mod editor_syntax;
@@ -775,6 +776,7 @@ fn main() {
         explorer::bind(cx);
         history::bind(cx);
         diff_view::bind(cx);
+        diff_window::bind(cx);
         fonts::init(cx);
         terminal::bind(cx);
         code_shell::register(cx);
@@ -790,7 +792,11 @@ fn main() {
         app_update::install(cx);
         usage_footer::bind(cx);
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            let has_main = cx
+                .windows()
+                .into_iter()
+                .any(|w| w.downcast::<shell::Shell>().is_some());
+            if !has_main {
                 quit(cx)
             }
         })

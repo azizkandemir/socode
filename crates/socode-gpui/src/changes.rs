@@ -111,7 +111,7 @@ pub(crate) struct Changes {
     enabled: bool,
     /// The files, the message and the commit, shared with the Commit window.
     form: Entity<CommitForm>,
-    /// Takes ⌘⌥Z and ⌘⌥A for the picked file once the list is clicked.
+    /// Takes ⌘⌥Z, ⌘⌥A and ⌘⌥D for the picked file once the list is clicked.
     list_focus: FocusHandle,
     busy: Option<String>,
     /// The merge in progress, with the branch it brings in when known.
@@ -1924,14 +1924,15 @@ impl Render for Changes {
                                     window.focus(&this.list_focus, cx)
                                 }),
                             )
-                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                                if this
-                                    .form
-                                    .update(cx, |form, cx| form.key(Surface::Panel, event, cx))
-                                {
-                                    cx.stop_propagation();
-                                }
-                            }))
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, window, cx| {
+                                    if this.form.update(cx, |form, cx| {
+                                        form.key(Surface::Panel, event, window, cx)
+                                    }) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .when(self.form.read(cx).busy.is_some(), |d| d.opacity(0.6))
                             .child(
                                 CommitForm::file_list(&self.form, Surface::Panel, cx)

@@ -130,10 +130,10 @@ impl CommitDialog {
         ));
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .form
-            .update(cx, |form, cx| form.key(Surface::Dialog, event, cx))
+            .update(cx, |form, cx| form.key(Surface::Dialog, event, window, cx))
         {
             cx.stop_propagation();
             return;
