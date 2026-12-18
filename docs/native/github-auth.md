@@ -92,10 +92,18 @@ Saving a GitHub account for a project also sets that repository's local
   subprocesses, external Git clients, and linked worktrees all carry the same
   identity. Worktree branch prefixes configured to use the Git username also
   follow the repository-local `user.name`.
-- **Existing local identities**: If the repository already has a different
-  repository-local identity, SOCode never overwrites it silently. The dialog
-  shows both identities and lets you choose between keeping the existing one
-  and using the account's.
+- **Existing identities (local or global)**: SOCode compares the account's
+  identity against the identity currently in effect for the repository's main
+  checkout — repository-local `user.name` / `user.email` when set, otherwise
+  what `git config --get` resolves from global, system, and `includeIf`
+  configuration. If a different identity is already in effect, SOCode never
+  replaces it silently: the dialog shows both identities and defaults to
+  keeping the current one. Keeping a global identity writes nothing to
+  repository-local configuration, so later changes to global Git configuration
+  still apply; choosing **Use account identity** writes repository-local
+  `user.name` and `user.email`. When no identity is in effect anywhere or the
+  identity in effect already matches the account's, no choice is shown and the
+  repository-local identity is written.
 - **Clearing or changing the account**: SOCode remembers the name and email it
   wrote next to the saved account in local workspace settings. Clearing to
   **Default (GitHub CLI)** removes the two repository-local values, and
