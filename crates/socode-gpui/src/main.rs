@@ -1028,7 +1028,7 @@ mod native_tests {
         let cwd = dir.path().to_string_lossy().to_string();
         other
             .update(cx, |_, window, cx| {
-                diff_window::open(cwd, "a.txt".into(), window, cx);
+                diff_window::open(cwd, vec!["a.txt".into()], 0, window, cx);
             })
             .unwrap();
         for _ in 0..5 {

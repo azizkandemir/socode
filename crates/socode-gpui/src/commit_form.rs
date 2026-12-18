@@ -106,6 +106,18 @@ pub(crate) fn is_untracked(file: &ChangedFile) -> bool {
     file.status == "untracked"
 }
 
+/// All changed files in the order the commit list draws them, including files
+/// inside collapsed groups and folders.
+pub(crate) fn ordered_files(files: &[ChangedFile]) -> Vec<String> {
+    group_rows(files, &HashSet::new())
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Tree(TreeRow::File { ix, .. }) => Some(files[ix].relative.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The rows of a changed-files tree: tracked changes apart from unversioned
 /// files, each group a tree of its own.
 pub(crate) fn group_rows(files: &[ChangedFile], collapsed: &HashSet<String>) -> Vec<Row> {
@@ -927,6 +939,10 @@ impl CommitForm {
         }
     }
 
+    pub(crate) fn diff_order(&self) -> Vec<String> {
+        ordered_files(&self.files)
+    }
+
     fn open_diff_window(&self, ix: usize, window: &Window, cx: &mut Context<Self>) {
         if self.cwd.is_empty() {
             return;
@@ -934,7 +950,11 @@ impl CommitForm {
         let Some(file) = self.files.get(ix) else {
             return;
         };
-        crate::diff_window::open(self.cwd.clone(), file.relative.clone(), window, cx);
+        let files = self.diff_order();
+        let Some(index) = files.iter().position(|path| path == &file.relative) else {
+            return;
+        };
+        crate::diff_window::open(self.cwd.clone(), files, index, window, cx);
     }
 
     /// ⌘⌥A, ⌘⌥Z and Escape over a confirmation, on the selected file.
@@ -1486,6 +1506,43 @@ pub(crate) mod tests {
         ];
         assert_eq!(plan(&files, &[0, 1, 2]), (vec![0, 2], vec![1]));
         assert_eq!(plan(&files, &[1]), (vec![], vec![1]));
+    }
+
+    #[test]
+    fn diff_order_lists_all_groups_and_collapsed_folders_in_drawn_order() {
+        let files = vec![
+            file("README.md", "modified"),
+            file("SECURITY.md", "deleted"),
+            file("crates/socode-ai/src/links.rs", "modified"),
+            file("crates/socode-ai/src/alpha.rs", "modified"),
+            file("z_loose.txt", "untracked"),
+            file("docs/nested/guide.md", "untracked"),
+        ];
+        let collapsed = HashSet::from([
+            "d:tracked:crates/socode-ai/src".to_string(),
+            "g:untracked".to_string(),
+        ]);
+        // Sanity check that the folders/groups are actually collapsed in drawn rows.
+        let collapsed_rows = group_rows(&files, &collapsed);
+        let visible_files = collapsed_rows
+            .iter()
+            .filter(|r| matches!(r, Row::Tree(TreeRow::File { .. })))
+            .count();
+        assert_eq!(visible_files, 2);
+
+        // diff_order must include every group and collapsed folder in drawn order:
+        // folders first within each group, case-insensitive, tracked before untracked.
+        assert_eq!(
+            ordered_files(&files),
+            vec![
+                "crates/socode-ai/src/alpha.rs",
+                "crates/socode-ai/src/links.rs",
+                "README.md",
+                "SECURITY.md",
+                "docs/nested/guide.md",
+                "z_loose.txt",
+            ]
+        );
     }
 
     pub(crate) fn repo() -> tempfile::TempDir {

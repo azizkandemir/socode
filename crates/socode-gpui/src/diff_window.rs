@@ -5,8 +5,9 @@ use crate::{
     commit_dialog::load_head_diff,
     diff_view::DiffView,
     file_editor::OpenPath,
+    right_panel::{stroke, tabular},
     shell::{MinimizeWindow, Shell, ZoomWindow},
-    theme::{self, background_base, content},
+    theme::{self, background_base, content, icon_button_enabled},
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, DisplayId, FocusHandle, Focusable, KeyBinding, Pixels,
@@ -60,9 +61,13 @@ fn window_bounds(window: &Window, cx: &App) -> (Option<DisplayId>, Bounds<Pixels
     }
 }
 
-/// Opens a new OS window showing `relative`'s diff against HEAD in `cwd`.
+/// Opens a new OS window showing `files[index]`'s diff against HEAD in `cwd`,
+/// with controls to step through all `files`.
 /// Deferred so callers inside entity updates or menus release their leases first.
-pub(crate) fn open(cwd: String, relative: String, window: &Window, cx: &mut App) {
+pub(crate) fn open(cwd: String, files: Vec<String>, index: usize, window: &Window, cx: &mut App) {
+    let Some(relative) = files.get(index).cloned() else {
+        return;
+    };
     let origin = window.window_handle();
     let (display_id, bounds) = window_bounds(window, cx);
     let title = window_title(&relative);
@@ -80,23 +85,27 @@ pub(crate) fn open(cwd: String, relative: String, window: &Window, cx: &mut App)
         ..Default::default()
     };
     cx.defer(move |cx| {
-        let _ = open_window(cwd, relative, Some(origin), options, cx);
+        let _ = open_window(cwd, files, index, Some(origin), options, cx);
     });
 }
 
 fn open_window(
     cwd: String,
-    relative: String,
+    files: Vec<String>,
+    index: usize,
     origin: Option<AnyWindowHandle>,
     options: WindowOptions,
     cx: &mut App,
 ) -> gpui::Result<WindowHandle<DiffWindow>> {
     cx.open_window(options, move |window, cx| {
-        cx.new(|cx| DiffWindow::new(cwd, relative, origin, window, cx))
+        cx.new(|cx| DiffWindow::new(cwd, files, index, origin, window, cx))
     })
 }
 
 pub(crate) struct DiffWindow {
+    cwd: String,
+    files: Vec<String>,
+    current: usize,
     diff_view: gpui::Entity<DiffView>,
     origin: Option<AnyWindowHandle>,
     focus: FocusHandle,
@@ -112,27 +121,67 @@ impl Focusable for DiffWindow {
 impl DiffWindow {
     fn new(
         cwd: String,
-        relative: String,
+        files: Vec<String>,
+        index: usize,
         origin: Option<AnyWindowHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let current = index.min(files.len().saturating_sub(1));
+        let relative = files[current].clone();
         let diff_view = cx.new(DiffView::new);
         diff_view.update(cx, |view, cx| {
             view.allow_split = true;
             view.source_root = Some(cwd.clone());
             view.set_split(true, cx);
         });
+        window.set_window_title(&window_title(&relative));
         let id: SharedString = format!("diff-window-{relative}").into();
         let diff_task = load_head_diff(diff_view.clone(), PathBuf::from(&cwd), id, relative, cx);
         window.focus(&diff_view.focus_handle(cx), cx);
         window.activate_window();
         Self {
+            cwd,
+            files,
+            current,
             diff_view,
             origin,
             focus: cx.focus_handle(),
             _diff_task: diff_task,
         }
+    }
+
+    pub(crate) fn can_previous(&self) -> bool {
+        self.current > 0
+    }
+
+    pub(crate) fn can_next(&self) -> bool {
+        self.current + 1 < self.files.len()
+    }
+
+    pub(crate) fn counter(&self) -> String {
+        format!("{}/{} files", self.current + 1, self.files.len())
+    }
+
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(next) = self.current.checked_add_signed(delta) else {
+            return;
+        };
+        if next >= self.files.len() || next == self.current {
+            return;
+        }
+        self.current = next;
+        let relative = self.files[self.current].clone();
+        window.set_window_title(&window_title(&relative));
+        let id: SharedString = format!("diff-window-{relative}").into();
+        self._diff_task = load_head_diff(
+            self.diff_view.clone(),
+            PathBuf::from(&self.cwd),
+            id,
+            relative,
+            cx,
+        );
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -187,6 +236,49 @@ impl DiffWindow {
 
 impl Render for DiffWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let can_prev = self.can_previous();
+        let can_next = self.can_next();
+        let header = div()
+            .id("diff-window-header")
+            .h(px(34.))
+            .px_2()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(stroke())
+            .child(
+                icon_button_enabled(
+                    "diff-window-prev",
+                    "Previous File",
+                    "arrow-left-2",
+                    can_prev,
+                )
+                .debug_selector(|| "diff-window-prev".into())
+                .when(!can_prev, |d| d.cursor_default())
+                .when(can_prev, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| this.step(-1, window, cx)))
+                }),
+            )
+            .child(
+                div()
+                    .id("diff-window-counter")
+                    .debug_selector(|| "diff-window-counter".into())
+                    .px_1()
+                    .text_size(px(12.))
+                    .text_color(content(0.7))
+                    .font_features(tabular())
+                    .child(self.counter()),
+            )
+            .child(
+                icon_button_enabled("diff-window-next", "Next File", "arrow-right-2", can_next)
+                    .debug_selector(|| "diff-window-next".into())
+                    .when(!can_next, |d| d.cursor_default())
+                    .when(can_next, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx)))
+                    }),
+            );
         div()
             .id("diff-window")
             .key_context(KEY_CONTEXT)
@@ -202,6 +294,7 @@ impl Render for DiffWindow {
             .bg(background_base())
             .text_color(content(1.))
             .font_family(crate::fonts::UI)
+            .child(header)
             .child(
                 div()
                     .flex_1()
@@ -247,8 +340,8 @@ mod tests {
                 .unwrap()
         });
         main.update(cx, |_, window, cx| {
-            open(cwd.clone(), "a.txt".into(), window, cx);
-            open(cwd.clone(), "b.txt".into(), window, cx);
+            open(cwd.clone(), vec!["a.txt".into()], 0, window, cx);
+            open(cwd.clone(), vec!["b.txt".into()], 0, window, cx);
         })
         .unwrap();
         settle(cx);
@@ -323,7 +416,7 @@ mod tests {
         });
         origin
             .update(cx, |_, window, cx| {
-                open(cwd.clone(), "a.txt".into(), window, cx);
+                open(cwd.clone(), vec!["a.txt".into()], 0, window, cx);
             })
             .unwrap();
         settle(cx);
@@ -351,5 +444,247 @@ mod tests {
         settle(cx);
 
         assert_eq!(*opened.borrow(), vec![target]);
+    }
+
+    #[gpui::test]
+    fn stepping_through_commit_files_updates_diff_counter_title_and_keeps_view_mode(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            commit_form::{CommitForm, Row, Surface},
+            git_status::ProjectGit,
+        };
+        use gpui::MouseButton;
+
+        cx.update(crate::input::bind);
+        cx.update(bind);
+        let dir = crate::commit_form::tests::repo();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let form_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(cwd.clone(), cx));
+                cx.new(|cx| CommitForm::new(git, window, cx))
+            })
+            .unwrap()
+        });
+        settle(cx);
+
+        // Open the diff window on the second file ("b.txt") of [a.txt, b.txt, loose.txt].
+        form_window
+            .update(cx, |form, window, cx| {
+                let file_ix = form
+                    .files
+                    .iter()
+                    .position(|f| f.relative == "b.txt")
+                    .unwrap();
+                let row = form
+                    .rows
+                    .iter()
+                    .position(|r| {
+                        matches!(
+                            r,
+                            Row::Tree(crate::change_tree::TreeRow::File { ix, .. }) if *ix == file_ix
+                        )
+                    })
+                    .unwrap();
+                form.run_menu_action("diff", Surface::Panel, row, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+
+        let diff_window = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<DiffWindow>())
+            })
+            .expect("diff window opened");
+
+        // Starts at 2/3 files (b.txt), both buttons enabled, split mode on.
+        diff_window
+            .update(cx, |win, _, cx| {
+                assert_eq!(win.counter(), "2/3 files");
+                assert!(win.can_previous());
+                assert!(win.can_next());
+                let view = win.diff_view().read(cx);
+                assert!(view.is_split());
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "b.txt");
+            })
+            .unwrap();
+
+        // Switch to unified mode so we verify view mode survives navigation.
+        diff_window
+            .update(cx, |win, _, cx| {
+                win.diff_view()
+                    .update(cx, |view, cx| view.set_split(false, cx));
+            })
+            .unwrap();
+
+        let click = |visual: &mut VisualTestContext, selector: &'static str| {
+            let at = visual
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing button {selector}"))
+                .center();
+            visual.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            visual.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            for _ in 0..5 {
+                visual
+                    .executor()
+                    .advance_clock(std::time::Duration::from_millis(300));
+                visual.run_until_parked();
+            }
+            visual.refresh().unwrap();
+        };
+
+        let visual = &mut VisualTestContext::from_window(diff_window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert_eq!(visual.window_title().as_deref(), Some("b.txt — Diff"));
+
+        // Next -> 3/3 files (loose.txt), title updated, Next disabled, unified mode preserved.
+        click(visual, "diff-window-next");
+        assert_eq!(visual.window_title().as_deref(), Some("loose.txt — Diff"));
+        diff_window
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "3/3 files");
+                assert!(win.can_previous());
+                assert!(!win.can_next());
+                let view = win.diff_view().read(cx);
+                assert!(!view.is_split(), "unified mode must survive Next");
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "loose.txt");
+            })
+            .unwrap();
+
+        // Clicking Next again at the end does not wrap around.
+        click(visual, "diff-window-next");
+        diff_window
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "3/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "loose.txt");
+            })
+            .unwrap();
+
+        // Previous twice -> b.txt then a.txt (1/3 files), Previous disabled.
+        click(visual, "diff-window-prev");
+        assert_eq!(visual.window_title().as_deref(), Some("b.txt — Diff"));
+        diff_window
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "2/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "b.txt");
+            })
+            .unwrap();
+
+        click(visual, "diff-window-prev");
+        assert_eq!(visual.window_title().as_deref(), Some("a.txt — Diff"));
+        diff_window
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "1/3 files");
+                assert!(!win.can_previous());
+                assert!(win.can_next());
+                let view = win.diff_view().read(cx);
+                assert!(!view.is_split(), "unified mode must survive Previous");
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "a.txt");
+            })
+            .unwrap();
+
+        // Clicking Previous again at the start does not wrap around.
+        click(visual, "diff-window-prev");
+        diff_window
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "1/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "a.txt");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn slow_load_for_previous_file_does_not_overwrite_current_file(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+
+        let dir = crate::commit_form::tests::repo();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let origin = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(|_| EmptyView))
+                .unwrap()
+        });
+        origin
+            .update(cx, |_, window, cx| {
+                open(
+                    cwd.clone(),
+                    vec!["a.txt".into(), "b.txt".into()],
+                    0,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        settle(cx);
+
+        let diff_window = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<DiffWindow>())
+            })
+            .expect("diff window opened");
+
+        // Simulate an in-flight slow load for the file about to be left behind.
+        diff_window
+            .update(cx, |win, _, cx| {
+                let diff_view = win.diff_view.clone();
+                let stale = crate::commit_dialog::load_head_diff_file(
+                    std::path::Path::new(&cwd),
+                    "diff-window-a.txt".into(),
+                    "a.txt",
+                );
+                win._diff_task = cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(5))
+                        .await;
+                    diff_view.update(cx, |view, cx| {
+                        view.set_files(vec![stale], cx);
+                    });
+                });
+            })
+            .unwrap();
+
+        let visual = &mut VisualTestContext::from_window(diff_window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Step to b.txt; its load finishes well before the 5-second stale timer.
+        let at = visual
+            .debug_bounds("diff-window-next")
+            .expect("next button")
+            .center();
+        visual.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        for _ in 0..5 {
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(300));
+            visual.run_until_parked();
+        }
+        diff_window
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "b.txt");
+            })
+            .unwrap();
+
+        // Advance well past the stale load's timer: b.txt must still be shown.
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        visual.run_until_parked();
+        diff_window
+            .update(visual, |win, _, cx| {
+                let view = win.diff_view().read(cx);
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "b.txt");
+            })
+            .unwrap();
     }
 }
