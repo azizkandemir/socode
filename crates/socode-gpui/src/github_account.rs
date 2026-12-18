@@ -28,8 +28,8 @@ use socode_core::{
     },
     github_auth::{
         self, AccountList, AccountState, CommitEmailSource, CommitIdentity, CommitIdentityOutcome,
-        ExistingIdentityPolicy, GitHubAccount, LocalCommitIdentity, ProjectGitHubAccount,
-        ProjectRemoteDiagnostics,
+        CommitIdentitySource, EffectiveCommitIdentity, ExistingIdentityPolicy, GitConfigEnv,
+        GitHubAccount, ProjectGitHubAccount, ProjectRemoteDiagnostics,
     },
 };
 use std::{collections::HashMap, path::PathBuf, rc::Rc};
@@ -69,13 +69,13 @@ pub(crate) fn sync_saved(settings: &HashMap<String, HashMap<String, serde_json::
 struct Loaded {
     list: AccountList,
     remotes: ProjectRemoteDiagnostics,
-    local_identity: LocalCommitIdentity,
-    local_identity_error: Option<String>,
+    effective_identity: EffectiveCommitIdentity,
+    identity_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IdentityConflict {
-    existing: LocalCommitIdentity,
+    existing: EffectiveCommitIdentity,
     hand_edited: bool,
 }
 
@@ -115,8 +115,11 @@ pub(crate) struct Page {
     last_synced_email: String,
     /// True once the user edits `email_input` for the current pending choice.
     email_edited: bool,
-    /// Explicit user decision when the repository already has a different local identity.
+    /// Explicit user decision when the repository already has a different
+    /// effective commit identity (local or inherited from Git configuration).
     conflict_choice: ExistingIdentityPolicy,
+    /// Injectable Git config lookup environment (production uses default).
+    git_config_env: GitConfigEnv,
     /// `None` while the initial background probe is in flight.
     loaded: Option<Loaded>,
     loading: bool,
@@ -189,6 +192,7 @@ impl Page {
             last_synced_email: initial_email,
             email_edited: false,
             conflict_choice: ExistingIdentityPolicy::KeepExisting,
+            git_config_env: GitConfigEnv::default(),
             loaded: None,
             loading: false,
             saving: false,
@@ -208,29 +212,31 @@ impl Page {
         this
     }
 
-    /// Loads `gh` accounts, project remote diagnostics, and repository-local
-    /// commit identity off the UI thread.
+    /// Loads `gh` accounts, project remote diagnostics, and effective commit
+    /// identity off the UI thread.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let project = self.project.clone();
+        let git_config_env = self.git_config_env.clone();
         let probe = cx.background_executor().spawn(async move {
             let list = github_auth::list_accounts();
             let hosts: Vec<String> = list.accounts.iter().map(|a| a.host.clone()).collect();
             let project_path = PathBuf::from(&project);
             let remotes = github_auth::inspect_project_remotes(&project_path, &hosts);
-            let (local_identity, local_identity_error) = if remotes.is_git_repo {
-                match github_auth::read_local_commit_identity(&project_path) {
+            let (effective_identity, identity_error) = if remotes.is_git_repo {
+                match github_auth::read_effective_commit_identity_in(&git_config_env, &project_path)
+                {
                     Ok(identity) => (identity, None),
-                    Err(error) => (LocalCommitIdentity::default(), Some(error)),
+                    Err(error) => (EffectiveCommitIdentity::default(), Some(error)),
                 }
             } else {
-                (LocalCommitIdentity::default(), None)
+                (EffectiveCommitIdentity::default(), None)
             };
             Loaded {
                 list,
                 remotes,
-                local_identity,
-                local_identity_error,
+                effective_identity,
+                identity_error,
             }
         });
         self.probe_task = Some(cx.spawn(async move |this, cx| {
@@ -329,29 +335,31 @@ impl Page {
     fn identity_conflict(&self, cx: &App) -> Option<IdentityConflict> {
         self.pending.as_ref()?;
         let loaded = self.loaded.as_ref()?;
-        if !loaded.remotes.is_git_repo || loaded.local_identity.is_empty() {
+        if !loaded.remotes.is_git_repo || loaded.effective_identity.is_empty() {
             return None;
         }
         let remembered = self
             .saved
             .as_ref()
             .and_then(|saved| saved.commit_identity.as_ref());
-        if remembered.is_some_and(|prev| loaded.local_identity.matches(prev)) {
+        if loaded.effective_identity.is_local()
+            && remembered.is_some_and(|prev| loaded.effective_identity.matches(prev))
+        {
             return None;
         }
         if let Some((name, _)) = self.pending_name_and_source() {
             let email = self.email_input.read(cx).content.trim().to_owned();
             if !email.is_empty()
                 && loaded
-                    .local_identity
+                    .effective_identity
                     .matches(&CommitIdentity { name, email })
             {
                 return None;
             }
         }
         Some(IdentityConflict {
-            existing: loaded.local_identity.clone(),
-            hand_edited: remembered.is_some(),
+            hand_edited: loaded.effective_identity.is_local() && remembered.is_some(),
+            existing: loaded.effective_identity.clone(),
         })
     }
 
@@ -445,46 +453,55 @@ impl Page {
         cx.notify();
 
         let project = self.project.clone();
+        let git_config_env = self.git_config_env.clone();
         let bg = cx.background_executor().spawn(async move {
             let project_path = PathBuf::from(&project);
             let apply_result = if !is_git_repo {
                 Ok(CommitIdentityOutcome::Unchanged)
             } else if keep_existing_conflict {
-                github_auth::read_local_commit_identity(&project_path).map(|local| {
-                    if conflict_was_hand_edited {
-                        CommitIdentityOutcome::KeptHandEdited(local)
-                    } else {
-                        CommitIdentityOutcome::KeptExisting(local)
-                    }
-                })
+                github_auth::read_effective_commit_identity_in(&git_config_env, &project_path).map(
+                    |effective| match effective.source {
+                        Some(CommitIdentitySource::Local) if conflict_was_hand_edited => {
+                            CommitIdentityOutcome::KeptHandEdited(effective.identity)
+                        }
+                        Some(CommitIdentitySource::Local) => {
+                            CommitIdentityOutcome::KeptExisting(effective.identity)
+                        }
+                        Some(CommitIdentitySource::Inherited) => {
+                            CommitIdentityOutcome::KeptInherited(effective.identity)
+                        }
+                        None => CommitIdentityOutcome::Unchanged,
+                    },
+                )
             } else {
-                github_auth::apply_project_commit_identity(
+                github_auth::apply_project_commit_identity_in(
+                    &git_config_env,
                     &project_path,
                     previous_remembered.as_ref(),
                     desired_identity.as_ref(),
                     policy,
                 )
             };
-            let refreshed_local = if is_git_repo {
-                github_auth::read_local_commit_identity(&project_path)
+            let refreshed_identity = if is_git_repo {
+                github_auth::read_effective_commit_identity_in(&git_config_env, &project_path)
             } else {
-                Ok(LocalCommitIdentity::default())
+                Ok(EffectiveCommitIdentity::default())
             };
-            (apply_result, refreshed_local)
+            (apply_result, refreshed_identity)
         });
 
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let (apply_result, refreshed_local) = bg.await;
+            let (apply_result, refreshed_identity) = bg.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 if let Some(loaded) = this.loaded.as_mut() {
-                    match refreshed_local {
-                        Ok(local) => {
-                            loaded.local_identity = local;
-                            loaded.local_identity_error = None;
+                    match refreshed_identity {
+                        Ok(effective) => {
+                            loaded.effective_identity = effective;
+                            loaded.identity_error = None;
                         }
                         Err(error) => {
-                            loaded.local_identity_error = Some(error);
+                            loaded.identity_error = Some(error);
                         }
                     }
                 }
@@ -531,6 +548,11 @@ impl Page {
                                 CommitIdentityOutcome::KeptExisting(existing) => format!(
                                     "Saved. Kept the existing repository commit identity ({}).",
                                     existing.display_summary()
+                                )
+                                .into(),
+                                CommitIdentityOutcome::KeptInherited(existing) => format!(
+                                    "Saved. Kept the current Git commit identity ({}).",
+                                    existing.display_inherited_summary()
                                 )
                                 .into(),
                                 CommitIdentityOutcome::Unchanged => "Saved.".into(),
@@ -1168,12 +1190,12 @@ impl Page {
         }
 
         let mut content_box = card();
-        if let Some(error) = &loaded.local_identity_error {
+        if let Some(error) = &loaded.identity_error {
             content_box = content_box.child(
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(RED))
-                    .child(format!("Could not read local Git identity: {error}")),
+                    .child(format!("Could not read Git commit identity: {error}")),
             );
         }
 
@@ -1181,27 +1203,28 @@ impl Page {
             .saved
             .as_ref()
             .and_then(|saved| saved.commit_identity.as_ref());
+        let local_identity = loaded.effective_identity.local_identity();
 
         let Some(_) = &self.pending else {
             let message: String = if let Some(prev) = remembered {
-                if loaded.local_identity.matches(prev) {
+                if local_identity.matches(prev) {
                     format!(
                         "Saving will remove repository-local user.name and user.email ({} <{}>) and use Git's default identity.",
                         prev.name, prev.email
                     )
-                } else if !loaded.local_identity.is_empty() {
+                } else if !local_identity.is_empty() {
                     format!(
                         "This repository's local commit identity ({}) was changed outside SOCode and will be left alone.",
-                        loaded.local_identity.display_summary()
+                        local_identity.display_summary()
                     )
                 } else {
                     "Uses Git's default commit identity. Nothing is written to repository config."
                         .into()
                 }
-            } else if !loaded.local_identity.is_empty() {
+            } else if !local_identity.is_empty() {
                 format!(
                     "Existing repository-local commit identity ({}) will be left alone.",
-                    loaded.local_identity.display_summary()
+                    local_identity.display_summary()
                 )
             } else {
                 "Uses Git's default commit identity. Nothing is written to repository config."
@@ -1223,10 +1246,21 @@ impl Page {
         let current_email = self.email_input.read(cx).content.trim().to_owned();
 
         if let Some(conflict) = self.identity_conflict(cx) {
-            let heading = if conflict.hand_edited {
-                "This repository's local commit identity was changed outside SOCode. Choose which identity to keep:"
+            let (heading, keep_title) = if conflict.existing.is_inherited() {
+                (
+                    "Commits in this repository currently use your global Git identity. Choose which identity to use:",
+                    "Keep current identity",
+                )
+            } else if conflict.hand_edited {
+                (
+                    "This repository's local commit identity was changed outside SOCode. Choose which identity to keep:",
+                    "Keep existing repository identity",
+                )
             } else {
-                "This repository already has a different local commit identity. Choose which identity to keep:"
+                (
+                    "This repository already has a different local commit identity. Choose which identity to keep:",
+                    "Keep existing repository identity",
+                )
             };
             let account_summary = if current_email.is_empty() {
                 format!("{name} (enter an email below)")
@@ -1263,7 +1297,7 @@ impl Page {
                         .child(
                             Self::identity_choice_row(
                                 "github-identity-keep-existing",
-                                "Keep existing repository identity",
+                                keep_title,
                                 conflict.existing.display_summary(),
                                 self.conflict_choice == ExistingIdentityPolicy::KeepExisting,
                             )
@@ -1855,6 +1889,7 @@ impl Render for Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use socode_core::github_auth::LocalCommitIdentity;
 
     #[test]
     fn sync_saved_loads_non_secret_project_accounts_and_clears_removed_ones() {
@@ -2039,6 +2074,7 @@ mod tests {
         project: String,
         value: Option<serde_json::Value>,
         loaded: Loaded,
+        git_config_env: GitConfigEnv,
         cx: &mut Context<Page>,
     ) -> Page {
         let page = PageContext {
@@ -2051,9 +2087,10 @@ mod tests {
         };
         let mut this = Page::new(page, cx);
         // Cancel the real background `gh` probe and inject synthetic state so
-        // tests never touch the user's real GitHub CLI configuration.
+        // tests never touch the user's real GitHub CLI or global Git config.
         this.probe_task = None;
         this.loading = false;
+        this.git_config_env = git_config_env;
         this.loaded = Some(loaded);
         let default_email = this.default_email_for_pending();
         this.set_email_text(default_email, cx);
@@ -2071,6 +2108,7 @@ mod tests {
         init_isolated_repo(&repo, None);
 
         let alice = fake_account("alice", 101, Some("Alice Example"), None);
+        let empty_git_env = GitConfigEnv::isolated_empty();
         let loaded = Loaded {
             list: AccountList {
                 gh_installed: true,
@@ -2081,11 +2119,19 @@ mod tests {
                 is_git_repo: true,
                 remotes: Vec::new(),
             },
-            local_identity: LocalCommitIdentity::default(),
-            local_identity_error: None,
+            effective_identity: EffectiveCommitIdentity::default(),
+            identity_error: None,
         };
         let project = repo.to_string_lossy().into_owned();
-        let window = cx.add_window(|_, cx| test_page(project.clone(), None, loaded.clone(), cx));
+        let window = cx.add_window(|_, cx| {
+            test_page(
+                project.clone(),
+                None,
+                loaded.clone(),
+                empty_git_env.clone(),
+                cx,
+            )
+        });
 
         // 1. Selecting an account leaves it pending without touching git config.
         window
@@ -2144,7 +2190,11 @@ mod tests {
             Some(("Existing Author", "existing@example.invalid")),
         );
         let loaded_conflict = Loaded {
-            local_identity: github_auth::read_local_commit_identity(&repo_conflict).unwrap(),
+            effective_identity: github_auth::read_effective_commit_identity_in(
+                &empty_git_env,
+                &repo_conflict,
+            )
+            .unwrap(),
             ..loaded.clone()
         };
         let conflict_window = cx.add_window(|_, cx| {
@@ -2152,6 +2202,7 @@ mod tests {
                 repo_conflict.to_string_lossy().into_owned(),
                 None,
                 loaded_conflict,
+                empty_git_env.clone(),
                 cx,
             )
         });
@@ -2163,7 +2214,11 @@ mod tests {
                     .identity_conflict(cx)
                     .expect("conflict should be shown");
                 assert!(!conflict.hand_edited);
-                assert_eq!(conflict.existing.name.as_deref(), Some("Existing Author"));
+                assert!(conflict.existing.is_local());
+                assert_eq!(
+                    conflict.existing.identity.name.as_deref(),
+                    Some("Existing Author")
+                );
             })
             .unwrap();
         conflict_window
@@ -2213,12 +2268,160 @@ mod tests {
                     page.loaded
                         .as_ref()
                         .unwrap()
-                        .local_identity
+                        .effective_identity
+                        .identity
                         .email
                         .as_deref(),
                     Some("alice+verified@example.invalid")
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn dialog_shows_choice_for_global_identity_with_keep_default_and_writes_on_replace_or_match(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let global_cfg = dir.path().join("global.gitconfig");
+        std::fs::write(
+            &global_cfg,
+            "[user]\n\tname = Work Dev\n\temail = work@corp.invalid\n",
+        )
+        .unwrap();
+        let global_before = std::fs::read_to_string(&global_cfg).unwrap();
+        let global_env = GitConfigEnv::isolated_global(global_cfg.clone());
+
+        let repo = dir.path().join("work-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_isolated_repo(&repo, None);
+
+        let alice = fake_account("alice", 101, Some("Alice Example"), None);
+        let work_match = fake_account("work-dev", 202, Some("Work Dev"), Some("work@corp.invalid"));
+        let loaded = Loaded {
+            list: AccountList {
+                gh_installed: true,
+                accounts: vec![alice.clone(), work_match.clone()],
+                error: None,
+            },
+            remotes: ProjectRemoteDiagnostics {
+                is_git_repo: true,
+                remotes: Vec::new(),
+            },
+            effective_identity: github_auth::read_effective_commit_identity_in(&global_env, &repo)
+                .unwrap(),
+            identity_error: None,
+        };
+        assert!(loaded.effective_identity.is_inherited());
+
+        let window = cx.add_window(|_, cx| {
+            test_page(
+                repo.to_string_lossy().into_owned(),
+                None,
+                loaded.clone(),
+                global_env.clone(),
+                cx,
+            )
+        });
+
+        // 1. Selecting an account with a different identity shows a global conflict defaulting to KeepExisting.
+        window
+            .update(cx, |page, _, cx| {
+                page.select_pending(Some(alice.reference()), cx);
+                assert_eq!(page.conflict_choice, ExistingIdentityPolicy::KeepExisting);
+                let conflict = page
+                    .identity_conflict(cx)
+                    .expect("conflict should be shown for different global identity");
+                assert!(conflict.existing.is_inherited());
+                assert!(!conflict.hand_edited);
+                assert_eq!(
+                    conflict.existing.display_summary(),
+                    "Work Dev <work@corp.invalid>"
+                );
+            })
+            .unwrap();
+
+        // 2. Saving with the default KeepExisting writes nothing locally and reports the kept global identity.
+        window
+            .update(cx, |page, window, cx| page.save(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            github_auth::read_local_commit_identity(&repo)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(std::fs::read_to_string(&global_cfg).unwrap(), global_before);
+        window
+            .update(cx, |page, _, cx| {
+                assert_eq!(
+                    page.saved.as_ref().and_then(|s| s.commit_identity.as_ref()),
+                    None
+                );
+                let (is_error, notice) = page.notice.as_ref().expect("save notice expected");
+                assert!(!*is_error);
+                assert!(
+                    notice.contains("Work Dev <work@corp.invalid>"),
+                    "expected kept global identity in notice, got: {notice}"
+                );
+                assert!(!page.has_unsaved_changes(cx));
+
+                // 3. Explicitly choosing "Use account identity" marks unsaved and writes local config on Save.
+                page.conflict_choice = ExistingIdentityPolicy::ReplaceExisting;
+                assert!(page.has_unsaved_changes(cx));
+            })
+            .unwrap();
+        window
+            .update(cx, |page, window, cx| page.save(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            github_auth::read_local_commit_identity(&repo).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Alice Example".into()),
+                email: Some("101+alice@users.noreply.github.com".into()),
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&global_cfg).unwrap(), global_before);
+
+        // 4. When the global identity already equals the account identity, no conflict is shown and Save writes it.
+        let matching_repo = dir.path().join("matching-repo");
+        std::fs::create_dir_all(&matching_repo).unwrap();
+        init_isolated_repo(&matching_repo, None);
+        let matching_loaded = Loaded {
+            effective_identity: github_auth::read_effective_commit_identity_in(
+                &global_env,
+                &matching_repo,
+            )
+            .unwrap(),
+            ..loaded
+        };
+        let matching_window = cx.add_window(|_, cx| {
+            test_page(
+                matching_repo.to_string_lossy().into_owned(),
+                None,
+                matching_loaded,
+                global_env.clone(),
+                cx,
+            )
+        });
+        matching_window
+            .update(cx, |page, _, cx| {
+                page.select_pending(Some(work_match.reference()), cx);
+                assert!(page.identity_conflict(cx).is_none());
+            })
+            .unwrap();
+        matching_window
+            .update(cx, |page, window, cx| page.save(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            github_auth::read_local_commit_identity(&matching_repo).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Work Dev".into()),
+                email: Some("work@corp.invalid".into()),
+            }
+        );
     }
 }

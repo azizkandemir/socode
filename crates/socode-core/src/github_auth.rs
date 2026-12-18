@@ -253,16 +253,124 @@ impl LocalCommitIdentity {
             (None, None) => "Not set locally".to_owned(),
         }
     }
+
+    pub fn display_inherited_summary(&self) -> String {
+        match (self.name.as_deref(), self.email.as_deref()) {
+            (Some(name), Some(email)) => format!("{name} <{email}>"),
+            (Some(name), None) => format!("{name} (email not set)"),
+            (None, Some(email)) => format!("<{email}> (name not set)"),
+            (None, None) => "Not set".to_owned(),
+        }
+    }
+}
+
+/// Where a repository's effective Git commit identity comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitIdentitySource {
+    /// Set directly in the repository's `.git/config` (`git config --local`).
+    Local,
+    /// Resolved from Git configuration outside the repository (global, system, `includeIf`).
+    Inherited,
+}
+
+/// The Git commit identity currently in effect for a repository's main
+/// checkout, along with whether it comes from repository-local configuration
+/// or from Git configuration outside the repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveCommitIdentity {
+    pub identity: LocalCommitIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CommitIdentitySource>,
+}
+
+impl EffectiveCommitIdentity {
+    pub fn is_empty(&self) -> bool {
+        self.identity.is_empty()
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.source == Some(CommitIdentitySource::Local)
+    }
+
+    pub fn is_inherited(&self) -> bool {
+        self.source == Some(CommitIdentitySource::Inherited)
+    }
+
+    pub fn local_identity(&self) -> LocalCommitIdentity {
+        if self.is_local() {
+            self.identity.clone()
+        } else {
+            LocalCommitIdentity::default()
+        }
+    }
+
+    pub fn matches(&self, expected: &CommitIdentity) -> bool {
+        self.identity.matches(expected)
+    }
+
+    pub fn display_summary(&self) -> String {
+        match self.source {
+            Some(CommitIdentitySource::Local) => self.identity.display_summary(),
+            Some(CommitIdentitySource::Inherited) => self.identity.display_inherited_summary(),
+            None => "Not set".to_owned(),
+        }
+    }
+}
+
+/// How Git configuration reads resolve global and system config files.
+/// Production uses Git's normal lookup; tests pass an isolated
+/// `GIT_CONFIG_GLOBAL` file and `GIT_CONFIG_NOSYSTEM=1` so they never depend
+/// on the developer's real Git configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitConfigEnv {
+    pub global_config: Option<PathBuf>,
+    pub no_system: bool,
+}
+
+impl GitConfigEnv {
+    /// Isolated environment with system config disabled and an empty global
+    /// config (`/dev/null` on Unix, `NUL` on Windows).
+    pub fn isolated_empty() -> Self {
+        Self {
+            global_config: Some(PathBuf::from(if cfg!(windows) {
+                "NUL"
+            } else {
+                "/dev/null"
+            })),
+            no_system: true,
+        }
+    }
+
+    /// Isolated environment using only `global_config` as `GIT_CONFIG_GLOBAL`
+    /// with system config disabled.
+    pub fn isolated_global(global_config: PathBuf) -> Self {
+        Self {
+            global_config: Some(global_config),
+            no_system: true,
+        }
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        if self.no_system {
+            cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+        }
+        if let Some(global) = &self.global_config {
+            cmd.env("GIT_CONFIG_GLOBAL", global);
+        }
+    }
 }
 
 /// How [`apply_project_commit_identity`] handles a repository that already has
-/// a different repository-local commit identity not written by the previous
+/// a different commit identity in effect (repository-local or inherited from
+/// Git configuration outside the repository) not written by the previous
 /// account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExistingIdentityPolicy {
-    /// Leave an existing or hand-edited repository-local identity untouched.
+    /// Leave an existing, hand-edited, or inherited identity untouched.
     KeepExisting,
-    /// Replace the existing repository-local identity after explicit user confirmation.
+    /// Write the account's repository-local identity after explicit user confirmation.
     ReplaceExisting,
 }
 
@@ -277,6 +385,9 @@ pub enum CommitIdentityOutcome {
     KeptExisting(LocalCommitIdentity),
     /// Left a hand-edited repository-local identity untouched.
     KeptHandEdited(LocalCommitIdentity),
+    /// Left an effective Git identity from outside the repository untouched
+    /// (wrote nothing to repository-local config).
+    KeptInherited(LocalCommitIdentity),
     /// No local identity needed to be written or removed.
     Unchanged,
 }
@@ -1444,6 +1555,38 @@ pub fn read_local_commit_identity(dir: &Path) -> Result<LocalCommitIdentity, Str
     Ok(LocalCommitIdentity { name, email })
 }
 
+/// Reads the commit identity currently in effect in the main checkout of `dir`:
+/// the repository-local value when set, otherwise what `git config --get`
+/// resolves there (global, system, and `includeIf` included). Read-only.
+pub fn read_effective_commit_identity(dir: &Path) -> Result<EffectiveCommitIdentity, String> {
+    read_effective_commit_identity_in(&GitConfigEnv::default(), dir)
+}
+
+/// Injectable variant of [`read_effective_commit_identity`] for tests.
+pub fn read_effective_commit_identity_in(
+    env: &GitConfigEnv,
+    dir: &Path,
+) -> Result<EffectiveCommitIdentity, String> {
+    let root = canonical_project_root(dir);
+    let local = read_local_commit_identity(&root)?;
+    if !local.is_empty() {
+        return Ok(EffectiveCommitIdentity {
+            identity: local,
+            source: Some(CommitIdentitySource::Local),
+        });
+    }
+    let name = git_effective_config_get(env, &root, "user.name")?;
+    let email = git_effective_config_get(env, &root, "user.email")?;
+    let inherited = LocalCommitIdentity { name, email };
+    if !inherited.is_empty() {
+        return Ok(EffectiveCommitIdentity {
+            identity: inherited,
+            source: Some(CommitIdentitySource::Inherited),
+        });
+    }
+    Ok(EffectiveCommitIdentity::default())
+}
+
 /// Sets repository-local `user.name` and `user.email` in the main checkout of
 /// `dir` through `git config --local`. Never touches global or system config
 /// and never enables `extensions.worktreeConfig`.
@@ -1470,10 +1613,11 @@ pub fn remove_local_commit_identity(dir: &Path) -> Result<(), String> {
 /// Applies or clears the repository-local commit identity for a project in its
 /// main checkout:
 ///
-/// - When `desired` is `Some(target)`: writes `target` if the repository has no
-///   local identity, already matches `target`, still matches
-///   `previous_remembered`, or `policy` is `ReplaceExisting`. Otherwise leaves
-///   the existing/hand-edited identity untouched.
+/// - When `desired` is `Some(target)`: writes `target` locally if no commit
+///   identity is in effect, the effective identity already matches `target`,
+///   the repository-local identity still matches `previous_remembered`, or
+///   `policy` is `ReplaceExisting`. Otherwise leaves the repository untouched
+///   and reports the kept local, hand-edited, or inherited identity.
 /// - When `desired` is `None`: removes the repository-local `user.name` and
 ///   `user.email` only if they still match `previous_remembered`. Otherwise
 ///   leaves any local identity untouched.
@@ -1483,15 +1627,31 @@ pub fn apply_project_commit_identity(
     desired: Option<&CommitIdentity>,
     policy: ExistingIdentityPolicy,
 ) -> Result<CommitIdentityOutcome, String> {
+    apply_project_commit_identity_in(
+        &GitConfigEnv::default(),
+        dir,
+        previous_remembered,
+        desired,
+        policy,
+    )
+}
+
+/// Injectable variant of [`apply_project_commit_identity`] for tests.
+pub fn apply_project_commit_identity_in(
+    env: &GitConfigEnv,
+    dir: &Path,
+    previous_remembered: Option<&CommitIdentity>,
+    desired: Option<&CommitIdentity>,
+    policy: ExistingIdentityPolicy,
+) -> Result<CommitIdentityOutcome, String> {
     let root = canonical_project_root(dir);
-    let local = read_local_commit_identity(&root)?;
-    let matches_previous = previous_remembered.is_some_and(|prev| local.matches(prev));
     match desired {
         None => {
+            let local = read_local_commit_identity(&root)?;
             if local.is_empty() {
                 return Ok(CommitIdentityOutcome::Unchanged);
             }
-            if matches_previous {
+            if previous_remembered.is_some_and(|prev| local.matches(prev)) {
                 if let Some(prev) = previous_remembered {
                     remove_local_commit_identity(&root)?;
                     return Ok(CommitIdentityOutcome::Removed(prev.clone()));
@@ -1505,13 +1665,19 @@ pub fn apply_project_commit_identity(
         }
         Some(target) => {
             let target = target.clone().normalized()?;
-            if local.is_empty()
-                || local.matches(&target)
+            let effective = read_effective_commit_identity_in(env, &root)?;
+            let local = effective.local_identity();
+            let matches_previous = previous_remembered.is_some_and(|prev| local.matches(prev));
+            if effective.is_empty()
+                || effective.matches(&target)
                 || matches_previous
                 || policy == ExistingIdentityPolicy::ReplaceExisting
             {
                 let written = write_local_commit_identity(&root, &target)?;
                 return Ok(CommitIdentityOutcome::Written(written));
+            }
+            if effective.is_inherited() {
+                return Ok(CommitIdentityOutcome::KeptInherited(effective.identity));
             }
             if previous_remembered.is_some() {
                 Ok(CommitIdentityOutcome::KeptHandEdited(local))
@@ -1520,6 +1686,32 @@ pub fn apply_project_commit_identity(
             }
         }
     }
+}
+
+fn git_effective_config_get(
+    env: &GitConfigEnv,
+    root: &Path,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let mut cmd = crate::scm::git_cmd();
+    cmd.arg("--no-pager")
+        .arg("-C")
+        .arg(root)
+        .args(["config", "--get", key])
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    env.apply(&mut cmd);
+    let output = crate::process::output(&mut cmd).map_err(|e| e.to_string())?;
+    if output.status.success() {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        return Ok((!value.is_empty()).then_some(value));
+    }
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    Err(git_error_message(
+        &output,
+        &format!("git config --get {key}"),
+    ))
 }
 
 fn git_local_config_get(root: &Path, key: &str) -> Result<Option<String>, String> {
@@ -2287,7 +2479,8 @@ exit 1
             name: "Work Account".into(),
             email: "77+work-acct@users.noreply.github.com".into(),
         };
-        let outcome = apply_project_commit_identity(
+        let outcome = apply_project_commit_identity_in(
+            &GitConfigEnv::isolated_empty(),
             &external_wt,
             None,
             Some(&identity),
@@ -3012,6 +3205,7 @@ exit 1
         }
 
         // Profile name + public email.
+        let empty_git_env = GitConfigEnv::isolated_empty();
         let alice_res = alice.resolved_commit_identity();
         let alice_id = CommitIdentity {
             name: alice_res.name.clone(),
@@ -3019,7 +3213,8 @@ exit 1
         };
         assert_eq!(alice_res.email_source, CommitEmailSource::PublicProfile);
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo_a,
                 None,
                 Some(&alice_id),
@@ -3044,7 +3239,8 @@ exit 1
         };
         assert_eq!(bob_res.email_source, CommitEmailSource::GitHubNoreply);
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo_b,
                 None,
                 Some(&bob_id),
@@ -3069,7 +3265,8 @@ exit 1
         };
         assert_eq!(corp_res.email_source, CommitEmailSource::EnterpriseNoreply);
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo_c,
                 None,
                 Some(&corp_id),
@@ -3104,7 +3301,9 @@ exit 1
         };
 
         // Without explicit confirmation, the existing local identity is preserved.
-        let outcome = apply_project_commit_identity(
+        let empty_git_env = GitConfigEnv::isolated_empty();
+        let outcome = apply_project_commit_identity_in(
+            &empty_git_env,
             &repo,
             None,
             Some(&account_id),
@@ -3127,7 +3326,8 @@ exit 1
         );
 
         // Explicit choice to use the account's identity replaces it.
-        let replaced = apply_project_commit_identity(
+        let replaced = apply_project_commit_identity_in(
+            &empty_git_env,
             &repo,
             None,
             Some(&account_id),
@@ -3161,8 +3361,10 @@ exit 1
         };
 
         // 1. Initial selection writes Account A.
+        let empty_git_env = GitConfigEnv::isolated_empty();
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo,
                 None,
                 Some(&acct_a),
@@ -3174,7 +3376,8 @@ exit 1
 
         // 2. Switching to Account B replaces Account A because local still matches A.
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo,
                 Some(&acct_a),
                 Some(&acct_b),
@@ -3193,7 +3396,8 @@ exit 1
 
         // 3. Clearing removes both repository-local values when they still match B.
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo,
                 Some(&acct_b),
                 None,
@@ -3206,7 +3410,8 @@ exit 1
 
         // 4. Select Account A again, then hand-edit user.email in Git directly.
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo,
                 None,
                 Some(&acct_a),
@@ -3227,7 +3432,8 @@ exit 1
 
         // Switching without explicit replace leaves the hand-edited identity alone.
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo,
                 Some(&acct_a),
                 Some(&acct_b),
@@ -3240,7 +3446,8 @@ exit 1
 
         // Clearing also leaves the hand-edited identity alone.
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &empty_git_env,
                 &repo,
                 Some(&acct_a),
                 None,
@@ -3304,11 +3511,12 @@ exit 1
             email: "101+personal@users.noreply.github.com".into(),
         };
         assert_eq!(
-            apply_project_commit_identity(
+            apply_project_commit_identity_in(
+                &GitConfigEnv::isolated_global(global_cfg.clone()),
                 &main_repo,
                 None,
                 Some(&personal),
-                ExistingIdentityPolicy::KeepExisting,
+                ExistingIdentityPolicy::ReplaceExisting,
             )
             .unwrap(),
             CommitIdentityOutcome::Written(personal)
@@ -3467,5 +3675,212 @@ exit 1
                 || err.to_ascii_lowercase().contains("--local"),
             "expected Git's repository error message, got: {err}"
         );
+    }
+
+    #[test]
+    fn commit_identity_does_not_silently_replace_inherited_global_or_include_if_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("work-repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_temp_git_repo_with_identity(&repo, "https://github.com/corp/work-repo.git", None);
+
+        let global_cfg = dir.path().join("global.gitconfig");
+        fs::write(
+            &global_cfg,
+            "[user]\n\tname = Work Dev\n\temail = work@corp.invalid\n",
+        )
+        .unwrap();
+        let global_before = fs::read_to_string(&global_cfg).unwrap();
+        let global_env = GitConfigEnv::isolated_global(global_cfg.clone());
+
+        // Effective read identifies the inherited global identity while local remains empty.
+        let effective = read_effective_commit_identity_in(&global_env, &repo).unwrap();
+        assert_eq!(
+            effective,
+            EffectiveCommitIdentity {
+                identity: LocalCommitIdentity {
+                    name: Some("Work Dev".into()),
+                    email: Some("work@corp.invalid".into()),
+                },
+                source: Some(CommitIdentitySource::Inherited),
+            }
+        );
+
+        let noreply = CommitIdentity {
+            name: "Work Dev".into(),
+            email: "42+work-dev@users.noreply.github.com".into(),
+        };
+
+        // 1. No local identity + different global identity + KeepExisting:
+        //    writes nothing locally and reports the kept inherited identity.
+        let kept = apply_project_commit_identity_in(
+            &global_env,
+            &repo,
+            None,
+            Some(&noreply),
+            ExistingIdentityPolicy::KeepExisting,
+        )
+        .unwrap();
+        assert_eq!(
+            kept,
+            CommitIdentityOutcome::KeptInherited(LocalCommitIdentity {
+                name: Some("Work Dev".into()),
+                email: Some("work@corp.invalid".into()),
+            })
+        );
+        assert!(read_local_commit_identity(&repo).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&global_cfg).unwrap(), global_before);
+
+        // Because nothing was written locally, later changes to global config still apply.
+        fs::write(
+            &global_cfg,
+            "[user]\n\tname = Work Dev\n\temail = work-new@corp.invalid\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_effective_commit_identity_in(&global_env, &repo).unwrap(),
+            EffectiveCommitIdentity {
+                identity: LocalCommitIdentity {
+                    name: Some("Work Dev".into()),
+                    email: Some("work-new@corp.invalid".into()),
+                },
+                source: Some(CommitIdentitySource::Inherited),
+            }
+        );
+
+        // 2. Same repo + different global identity + ReplaceExisting:
+        //    writes repository-local identity without touching global config.
+        let global_updated = fs::read_to_string(&global_cfg).unwrap();
+        let replaced = apply_project_commit_identity_in(
+            &global_env,
+            &repo,
+            None,
+            Some(&noreply),
+            ExistingIdentityPolicy::ReplaceExisting,
+        )
+        .unwrap();
+        assert_eq!(replaced, CommitIdentityOutcome::Written(noreply.clone()));
+        assert_eq!(
+            read_local_commit_identity(&repo).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Work Dev".into()),
+                email: Some("42+work-dev@users.noreply.github.com".into()),
+            }
+        );
+        assert_eq!(fs::read_to_string(&global_cfg).unwrap(), global_updated);
+
+        // 3. No local identity + global identity equal to account identity:
+        //    writes repository-local identity without requiring ReplaceExisting.
+        let matching_repo = dir.path().join("matching-repo");
+        fs::create_dir_all(&matching_repo).unwrap();
+        init_temp_git_repo_with_identity(
+            &matching_repo,
+            "https://github.com/corp/matching.git",
+            None,
+        );
+        let matching_target = CommitIdentity {
+            name: "Work Dev".into(),
+            email: "work-new@corp.invalid".into(),
+        };
+        assert_eq!(
+            apply_project_commit_identity_in(
+                &global_env,
+                &matching_repo,
+                None,
+                Some(&matching_target),
+                ExistingIdentityPolicy::KeepExisting,
+            )
+            .unwrap(),
+            CommitIdentityOutcome::Written(matching_target)
+        );
+        assert_eq!(
+            read_local_commit_identity(&matching_repo).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Work Dev".into()),
+                email: Some("work-new@corp.invalid".into()),
+            }
+        );
+
+        // 4. No local identity and no global/system identity anywhere:
+        //    writes repository-local identity as before.
+        let empty_repo = dir.path().join("empty-repo");
+        fs::create_dir_all(&empty_repo).unwrap();
+        init_temp_git_repo_with_identity(&empty_repo, "https://github.com/acme/empty.git", None);
+        let empty_env = GitConfigEnv::isolated_empty();
+        assert!(read_effective_commit_identity_in(&empty_env, &empty_repo)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            apply_project_commit_identity_in(
+                &empty_env,
+                &empty_repo,
+                None,
+                Some(&noreply),
+                ExistingIdentityPolicy::KeepExisting,
+            )
+            .unwrap(),
+            CommitIdentityOutcome::Written(noreply.clone())
+        );
+        assert_eq!(
+            read_local_commit_identity(&empty_repo).unwrap(),
+            LocalCommitIdentity {
+                name: Some("Work Dev".into()),
+                email: Some("42+work-dev@users.noreply.github.com".into()),
+            }
+        );
+
+        // 5. includeIf in global config resolves against the repository's main checkout
+        //    (including when invoked from an external linked worktree).
+        let inc_repo = dir.path().join("include-if-repo");
+        fs::create_dir_all(&inc_repo).unwrap();
+        init_temp_git_repo_with_identity(&inc_repo, "https://github.com/corp/inc.git", None);
+        let external_parent = tempfile::tempdir().unwrap();
+        let external_wt = external_parent.path().join("external-wt");
+        run_isolated_git(
+            &inc_repo,
+            None,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic/include-if",
+                external_wt.to_str().unwrap(),
+            ],
+        );
+        let inc_override = dir.path().join("work-override.gitconfig");
+        fs::write(
+            &inc_override,
+            "[user]\n\tname = Conditional Work\n\temail = cond@corp.invalid\n",
+        )
+        .unwrap();
+        let canonical_inc = fs::canonicalize(&inc_repo).unwrap();
+        let inc_global = dir.path().join("include-if-global.gitconfig");
+        fs::write(
+            &inc_global,
+            format!(
+                "[user]\n\tname = Fallback Global\n\temail = fallback@example.invalid\n\
+                 [includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
+                canonical_inc.to_string_lossy().replace('\\', "/"),
+                inc_override.to_string_lossy().replace('\\', "/"),
+            ),
+        )
+        .unwrap();
+        let inc_env = GitConfigEnv::isolated_global(inc_global);
+        let inc_kept = apply_project_commit_identity_in(
+            &inc_env,
+            &external_wt,
+            None,
+            Some(&noreply),
+            ExistingIdentityPolicy::KeepExisting,
+        )
+        .unwrap();
+        assert_eq!(
+            inc_kept,
+            CommitIdentityOutcome::KeptInherited(LocalCommitIdentity {
+                name: Some("Conditional Work".into()),
+                email: Some("cond@corp.invalid".into()),
+            })
+        );
+        assert!(read_local_commit_identity(&inc_repo).unwrap().is_empty());
     }
 }
