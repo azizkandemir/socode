@@ -1103,7 +1103,9 @@ impl CommitForm {
                 let selected = self.selected.as_ref() == Some(&file.relative);
                 let name = basename(&file.relative).to_owned();
                 let tint = status_color(&file.status);
+                let selector_path = file.relative.clone();
                 base.pl(px(6. + 14. + depth as f32 * 14.))
+                    .debug_selector(move || format!("commit-row-file:{selector_path}"))
                     .aria_label(gpui::SharedString::from(file.relative.clone()))
                     .text_color(content(if selected { 1. } else { 0.8 }))
                     .when(selected, |d| d.bg(content(0.1)))

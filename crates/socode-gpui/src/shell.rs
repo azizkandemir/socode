@@ -2425,6 +2425,10 @@ impl Shell {
                     }
                 }
                 crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
+                    // Clicking a file in the Commit panel opens its preview tab
+                    // without taking keyboard focus away from the file list, so
+                    // list shortcuts (Git: Show Diff, ⌘⌥A, ⌘⌥Z) keep targeting it.
+                    let list_focus = window.focused(cx);
                     this.open_review_tab(
                         crate::review::ReviewTab::Changes {
                             cwd: cwd.clone(),
@@ -2435,6 +2439,9 @@ impl Shell {
                         window,
                         cx,
                     );
+                    if let Some(focus) = list_focus {
+                        window.focus(&focus, cx);
+                    }
                 }
             },
         ));
