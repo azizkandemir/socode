@@ -777,6 +777,7 @@ fn main() {
         history::bind(cx);
         diff_view::bind(cx);
         diff_window::bind(cx);
+        commit_form::bind(cx);
         fonts::init(cx);
         terminal::bind(cx);
         code_shell::register(cx);

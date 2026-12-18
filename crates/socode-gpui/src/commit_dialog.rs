@@ -130,10 +130,10 @@ impl CommitDialog {
         ));
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self
             .form
-            .update(cx, |form, cx| form.key(Surface::Dialog, event, window, cx))
+            .update(cx, |form, cx| form.key(Surface::Dialog, event, cx))
         {
             cx.stop_propagation();
             return;
@@ -429,11 +429,20 @@ impl Render for CommitDialog {
                 (width, height),
                 cx,
             ));
+        let mut key_context = gpui::KeyContext::default();
+        key_context.add("CommitDialog");
+        key_context.add(crate::commit_form::KEY_CONTEXT);
         div()
             .size_full()
             .child(dialog_resize::drag_listener(cx))
             .track_focus(&self.focus)
-            .key_context("CommitDialog")
+            .key_context(key_context)
+            .on_action(
+                cx.listener(|this, _: &crate::commit_form::ShowDiff, window, cx| {
+                    this.form
+                        .update(cx, |form, cx| form.show_selected_diff(window, cx));
+                }),
+            )
             .on_key_down(cx.listener(Self::key))
             .child(modal::overlay("commit-dialog", card, {
                 let weak = cx.weak_entity();

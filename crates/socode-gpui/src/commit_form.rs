@@ -18,8 +18,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, PromptLevel, Role, Stateful,
-    Subscription, Window, div, prelude::*, px, rgb, uniform_list,
+    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PromptLevel, Role, Stateful,
+    Subscription, Window, actions, div, prelude::*, px, rgb, uniform_list,
 };
 use socode_core::{
     provider::Kind,
@@ -36,6 +36,24 @@ use std::{
 
 /// One line of the file tree, in the panel and in the window alike.
 pub(crate) const ROW: f32 = 26.;
+
+pub(crate) const KEY_CONTEXT: &str = "CommitFileList";
+const SHOW_DIFF_COMMAND: &str = "Git: Show Diff";
+
+actions!(commit_form, [ShowDiff]);
+
+pub(crate) fn bind(cx: &mut App) {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([KeyBinding::new(
+        &format!("{modifier}-d"),
+        ShowDiff,
+        Some(KEY_CONTEXT),
+    )]);
+}
 
 const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
@@ -662,15 +680,20 @@ impl CommitForm {
         }
         if one_file {
             items.push(MenuItem::Separator);
-            items.push(
-                MenuAction::new("diff", "Show Diff")
-                    .shortcut(if cfg!(target_os = "macos") {
-                        "⌘⌥D"
-                    } else {
-                        "Ctrl+Alt+D"
-                    })
-                    .into(),
-            );
+            let show_diff_shortcut = cx
+                .try_global::<crate::settings::Preferences>()
+                .map(|prefs| crate::settings::command_shortcut(prefs, SHOW_DIFF_COMMAND))
+                .unwrap_or_else(|| {
+                    crate::settings::command_shortcut(
+                        &crate::settings::Preferences::default(),
+                        SHOW_DIFF_COMMAND,
+                    )
+                });
+            let mut diff = MenuAction::new("diff", "Show Diff");
+            if let Some(shortcut) = show_diff_shortcut {
+                diff = diff.shortcut(shortcut);
+            }
+            items.push(diff.into());
             items.push(MenuAction::new("jump", "Jump to Source").into());
             items.push(MenuAction::new("copy-path", "Copy Path").into());
             items.push(MenuAction::new("copy-relative", "Copy Relative Path").into());
@@ -893,6 +916,17 @@ impl CommitForm {
         cx.notify();
     }
 
+    fn selected_index(&self) -> Option<usize> {
+        let file = self.selected.as_ref()?;
+        self.files.iter().position(|f| &f.relative == file)
+    }
+
+    pub(crate) fn show_selected_diff(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_index() {
+            self.open_diff_window(ix, window, cx);
+        }
+    }
+
     fn open_diff_window(&self, ix: usize, window: &Window, cx: &mut Context<Self>) {
         if self.cwd.is_empty() {
             return;
@@ -903,13 +937,12 @@ impl CommitForm {
         crate::diff_window::open(self.cwd.clone(), file.relative.clone(), window, cx);
     }
 
-    /// ⌘⌥A, ⌘⌥D, ⌘⌥Z and Escape over a confirmation, on the selected file.
+    /// ⌘⌥A, ⌘⌥Z and Escape over a confirmation, on the selected file.
     /// Returns whether the key was used.
     pub(crate) fn key(
         &mut self,
         surface: Surface,
         event: &KeyDownEvent,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &event.keystroke;
@@ -921,16 +954,11 @@ impl CommitForm {
         if !(keys.modifiers.secondary() && keys.modifiers.alt) {
             return false;
         }
-        let Some(ix) = self
-            .selected
-            .as_ref()
-            .and_then(|file| self.files.iter().position(|f| &f.relative == file))
-        else {
+        let Some(ix) = self.selected_index() else {
             return false;
         };
         match keys.key.as_str() {
             "a" => self.add_to_git(&[ix], cx),
-            "d" => self.open_diff_window(ix, window, cx),
             "z" => self.ask_rollback(surface, &[ix], is_untracked(&self.files[ix]), cx),
             _ => return false,
         }
@@ -1785,14 +1813,96 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    fn diff_windows(
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<gpui::WindowHandle<crate::diff_window::DiffWindow>> {
+        cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|w| w.downcast::<crate::diff_window::DiffWindow>())
+                .collect()
+        })
+    }
+
+    fn default_show_diff_key() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "cmd-d"
+        } else {
+            "ctrl-d"
+        }
+    }
+
+    fn show_diff_menu_shortcut(form: &CommitForm, cx: &App) -> Option<String> {
+        form.menu
+            .as_ref()
+            .expect("menu open")
+            .menu
+            .read(cx)
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Action(action) if action.id.as_ref() == "diff" => {
+                    action.shortcut.as_ref().map(|s| s.to_string())
+                }
+                _ => None,
+            })
+    }
+
+    struct WorkspaceHost {
+        focus: gpui::FocusHandle,
+        elsewhere: gpui::FocusHandle,
+        changes: Entity<crate::changes::Changes>,
+        dialog: Option<Entity<crate::commit_dialog::CommitDialog>>,
+        splits: usize,
+    }
+
+    impl Render for WorkspaceHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .key_context("Workspace")
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &crate::shell::SplitRight, _, _| {
+                    this.splits += 1;
+                }))
+                .child(div().id("elsewhere").track_focus(&self.elsewhere))
+                .child(self.changes.clone())
+                .children(self.dialog.clone())
+        }
+    }
+
+    fn open_workspace_host(
+        cx: &mut gpui::TestAppContext,
+        cwd: String,
+    ) -> gpui::WindowHandle<WorkspaceHost> {
+        cx.update(|cx| {
+            input::bind(cx);
+            bind(cx);
+            crate::shell::bind_keys(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(cwd, cx));
+                let changes = cx.new(|cx| crate::changes::Changes::new(git, window, cx));
+                cx.new(|cx| WorkspaceHost {
+                    focus: cx.focus_handle(),
+                    elsewhere: cx.focus_handle(),
+                    changes,
+                    dialog: None,
+                    splits: 0,
+                })
+            })
+            .unwrap()
+        })
+    }
+
     #[gpui::test]
-    fn cmd_option_d_opens_diff_window_and_existing_shortcuts_still_work(
+    fn show_diff_default_shortcut_opens_diff_window_and_legacy_cmd_option_d_does_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = repo();
-        let window = open(cx, dir.path().to_string_lossy().to_string());
+        let cwd = dir.path().to_string_lossy().to_string();
+        let window = open_workspace_host(cx, cwd.clone());
         settle(cx);
-        let initial_windows = cx.update(|cx| cx.windows().len());
+
         let chord = |key: &str| KeyDownEvent {
             keystroke: gpui::Keystroke {
                 modifiers: gpui::Modifiers {
@@ -1807,38 +1917,271 @@ pub(crate) mod tests {
             is_held: false,
             prefer_character_input: false,
         };
+
+        // Focus the commit file list with a selected file and press Cmd+D (Ctrl+D off macOS).
         window
-            .update(cx, |form, window, cx| {
-                form.selected = Some("a.txt".into());
-                assert!(form.key(Surface::Panel, &chord("d"), window, cx));
-                assert!(form.key(Surface::Dialog, &chord("d"), window, cx));
-                assert!(form.key(Surface::Panel, &chord("z"), window, cx));
-                assert!(form.pending.is_some());
-                form.pending = None;
-                form.selected = Some("loose.txt".into());
-                assert!(form.key(Surface::Dialog, &chord("a"), window, cx));
-                assert_eq!(form.busy, Some("rollback"));
+            .update(cx, |host, window, cx| {
+                let focus = host.changes.read(cx).list_focus().clone();
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, _| form.selected = Some("a.txt".into()));
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), default_show_diff_key());
+        settle(cx);
+
+        let windows = diff_windows(cx);
+        assert_eq!(
+            windows.len(),
+            1,
+            "default Show Diff key must open one DiffWindow"
+        );
+        windows[0]
+            .update(cx, |diff_window, _, cx| {
+                let view = diff_window.diff_view().read(cx);
+                assert!(view.is_split());
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "a.txt");
+            })
+            .unwrap();
+
+        // With no file selected, the shortcut does nothing.
+        window
+            .update(cx, |host, window, cx| {
+                let focus = host.changes.read(cx).list_focus().clone();
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, _| form.selected = None);
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), default_show_diff_key());
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 1);
+
+        // Cmd+Option+D no longer does anything; Cmd+Option+Z and Cmd+Option+A still work.
+        let legacy_d = if cfg!(target_os = "macos") {
+            "cmd-alt-d"
+        } else {
+            "ctrl-alt-d"
+        };
+        window
+            .update(cx, |host, window, cx| {
+                let focus = host.changes.read(cx).list_focus().clone();
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, _| form.selected = Some("a.txt".into()));
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), legacy_d);
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 1, "Cmd+Option+D must open nothing");
+
+        window
+            .update(cx, |host, _, cx| {
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, cx| {
+                    form.selected = Some("a.txt".into());
+                    assert!(!form.key(Surface::Panel, &chord("d"), cx));
+                    assert!(form.key(Surface::Panel, &chord("z"), cx));
+                    assert!(form.pending.is_some());
+                    form.pending = None;
+                    form.selected = Some("loose.txt".into());
+                    assert!(form.key(Surface::Dialog, &chord("a"), cx));
+                    assert_eq!(form.busy, Some("rollback"));
+                });
             })
             .unwrap();
         settle(cx);
-        let diff_windows: Vec<gpui::WindowHandle<crate::diff_window::DiffWindow>> =
-            cx.update(|cx| {
-                cx.windows()
-                    .into_iter()
-                    .filter_map(|w| w.downcast::<crate::diff_window::DiffWindow>())
-                    .collect()
-            });
-        assert_eq!(cx.update(|cx| cx.windows().len()), initial_windows + 2);
-        assert_eq!(diff_windows.len(), 2);
-        for diff_window in diff_windows {
-            diff_window
-                .update(cx, |diff_window, _, cx| {
-                    let view = diff_window.diff_view().read(cx);
-                    assert!(view.is_split());
-                    assert_eq!(view.files().len(), 1);
-                    assert_eq!(view.files()[0].path, "a.txt");
-                })
-                .unwrap();
-        }
+        assert_eq!(diff_windows(cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn show_diff_outranks_split_right_in_commit_file_list_and_dialog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let window = open_workspace_host(cx, cwd);
+        settle(cx);
+
+        // Panel file list: Cmd+D opens the diff and does not split the pane.
+        window
+            .update(cx, |host, window, cx| {
+                let focus = host.changes.read(cx).list_focus().clone();
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, _| form.selected = Some("a.txt".into()));
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), default_show_diff_key());
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 1);
+        window
+            .update(cx, |host, _, _| assert_eq!(host.splits, 0))
+            .unwrap();
+
+        // Commit dialog: Cmd+D opens the diff and does not split the pane.
+        window
+            .update(cx, |host, window, cx| {
+                let form = host.changes.read(cx).form().clone();
+                let dialog = cx.new(|cx| crate::commit_dialog::CommitDialog::new(form, window, cx));
+                host.dialog = Some(dialog);
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), default_show_diff_key());
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 2);
+        window
+            .update(cx, |host, _, _| assert_eq!(host.splits, 0))
+            .unwrap();
+
+        // Elsewhere in Workspace: Cmd+D still splits the pane and opens no diff window.
+        window
+            .update(cx, |host, window, cx| {
+                host.dialog = None;
+                window.focus(&host.elsewhere, cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), default_show_diff_key());
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 2);
+        window
+            .update(cx, |host, _, _| assert_eq!(host.splits, 1))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn show_diff_override_and_disable_move_shortcut_and_update_menu_label(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let mut prefs = crate::settings::Preferences::default();
+        cx.update(|cx| cx.set_global(prefs.clone()));
+        let window = open_workspace_host(cx, cwd);
+        settle(cx);
+
+        let expected_default = if cfg!(target_os = "macos") {
+            "⌘D"
+        } else {
+            "Ctrl+D"
+        };
+        let custom_stroke = if cfg!(target_os = "macos") {
+            "cmd-shift-i"
+        } else {
+            "ctrl-shift-i"
+        };
+        let expected_custom = if cfg!(target_os = "macos") {
+            "⌘⇧I"
+        } else {
+            "Ctrl+Shift+I"
+        };
+
+        // Default menu label.
+        window
+            .update(cx, |host, window, cx| {
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, cx| {
+                    let row = row_of(form, "a.txt");
+                    form.open_menu(
+                        Surface::Panel,
+                        row,
+                        gpui::point(px(10.), px(10.)),
+                        window,
+                        cx,
+                    );
+                    assert_eq!(
+                        show_diff_menu_shortcut(form, cx).as_deref(),
+                        Some(expected_default)
+                    );
+                });
+            })
+            .unwrap();
+
+        // Rebind Git: Show Diff to Cmd+Shift+I (Ctrl+Shift+I off macOS).
+        prefs
+            .keybindings
+            .insert("Git: Show Diff".into(), Some(custom_stroke.into()));
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            crate::settings::apply_keybindings(&prefs, cx);
+        });
+
+        window
+            .update(cx, |host, window, cx| {
+                let focus = host.changes.read(cx).list_focus().clone();
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, cx| {
+                    form.selected = Some("a.txt".into());
+                    let row = row_of(form, "a.txt");
+                    form.open_menu(
+                        Surface::Panel,
+                        row,
+                        gpui::point(px(10.), px(10.)),
+                        window,
+                        cx,
+                    );
+                    assert_eq!(
+                        show_diff_menu_shortcut(form, cx).as_deref(),
+                        Some(expected_custom)
+                    );
+                    form.menu = None;
+                });
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+
+        // Old key (Cmd+D) no longer opens diff and falls back to SplitRight.
+        cx.simulate_keystrokes(window.into(), default_show_diff_key());
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 0);
+        window
+            .update(cx, |host, _, _| assert_eq!(host.splits, 1))
+            .unwrap();
+
+        // New key opens the diff window.
+        cx.simulate_keystrokes(window.into(), custom_stroke);
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 1);
+        window
+            .update(cx, |host, _, _| assert_eq!(host.splits, 1))
+            .unwrap();
+
+        // Disabled row removes the shortcut and the menu label.
+        prefs.keybindings.insert("Git: Show Diff".into(), None);
+        cx.update(|cx| {
+            cx.set_global(prefs.clone());
+            crate::settings::apply_keybindings(&prefs, cx);
+        });
+        window
+            .update(cx, |host, window, cx| {
+                let focus = host.changes.read(cx).list_focus().clone();
+                let form = host.changes.read(cx).form().clone();
+                form.update(cx, |form, cx| {
+                    let row = row_of(form, "a.txt");
+                    form.open_menu(
+                        Surface::Panel,
+                        row,
+                        gpui::point(px(10.), px(10.)),
+                        window,
+                        cx,
+                    );
+                    assert_eq!(show_diff_menu_shortcut(form, cx), None);
+                    form.menu = None;
+                });
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), custom_stroke);
+        settle(cx);
+        assert_eq!(diff_windows(cx).len(), 1);
     }
 }
