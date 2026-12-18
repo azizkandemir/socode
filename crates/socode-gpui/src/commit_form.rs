@@ -172,6 +172,7 @@ pub(crate) struct CommitForm {
     collapsed: HashSet<String>,
     pub(crate) rows: Vec<Row>,
     pub(crate) selected: Option<String>,
+    pub(crate) selection: HashSet<String>,
     pub(crate) message: Entity<Input>,
     /// The branch and HEAD the amend was turned on at; it lapses when they move.
     amend: Option<(Option<String>, Option<String>)>,
@@ -216,6 +217,7 @@ impl CommitForm {
             collapsed: HashSet::new(),
             rows: Vec::new(),
             selected: None,
+            selection: HashSet::new(),
             message,
             amend: None,
             generate_cancel: None,
@@ -276,6 +278,7 @@ impl CommitForm {
             self.known.clear();
             self.collapsed.clear();
             self.selected = None;
+            self.selection.clear();
             self.amend = None;
             self.error = None;
             self.pending = None;
@@ -306,12 +309,16 @@ impl CommitForm {
             }
         }
         self.known.retain(|path| present.contains(path));
+        self.selection.retain(|path| present.contains(path));
         if self
             .selected
             .as_ref()
             .is_some_and(|path| !present.contains(path))
         {
-            self.selected = None;
+            self.selected = files
+                .iter()
+                .find(|f| self.selection.contains(&f.relative))
+                .map(|f| f.relative.clone());
         }
         self.files = files;
         self.rebuild_rows();
@@ -354,12 +361,79 @@ impl CommitForm {
         self.rebuild_rows();
         cx.notify();
     }
+    fn visible_file_paths(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Tree(TreeRow::File { ix, .. }) => {
+                    self.files.get(*ix).map(|f| f.relative.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    /// Handles a click on a file row, respecting Cmd and Shift modifiers.
+    pub(crate) fn click_file(
+        &mut self,
+        ix: usize,
+        modifiers: gpui::Modifiers,
+        surface: Surface,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.files.get(ix).map(|f| f.relative.clone()) else {
+            return;
+        };
+        if modifiers.shift {
+            let visible = self.visible_file_paths();
+            let from = self
+                .selected
+                .as_deref()
+                .and_then(|s| visible.iter().position(|p| p == s));
+            let to = visible.iter().position(|p| p == &path);
+            if let (Some(from), Some(to)) = (from, to) {
+                let (lo, hi) = (from.min(to), from.max(to));
+                self.selection = visible[lo..=hi].iter().cloned().collect();
+                cx.notify();
+                return;
+            }
+            self.select(ix, surface, cx);
+            return;
+        }
+        if modifiers.platform || modifiers.secondary() {
+            if self.selection.remove(&path) {
+                if self.selected.as_deref() == Some(path.as_str()) {
+                    self.selected = self
+                        .visible_file_paths()
+                        .into_iter()
+                        .find(|p| self.selection.contains(p))
+                        .or_else(|| {
+                            self.files
+                                .iter()
+                                .find(|f| self.selection.contains(&f.relative))
+                                .map(|f| f.relative.clone())
+                        });
+                }
+            } else {
+                let was_empty = self.selection.is_empty();
+                self.selection.insert(path.clone());
+                if was_empty || self.selected.is_none() {
+                    self.selected = Some(path);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        self.select(ix, surface, cx);
+    }
     /// Picks a file: the surface it came from shows its diff.
     pub(crate) fn select(&mut self, ix: usize, surface: Surface, cx: &mut Context<Self>) {
         let Some(file) = self.files.get(ix) else {
             return;
         };
-        self.selected = Some(file.relative.clone());
+        let path = file.relative.clone();
+        self.selection.clear();
+        self.selection.insert(path.clone());
+        self.selected = Some(path);
         cx.emit(CommitFormEvent::Selected(surface));
         cx.notify();
     }
@@ -368,7 +442,10 @@ impl CommitForm {
         if self.selected.is_none()
             && let Some(file) = self.files.first()
         {
-            self.selected = Some(file.relative.clone());
+            let path = file.relative.clone();
+            self.selection.clear();
+            self.selection.insert(path.clone());
+            self.selected = Some(path);
             cx.notify();
         }
     }
@@ -1052,14 +1129,16 @@ impl CommitForm {
                 let Some(file) = self.files.get(file_ix) else {
                     return div().h(px(ROW)).into_any_element();
                 };
-                let selected = self.selected.as_ref() == Some(&file.relative);
+                let selected = self.selection.contains(&file.relative)
+                    || self.selected.as_ref() == Some(&file.relative);
                 let name = basename(&file.relative).to_owned();
                 let tint = status_color(&file.status);
                 base.pl(px(6. + 14. + depth as f32 * 14.))
                     .aria_label(gpui::SharedString::from(file.relative.clone()))
+                    .aria_selected(selected)
                     .text_color(content(if selected { 1. } else { 0.8 }))
                     .when(selected, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(content(0.06)))
+                    .when(!selected, |d| d.hover(|s| s.bg(content(0.06))))
                     .child(div().w(px(11.)).flex_shrink_0())
                     .child(check(self.state(&[file_ix]), vec![file_ix]))
                     .child(file_type_icon(&name, false, false, 14.))
@@ -1078,8 +1157,8 @@ impl CommitForm {
                         ))
                     })
                     .on_click(
-                        window.listener_for(form, move |this, _: &ClickEvent, _, cx| {
-                            this.select(file_ix, surface, cx)
+                        window.listener_for(form, move |this, event: &ClickEvent, _, cx| {
+                            this.click_file(file_ix, event.modifiers(), surface, cx)
                         }),
                     )
                     .into_any_element()
@@ -1674,6 +1753,228 @@ mod tests {
                     !form.checked.contains("b.txt"),
                     "an unchecked file stays unchecked"
                 );
+            })
+            .unwrap();
+    }
+
+    fn file_ix(form: &CommitForm, relative: &str) -> usize {
+        form.files
+            .iter()
+            .position(|f| f.relative == relative)
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn cmd_and_shift_click_select_several_files_in_row_order(cx: &mut gpui::TestAppContext) {
+        let dir = repo();
+        // Add a nested file so `rows` order (folders before root files) differs from `files` order.
+        std::fs::create_dir_all(dir.path().join("z_dir")).unwrap();
+        std::fs::write(dir.path().join("z_dir/nested.txt"), "n\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["add", "z_dir/nested.txt"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+
+        let selected_events = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counter = selected_events.clone();
+        cx.update(|cx| {
+            let entity = window.entity(cx).unwrap();
+            cx.subscribe(&entity, move |_, event: &CommitFormEvent, _| {
+                if matches!(event, CommitFormEvent::Selected(_)) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+            .detach();
+        });
+
+        let plain = gpui::Modifiers::none();
+        let cmd = gpui::Modifiers::command();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+
+        let (a, b, nested, loose) = window
+            .update(cx, |form, _, _| {
+                // In `rows`, folders come before root files in Changes: z_dir/nested.txt, a.txt, b.txt, then loose.txt.
+                assert!(row_of(form, "z_dir/nested.txt") < row_of(form, "a.txt"));
+                assert!(row_of(form, "a.txt") < row_of(form, "b.txt"));
+                assert!(row_of(form, "b.txt") < row_of(form, "loose.txt"));
+                (
+                    file_ix(form, "a.txt"),
+                    file_ix(form, "b.txt"),
+                    file_ix(form, "z_dir/nested.txt"),
+                    file_ix(form, "loose.txt"),
+                )
+            })
+            .unwrap();
+
+        // Shift+click with nothing selected behaves as a plain click.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(a, shift, Surface::Panel, cx);
+                assert_eq!(form.selected.as_deref(), Some("a.txt"));
+                assert_eq!(form.selection, HashSet::from(["a.txt".to_owned()]));
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 1);
+
+        // Cmd+click adds another file without emitting Selected or changing `selected`.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(b, cmd, Surface::Panel, cx);
+                assert_eq!(form.selected.as_deref(), Some("a.txt"));
+                assert_eq!(
+                    form.selection,
+                    HashSet::from(["a.txt".to_owned(), "b.txt".to_owned()])
+                );
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 1);
+
+        // Cmd+click on `selected` removes it and moves `selected` to another member.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(a, cmd, Surface::Panel, cx);
+                assert_eq!(form.selected.as_deref(), Some("b.txt"));
+                assert_eq!(form.selection, HashSet::from(["b.txt".to_owned()]));
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 1);
+
+        // Cmd+click on the last remaining file empties both.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(b, cmd, Surface::Panel, cx);
+                assert_eq!(form.selected, None);
+                assert!(form.selection.is_empty());
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 1);
+
+        // Cmd+click when empty sets `selected` too, without emitting Selected.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(nested, cmd, Surface::Panel, cx);
+                assert_eq!(form.selected.as_deref(), Some("z_dir/nested.txt"));
+                assert_eq!(
+                    form.selection,
+                    HashSet::from(["z_dir/nested.txt".to_owned()])
+                );
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 1);
+
+        // Shift+click selects every visible file row between `selected` and clicked in `rows` order.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(b, shift, Surface::Panel, cx);
+                assert_eq!(form.selected.as_deref(), Some("z_dir/nested.txt"));
+                assert_eq!(
+                    form.selection,
+                    HashSet::from([
+                        "z_dir/nested.txt".to_owned(),
+                        "a.txt".to_owned(),
+                        "b.txt".to_owned(),
+                    ])
+                );
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 1);
+
+        // Plain click resets the set to one file and emits Selected.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(loose, plain, Surface::Dialog, cx);
+                assert_eq!(form.selected.as_deref(), Some("loose.txt"));
+                assert_eq!(form.selection, HashSet::from(["loose.txt".to_owned()]));
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 2);
+
+        // Shift+click upwards replaces the set without emitting Selected.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(a, shift, Surface::Dialog, cx);
+                assert_eq!(form.selected.as_deref(), Some("loose.txt"));
+                assert_eq!(
+                    form.selection,
+                    HashSet::from([
+                        "a.txt".to_owned(),
+                        "b.txt".to_owned(),
+                        "loose.txt".to_owned()
+                    ])
+                );
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 2);
+
+        // Plain click again resets to one file and emits Selected.
+        window
+            .update(cx, |form, _, cx| {
+                form.click_file(b, plain, Surface::Panel, cx);
+                assert_eq!(form.selected.as_deref(), Some("b.txt"));
+                assert_eq!(form.selection, HashSet::from(["b.txt".to_owned()]));
+            })
+            .unwrap();
+        assert_eq!(selected_events.get(), 3);
+    }
+
+    #[gpui::test]
+    fn refresh_prunes_missing_files_from_selection_and_clears_on_project_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        let other = repo();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+
+        let cmd = gpui::Modifiers::command();
+        window
+            .update(cx, |form, _, cx| {
+                let a = file_ix(form, "a.txt");
+                let b = file_ix(form, "b.txt");
+                form.click_file(a, gpui::Modifiers::none(), Surface::Panel, cx);
+                form.click_file(b, cmd, Surface::Panel, cx);
+                assert_eq!(
+                    form.selection,
+                    HashSet::from(["a.txt".to_owned(), "b.txt".to_owned()])
+                );
+                assert_eq!(form.selected.as_deref(), Some("a.txt"));
+            })
+            .unwrap();
+
+        // Restore a.txt externally so it leaves the changed list.
+        std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+        window
+            .update(cx, |form, _, cx| {
+                form.git.update(cx, |git, cx| git.changed(cx));
+            })
+            .unwrap();
+        settle(cx);
+
+        window
+            .update(cx, |form, _, cx| {
+                assert_eq!(form.selection, HashSet::from(["b.txt".to_owned()]));
+                assert_eq!(form.selected.as_deref(), Some("b.txt"));
+                // Switching projects clears the selection.
+                form.git.update(cx, |git, cx| {
+                    git.set_project(other.path().to_string_lossy().to_string(), cx);
+                });
+            })
+            .unwrap();
+        settle(cx);
+
+        window
+            .update(cx, |form, _, _| {
+                assert!(form.selection.is_empty());
+                assert_eq!(form.selected, None);
             })
             .unwrap();
     }
