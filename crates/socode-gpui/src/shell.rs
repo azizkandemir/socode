@@ -59,6 +59,7 @@ mod modes_ui;
 mod mono_panes;
 pub(crate) mod monos;
 mod new_chat_choice;
+pub(crate) use new_chat_choice::resolve as resolve_new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
 mod notifications;

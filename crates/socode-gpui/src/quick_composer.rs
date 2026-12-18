@@ -358,21 +358,11 @@ impl QuickComposer {
     fn set_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.cwd = path;
         self.workspace = Workspace::default();
-        let p = cx.global::<crate::settings::Preferences>();
-        let kind = p
-            .project_providers
-            .get(&self.cwd)
-            .and_then(|v| v.provider.as_deref())
-            .or(p.default_provider.as_deref())
-            .map(Kind::from_id)
-            .unwrap_or(self.kind);
-        let model = p
-            .project_providers
-            .get(&self.cwd)
-            .and_then(|v| v.models.get(kind.id()))
-            .or(p.default_models.get(kind.id()))
-            .cloned();
-        self.set_model(kind, model, cx);
+        let choice = crate::shell::resolve_new_chat_choice(
+            cx.global::<crate::settings::Preferences>(),
+            &self.cwd,
+        );
+        self.set_model(choice.kind, choice.model, cx);
         self.load_git(cx);
         self.update_placeholder(cx);
     }
@@ -2312,5 +2302,36 @@ mod tests {
         assert_eq!(launch.worktree_cwd, None);
         assert!(launch.foreground);
         assert_eq!(launch.access, AccessMode::FullAccess);
+    }
+
+    #[gpui::test]
+    fn switching_projects_follows_the_new_chat_resolver(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut prefs = crate::settings::Preferences {
+            default_provider: Some("claude".into()),
+            default_models: [("claude".into(), "opus".into())].into(),
+            recent_models: vec![crate::settings::ModelChoice {
+                provider: "antigravity".into(),
+                model: Some("gemini-4-neon".into()),
+            }],
+            ..Default::default()
+        };
+        let site = prefs
+            .project_providers
+            .entry("/work/site".into())
+            .or_default();
+        site.provider = Some("grok".into());
+        site.models.insert("grok".into(), "grok-project".into());
+        cx.update(|cx| cx.set_global(prefs));
+        window
+            .update(cx, |view, _, cx| {
+                view.set_project("/work/app".into(), cx);
+                assert_eq!(view.kind, Kind::Antigravity);
+                assert_eq!(view.model.as_deref(), Some("gemini-4-neon"));
+                view.set_project("/work/site".into(), cx);
+                assert_eq!(view.kind, Kind::Grok);
+                assert_eq!(view.model.as_deref(), Some("grok-project"));
+            })
+            .unwrap();
     }
 }
