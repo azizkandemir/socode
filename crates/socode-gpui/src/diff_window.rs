@@ -8,13 +8,17 @@ use crate::{
     right_panel::{stroke, tabular},
     shell::{MinimizeWindow, Shell, ZoomWindow},
     theme::{self, background_base, content, icon_button_enabled},
+    window_state::WindowState,
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, DisplayId, FocusHandle, Focusable, KeyBinding, Pixels,
-    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
-    actions, div, point, prelude::*, px, size,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions, actions, div, point, prelude::*, px, size,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Mutex};
+
+/// The size and mode of the diff window whose bounds changed last in this app run.
+static REMEMBERED_WINDOW: Mutex<Option<WindowState>> = Mutex::new(None);
 
 const KEY_CONTEXT: &str = "DiffWindow";
 const MIN_WIDTH: f32 = 640.;
@@ -61,19 +65,25 @@ fn window_bounds(window: &Window, cx: &App) -> (Option<DisplayId>, Bounds<Pixels
     }
 }
 
-/// Opens a new OS window showing `files[index]`'s diff against HEAD in `cwd`,
-/// with controls to step through all `files`.
-/// Deferred so callers inside entity updates or menus release their leases first.
-pub(crate) fn open(cwd: String, files: Vec<String>, index: usize, window: &Window, cx: &mut App) {
-    let Some(relative) = files.get(index).cloned() else {
-        return;
-    };
-    let origin = window.window_handle();
+fn resolved_window_bounds(window: &Window, cx: &App) -> (Option<DisplayId>, WindowBounds) {
+    let remembered = *REMEMBERED_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(state) = remembered {
+        return state.bounds_on_display(
+            window.display(cx),
+            size(px(MIN_WIDTH), px(MIN_HEIGHT)),
+            cx,
+        );
+    }
     let (display_id, bounds) = window_bounds(window, cx);
-    let title = window_title(&relative);
+    (display_id, WindowBounds::Windowed(bounds))
+}
+
+fn window_options(relative: &str, window: &Window, cx: &App) -> WindowOptions {
+    let (display_id, bounds) = resolved_window_bounds(window, cx);
+    let title = window_title(relative);
     let window_background = theme::window_backdrop(!theme::is_light());
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+    WindowOptions {
+        window_bounds: Some(bounds),
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
         display_id,
         app_id: Some("dev.socode.desktop".into()),
@@ -83,7 +93,41 @@ pub(crate) fn open(cwd: String, files: Vec<String>, index: usize, window: &Windo
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+fn record_window_bounds(bounds: WindowBounds) {
+    let mut guard = REMEMBERED_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_mut() {
+        Some(state) => {
+            state.update(bounds);
+        }
+        None => {
+            *guard = WindowState::from_bounds(bounds);
+        }
+    }
+}
+
+fn save_window_bounds(window: &Window) {
+    let bounds = window.inner_window_bounds();
+    // X11 can report Windowed bounds while tracking fullscreen separately.
+    let bounds = if window.is_fullscreen() {
+        WindowBounds::Fullscreen(bounds.get_bounds())
+    } else {
+        bounds
     };
+    record_window_bounds(bounds);
+}
+
+/// Opens a new OS window showing `files[index]`'s diff against HEAD in `cwd`,
+/// with controls to step through all `files`.
+/// Deferred so callers inside entity updates or menus release their leases first.
+pub(crate) fn open(cwd: String, files: Vec<String>, index: usize, window: &Window, cx: &mut App) {
+    let Some(relative) = files.get(index).cloned() else {
+        return;
+    };
+    let origin = window.window_handle();
+    let options = window_options(&relative, window, cx);
     cx.defer(move |cx| {
         let _ = open_window(cwd, files, index, Some(origin), options, cx);
     });
@@ -110,6 +154,7 @@ pub(crate) struct DiffWindow {
     origin: Option<AnyWindowHandle>,
     focus: FocusHandle,
     _diff_task: Task<()>,
+    _bounds_observation: Subscription,
 }
 
 impl Focusable for DiffWindow {
@@ -140,6 +185,9 @@ impl DiffWindow {
         let diff_task = load_head_diff(diff_view.clone(), PathBuf::from(&cwd), id, relative, cx);
         window.focus(&diff_view.focus_handle(cx), cx);
         window.activate_window();
+        let bounds_observation = cx.observe_window_bounds(window, |_, window, _| {
+            save_window_bounds(window);
+        });
         Self {
             cwd,
             files,
@@ -148,6 +196,7 @@ impl DiffWindow {
             origin,
             focus: cx.focus_handle(),
             _diff_task: diff_task,
+            _bounds_observation: bounds_observation,
         }
     }
 
@@ -684,6 +733,167 @@ mod tests {
                 let view = win.diff_view().read(cx);
                 assert_eq!(view.files().len(), 1);
                 assert_eq!(view.files()[0].path, "b.txt");
+            })
+            .unwrap();
+    }
+
+    static SIZE_TESTS: Mutex<()> = Mutex::new(());
+
+    struct ResetRemembered;
+    impl ResetRemembered {
+        fn lock() -> (std::sync::MutexGuard<'static, ()>, Self) {
+            let guard = SIZE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+            *REMEMBERED_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            (guard, Self)
+        }
+    }
+    impl Drop for ResetRemembered {
+        fn drop(&mut self) {
+            *REMEMBERED_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    #[gpui::test]
+    fn diff_window_remembers_last_resized_size_and_mode_and_defaults_to_eighty_percent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_serial, _reset) = ResetRemembered::lock();
+        let dir = crate::commit_form::tests::repo();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let origin = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(|_| EmptyView))
+                .unwrap()
+        });
+
+        // With nothing remembered, window_options uses the default 80% centered bounds.
+        let (default_display, default_bounds) = origin
+            .update(cx, |_, window, cx| {
+                let expected = window_bounds(window, cx);
+                let options = window_options("a.txt", window, cx);
+                assert_eq!(options.display_id, expected.0);
+                assert_eq!(
+                    options.window_bounds,
+                    Some(WindowBounds::Windowed(expected.1))
+                );
+                expected
+            })
+            .unwrap();
+
+        // Open first diff window and resize it.
+        origin
+            .update(cx, |_, window, cx| {
+                open(cwd.clone(), vec!["a.txt".into()], 0, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+
+        let first = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<DiffWindow>())
+            })
+            .expect("first diff window");
+
+        let resized = size(px(910.), px(630.));
+        {
+            let visual = &mut VisualTestContext::from_window(first.into(), cx);
+            visual.simulate_resize(resized);
+            visual.run_until_parked();
+        }
+
+        // WindowOptions for a new diff window now carry the remembered size, centered on origin display.
+        origin
+            .update(cx, |_, window, cx| {
+                let options = window_options("b.txt", window, cx);
+                assert_eq!(options.display_id, default_display);
+                match options.window_bounds {
+                    Some(WindowBounds::Windowed(bounds)) => {
+                        assert_eq!(bounds.size, resized);
+                        assert_ne!(bounds.size, default_bounds.size);
+                    }
+                    other => panic!("expected remembered windowed bounds, got {other:?}"),
+                }
+            })
+            .unwrap();
+
+        // Opening a second diff window actually opens with the remembered size.
+        origin
+            .update(cx, |_, window, cx| {
+                open(cwd.clone(), vec!["b.txt".into()], 0, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+
+        let second = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<DiffWindow>())
+                    .find(|w| *w != first)
+            })
+            .expect("second diff window");
+        second
+            .update(cx, |_, window, _| {
+                assert_eq!(window.inner_window_bounds().get_bounds().size, resized);
+                assert!(!window.is_fullscreen());
+            })
+            .unwrap();
+
+        // Make the second diff window full screen and trigger a bounds update.
+        second
+            .update(cx, |_, window, _| {
+                window.toggle_fullscreen();
+            })
+            .unwrap();
+        {
+            let visual = &mut VisualTestContext::from_window(second.into(), cx);
+            visual.simulate_resize(resized);
+            visual.run_until_parked();
+        }
+        settle(cx);
+
+        // Next diff window opens in full screen while preserving the remembered windowed restore size.
+        origin
+            .update(cx, |_, window, cx| {
+                let options = window_options("loose.txt", window, cx);
+                match options.window_bounds {
+                    Some(WindowBounds::Fullscreen(bounds)) => {
+                        assert_eq!(bounds.size, resized);
+                    }
+                    other => panic!("expected remembered fullscreen bounds, got {other:?}"),
+                }
+                open(cwd.clone(), vec!["loose.txt".into()], 0, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+
+        let third = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<DiffWindow>())
+                    .find(|w| *w != first && *w != second)
+            })
+            .expect("third diff window");
+        third
+            .update(cx, |_, window, _| {
+                assert!(window.is_fullscreen());
+                assert_eq!(window.inner_window_bounds().get_bounds().size, resized);
+            })
+            .unwrap();
+
+        // Maximized mode is also carried in WindowOptions (TestWindow::zoom is unimplemented on TestPlatform).
+        record_window_bounds(WindowBounds::Maximized(default_bounds));
+        origin
+            .update(cx, |_, window, cx| {
+                let options = window_options("a.txt", window, cx);
+                match options.window_bounds {
+                    Some(WindowBounds::Maximized(bounds)) => {
+                        assert_eq!(bounds.size, resized);
+                    }
+                    other => panic!("expected remembered maximized bounds, got {other:?}"),
+                }
             })
             .unwrap();
     }
