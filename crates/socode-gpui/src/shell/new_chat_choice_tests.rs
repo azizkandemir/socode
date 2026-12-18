@@ -66,26 +66,30 @@ fn project_provider_beats_settings_and_recents() {
 }
 
 #[test]
-fn settings_provider_beats_recents_and_takes_its_default_model() {
-    let prefs = Preferences {
+fn last_choice_beats_settings_provider_and_settings_still_applies_without_recents() {
+    let mut prefs = Preferences {
         default_provider: Some("claude".into()),
         default_models: [("claude".into(), "opus".into())].into(),
-        recent_models: vec![recent("pi", Some("pi-1"))],
+        recent_models: vec![recent("antigravity", Some("gemini-4-neon"))],
         ..Default::default()
     };
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        (Kind::Antigravity, Some("gemini-4-neon".into()))
+    );
+    prefs.recent_models.clear();
     assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
 }
 
 #[test]
-fn last_choice_is_used_and_defaults_win_over_its_model() {
+fn recent_model_wins_over_defaults_and_none_falls_back_to_defaults() {
     let mut prefs = Preferences {
+        default_models: [("claude".into(), "sonnet".into())].into(),
         recent_models: vec![recent("claude", Some("opus")), recent("pi", None)],
         ..Default::default()
     };
     assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
-    prefs
-        .default_models
-        .insert("claude".into(), "sonnet".into());
+    prefs.recent_models[0].model = None;
     assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("sonnet".into())));
 }
 
@@ -94,9 +98,11 @@ fn hidden_providers_are_skipped_step_by_step() {
     let mut prefs = Preferences {
         default_provider: Some("claude".into()),
         recent_models: vec![recent("pi", Some("pi-1"))],
-        hidden_providers: vec!["claude".into(), "pi".into()],
+        hidden_providers: vec!["pi".into()],
         ..Default::default()
     };
+    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, None));
+    prefs.hidden_providers.push("claude".into());
     assert_eq!(pick(&prefs, LOCAL), (Kind::Codex, None));
     // The first provider left when Codex is hidden too.
     prefs.hidden_providers.push("codex".into());

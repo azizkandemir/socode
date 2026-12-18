@@ -1,7 +1,7 @@
 //! The provider and model a new conversation starts with. One resolver, so
 //! every way of starting a chat agrees.
 //!
-//! Order: project default, Settings default, last choice (`recent_models[0]`),
+//! Order: project default, last choice (`recent_models[0]`), Settings default,
 //! then Codex (or the first allowed provider). A step is skipped when its
 //! provider is hidden. Hidden providers are ignored for remote projects, as
 //! the model picker ignores them there.
@@ -40,26 +40,35 @@ fn allowed(prefs: &Preferences, cwd: &str, kind: Kind) -> bool {
 
 pub(crate) fn resolve(prefs: &Preferences, cwd: &str) -> NewChatChoice {
     // 1. The project's provider.
-    // 2. The Settings provider.
-    for id in [
-        prefs
-            .project_providers
-            .get(cwd)
-            .and_then(|p| p.provider.as_deref()),
-        prefs.default_provider.as_deref(),
-    ] {
-        if let Some(kind) = id.and_then(Kind::parse).filter(|k| allowed(prefs, cwd, *k)) {
-            return NewChatChoice::of(kind, default_model(prefs, cwd, kind));
-        }
+    if let Some(kind) = prefs
+        .project_providers
+        .get(cwd)
+        .and_then(|p| p.provider.as_deref())
+        .and_then(Kind::parse)
+        .filter(|k| allowed(prefs, cwd, *k))
+    {
+        return NewChatChoice::of(kind, default_model(prefs, cwd, kind));
     }
-    // 3. The last model picked anywhere.
+    // 2. The last model picked anywhere.
     if let Some(recent) = prefs.recent_models.first()
         && let Some(kind) = Kind::parse(&recent.provider).filter(|k| allowed(prefs, cwd, *k))
     {
         return NewChatChoice::of(
             kind,
-            default_model(prefs, cwd, kind).or_else(|| recent.model.clone()),
+            recent
+                .model
+                .clone()
+                .or_else(|| default_model(prefs, cwd, kind)),
         );
+    }
+    // 3. The Settings provider.
+    if let Some(kind) = prefs
+        .default_provider
+        .as_deref()
+        .and_then(Kind::parse)
+        .filter(|k| allowed(prefs, cwd, *k))
+    {
+        return NewChatChoice::of(kind, default_model(prefs, cwd, kind));
     }
     // 4. Codex, or the first provider left.
     let kind = [Kind::Codex]
