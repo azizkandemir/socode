@@ -138,10 +138,11 @@ impl Shell {
 
     pub(super) fn bind_notices(&mut self, cx: &mut Context<Self>) {
         self.bind_linked_activity(cx);
-        // The app's own update card (app_update.rs) shows and hides itself.
+        // The app's own update card (app_update.rs) shows and hides itself;
+        // its offer also joins the footer's updates chip.
         if let Some(update) = crate::app_update::entity(cx) {
             self.observations
-                .push(cx.observe(&update, |_, _, cx| cx.notify()));
+                .push(cx.observe(&update, |this, _, cx| this.harness_updates_changed(cx)));
         }
         self.observations.push(cx.subscribe(
             &self.notification_state.harness,

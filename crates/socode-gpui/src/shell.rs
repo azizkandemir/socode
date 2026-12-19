@@ -2425,6 +2425,10 @@ impl Shell {
                     }
                 }
                 crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
+                    // Clicking a file in the Commit panel opens its preview tab
+                    // without taking keyboard focus away from the file list, so
+                    // list shortcuts (Git: Show Diff, ⌘⌥A, ⌘⌥Z) keep targeting it.
+                    let list_focus = window.focused(cx);
                     this.open_review_tab(
                         crate::review::ReviewTab::Changes {
                             cwd: cwd.clone(),
@@ -2435,6 +2439,9 @@ impl Shell {
                         window,
                         cx,
                     );
+                    if let Some(focus) = list_focus {
+                        window.focus(&focus, cx);
+                    }
                 }
             },
         ));
@@ -2538,7 +2545,7 @@ impl Shell {
         })
         .detach();
     }
-    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved_files(cx) {
             crate::quit(cx);
             return;
@@ -2564,6 +2571,35 @@ impl Shell {
             });
         })
         .detach();
+    }
+    pub(crate) fn open_path(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.git.read(cx).project().to_owned();
+        let (path, location) = crate::file_editor::file_location(&raw, &cwd);
+        // A reference like `utils.py` names a file somewhere below the
+        // project, not in its root: look for it before giving up.
+        // Chips in a reply arrive already joined to the project
+        // root, so what counts is a missing path inside it.
+        let loose =
+            std::path::Path::new(&path).starts_with(&cwd) && !std::path::Path::new(&path).exists();
+        // In Browser mode a page (HTML, PDF, an image) opens as a
+        // tab there; any other file in Dev mode's editor, shown.
+        if self.browser_mode() && !loose {
+            // A file a plugin editor opens (a drawing in an
+            // .excalidraw.svg) goes to that editor, not a page.
+            let plugin_edits = cx
+                .try_global::<crate::plugins::Plugins>()
+                .is_some_and(|p| p.editor_for(&path).is_some());
+            if !plugin_edits && let Some(url) = browse_copilot::browsable_file_url(&path) {
+                self.browse_new_tab(Some(url), None, true, window, cx);
+                return;
+            }
+            self.set_mode(crate::modes::AppMode::Dev, window, cx);
+        }
+        if loose {
+            self.open_loose_reference(raw, cwd, window, cx);
+        } else {
+            self.open_file_at(cwd, path, location, window, cx);
+        }
     }
     fn active_review(
         &mut self,
@@ -8537,35 +8573,7 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, event: &crate::file_editor::OpenPath, window, cx| {
-                    let cwd = this.git.read(cx).project().to_owned();
-                    let (path, location) = crate::file_editor::file_location(&event.0, &cwd);
-                    // A reference like `utils.py` names a file somewhere below the
-                    // project, not in its root: look for it before giving up.
-                    // Chips in a reply arrive already joined to the project
-                    // root, so what counts is a missing path inside it.
-                    let loose = std::path::Path::new(&path).starts_with(&cwd)
-                        && !std::path::Path::new(&path).exists();
-                    // In Browser mode a page (HTML, PDF, an image) opens as a
-                    // tab there; any other file in Dev mode's editor, shown.
-                    if this.browser_mode() && !loose {
-                        // A file a plugin editor opens (a drawing in an
-                        // .excalidraw.svg) goes to that editor, not a page.
-                        let plugin_edits = cx
-                            .try_global::<crate::plugins::Plugins>()
-                            .is_some_and(|p| p.editor_for(&path).is_some());
-                        if !plugin_edits
-                            && let Some(url) = browse_copilot::browsable_file_url(&path)
-                        {
-                            this.browse_new_tab(Some(url), None, true, window, cx);
-                            return;
-                        }
-                        this.set_mode(crate::modes::AppMode::Dev, window, cx);
-                    }
-                    if loose {
-                        this.open_loose_reference(event.0.clone(), cwd, window, cx);
-                    } else {
-                        this.open_file_at(cwd, path, location, window, cx);
-                    }
+                    this.open_path(event.0.clone(), window, cx);
                 }),
             )
             .on_action(
