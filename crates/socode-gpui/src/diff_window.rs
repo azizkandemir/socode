@@ -1,9 +1,10 @@
-//! A standalone OS window showing one changed file's side-by-side diff against
-//! HEAD, opened from the Commit panel or the Commit dialog.
+//! A standalone OS window showing one changed file's side-by-side diff, either
+//! against HEAD (from the Commit panel or the Commit dialog) or from ready
+//! diff models (from the Inbox).
 use crate::{
     change_tree::basename,
     commit_dialog::load_head_diff,
-    diff_view::DiffView,
+    diff_view::{DiffFile, DiffView},
     file_editor::OpenPath,
     right_panel::{stroke, tabular},
     shell::{MinimizeWindow, Shell, ZoomWindow},
@@ -119,6 +120,40 @@ fn save_window_bounds(window: &Window) {
     record_window_bounds(bounds);
 }
 
+enum Source {
+    Head {
+        cwd: String,
+        paths: Vec<String>,
+    },
+    Ready {
+        source_root: Option<String>,
+        files: Vec<DiffFile>,
+    },
+}
+
+impl Source {
+    fn len(&self) -> usize {
+        match self {
+            Self::Head { paths, .. } => paths.len(),
+            Self::Ready { files, .. } => files.len(),
+        }
+    }
+
+    fn path(&self, index: usize) -> &str {
+        match self {
+            Self::Head { paths, .. } => &paths[index],
+            Self::Ready { files, .. } => &files[index].path,
+        }
+    }
+
+    fn source_root(&self) -> Option<String> {
+        match self {
+            Self::Head { cwd, .. } => Some(cwd.clone()),
+            Self::Ready { source_root, .. } => source_root.clone(),
+        }
+    }
+}
+
 /// Opens a new OS window showing `files[index]`'s diff against HEAD in `cwd`,
 /// with controls to step through all `files`.
 /// Deferred so callers inside entity updates or menus release their leases first.
@@ -129,26 +164,56 @@ pub(crate) fn open(cwd: String, files: Vec<String>, index: usize, window: &Windo
     let origin = window.window_handle();
     let options = window_options(&relative, window, cx);
     cx.defer(move |cx| {
-        let _ = open_window(cwd, files, index, Some(origin), options, cx);
+        let _ = open_window(
+            Source::Head { cwd, paths: files },
+            index,
+            Some(origin),
+            options,
+            cx,
+        );
+    });
+}
+
+/// Opens a new OS window showing `files[index]`, with controls to step through
+/// all `files`. Takes ready diffs and runs no loader or git command.
+/// Deferred so callers inside entity updates or menus release their leases first.
+pub(crate) fn open_files(
+    source_root: Option<String>,
+    files: Vec<DiffFile>,
+    index: usize,
+    window: &Window,
+    cx: &mut App,
+) {
+    let Some(file) = files.get(index) else {
+        return;
+    };
+    let origin = window.window_handle();
+    let options = window_options(&file.path, window, cx);
+    cx.defer(move |cx| {
+        let _ = open_window(
+            Source::Ready { source_root, files },
+            index,
+            Some(origin),
+            options,
+            cx,
+        );
     });
 }
 
 fn open_window(
-    cwd: String,
-    files: Vec<String>,
+    source: Source,
     index: usize,
     origin: Option<AnyWindowHandle>,
     options: WindowOptions,
     cx: &mut App,
 ) -> gpui::Result<WindowHandle<DiffWindow>> {
     cx.open_window(options, move |window, cx| {
-        cx.new(|cx| DiffWindow::new(cwd, files, index, origin, window, cx))
+        cx.new(|cx| DiffWindow::new(source, index, origin, window, cx))
     })
 }
 
 pub(crate) struct DiffWindow {
-    cwd: String,
-    files: Vec<String>,
+    source: Source,
     current: usize,
     diff_view: gpui::Entity<DiffView>,
     origin: Option<AnyWindowHandle>,
@@ -165,32 +230,27 @@ impl Focusable for DiffWindow {
 
 impl DiffWindow {
     fn new(
-        cwd: String,
-        files: Vec<String>,
+        source: Source,
         index: usize,
         origin: Option<AnyWindowHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let current = index.min(files.len().saturating_sub(1));
-        let relative = files[current].clone();
+        let current = index.min(source.len().saturating_sub(1));
         let diff_view = cx.new(DiffView::new);
         diff_view.update(cx, |view, cx| {
             view.allow_split = true;
-            view.source_root = Some(cwd.clone());
+            view.source_root = source.source_root();
             view.set_split(true, cx);
         });
-        window.set_window_title(&window_title(&relative));
-        let id: SharedString = format!("diff-window-{relative}").into();
-        let diff_task = load_head_diff(diff_view.clone(), PathBuf::from(&cwd), id, relative, cx);
+        let diff_task = Self::show_file(&source, current, &diff_view, window, cx);
         window.focus(&diff_view.focus_handle(cx), cx);
         window.activate_window();
         let bounds_observation = cx.observe_window_bounds(window, |_, window, _| {
             save_window_bounds(window);
         });
         Self {
-            cwd,
-            files,
+            source,
             current,
             diff_view,
             origin,
@@ -200,36 +260,54 @@ impl DiffWindow {
         }
     }
 
+    fn show_file(
+        source: &Source,
+        index: usize,
+        diff_view: &gpui::Entity<DiffView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let relative = source.path(index);
+        window.set_window_title(&window_title(relative));
+        match source {
+            Source::Head { cwd, .. } => {
+                let relative = relative.to_owned();
+                let id: SharedString = format!("diff-window-{relative}").into();
+                load_head_diff(diff_view.clone(), PathBuf::from(cwd), id, relative, cx)
+            }
+            Source::Ready { files, .. } => {
+                let file = files[index].clone();
+                let id = file.id.clone();
+                diff_view.update(cx, |view, cx| {
+                    view.set_files(vec![file], cx);
+                    view.reveal_file(id, cx);
+                });
+                Task::ready(())
+            }
+        }
+    }
+
     pub(crate) fn can_previous(&self) -> bool {
         self.current > 0
     }
 
     pub(crate) fn can_next(&self) -> bool {
-        self.current + 1 < self.files.len()
+        self.current + 1 < self.source.len()
     }
 
     pub(crate) fn counter(&self) -> String {
-        format!("{}/{} files", self.current + 1, self.files.len())
+        format!("{}/{} files", self.current + 1, self.source.len())
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(next) = self.current.checked_add_signed(delta) else {
             return;
         };
-        if next >= self.files.len() || next == self.current {
+        if next >= self.source.len() || next == self.current {
             return;
         }
         self.current = next;
-        let relative = self.files[self.current].clone();
-        window.set_window_title(&window_title(&relative));
-        let id: SharedString = format!("diff-window-{relative}").into();
-        self._diff_task = load_head_diff(
-            self.diff_view.clone(),
-            PathBuf::from(&self.cwd),
-            id,
-            relative,
-            cx,
-        );
+        self._diff_task = Self::show_file(&self.source, self.current, &self.diff_view, window, cx);
         cx.notify();
     }
 
@@ -894,6 +972,130 @@ mod tests {
                     }
                     other => panic!("expected remembered maximized bounds, got {other:?}"),
                 }
+            })
+            .unwrap();
+    }
+
+    fn ready_file(path: &str, added: &str) -> crate::diff_view::DiffFile {
+        use socode_core::diff::{Block, Line, LineKind};
+        crate::diff_view::DiffFile {
+            id: SharedString::from(format!("inbox-diff-{path}")),
+            path: path.into(),
+            label: path.into(),
+            binary: false,
+            too_large: false,
+            empty_message: None,
+            additions: 1,
+            deletions: 0,
+            blocks: std::sync::Arc::new(vec![Block::Hunk {
+                lines: vec![
+                    Line {
+                        kind: LineKind::Hunk,
+                        text: "@@ -0,0 +1 @@".into(),
+                        old_number: None,
+                        new_number: None,
+                        chunk: None,
+                    },
+                    Line {
+                        kind: LineKind::Add,
+                        text: added.into(),
+                        old_number: None,
+                        new_number: Some(1),
+                        chunk: None,
+                    },
+                ],
+                chunk: None,
+            }]),
+            can_stage: false,
+            can_discard: false,
+            can_stage_hunk: false,
+        }
+    }
+
+    #[gpui::test]
+    fn ready_files_window_steps_without_loading_from_git(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+
+        cx.update(bind);
+        let origin = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(|_| EmptyView))
+                .unwrap()
+        });
+        let files = vec![
+            ready_file("src/lib.rs", "pub fn a() {}"),
+            ready_file("src/main.rs", "fn main() {}"),
+        ];
+        // A path that does not exist must not matter: ready diffs never run git.
+        let missing_root = "/nonexistent/not-a-git-repo".to_string();
+        origin
+            .update(cx, |_, window, cx| {
+                open_files(Some(missing_root.clone()), files.clone(), 0, window, cx);
+                open_files(None, files, 1, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+
+        let windows: Vec<WindowHandle<DiffWindow>> = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|w| w.downcast::<DiffWindow>())
+                .collect()
+        });
+        assert_eq!(windows.len(), 2);
+
+        let with_root = windows[0];
+        let without_root = windows[1];
+
+        with_root
+            .update(cx, |win, _, cx| {
+                assert_eq!(win.counter(), "1/2 files");
+                assert!(!win.can_previous());
+                assert!(win.can_next());
+                let view = win.diff_view().read(cx);
+                assert!(view.is_split());
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "src/lib.rs");
+                assert_eq!(view.files()[0].id, "inbox-diff-src/lib.rs");
+                assert!(!view.files()[0].can_stage);
+                assert!(!view.files()[0].can_discard);
+                assert!(!view.files()[0].can_stage_hunk);
+                assert!(view.source_target(0).is_some());
+            })
+            .unwrap();
+
+        without_root
+            .update(cx, |win, _, cx| {
+                assert_eq!(win.counter(), "2/2 files");
+                let view = win.diff_view().read(cx);
+                assert_eq!(view.files()[0].path, "src/main.rs");
+                assert!(view.source_target(0).is_none());
+            })
+            .unwrap();
+
+        let visual = &mut VisualTestContext::from_window(with_root.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert_eq!(visual.window_title().as_deref(), Some("lib.rs — Diff"));
+
+        let at = visual
+            .debug_bounds("diff-window-next")
+            .expect("next button")
+            .center();
+        visual.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        assert_eq!(visual.window_title().as_deref(), Some("main.rs — Diff"));
+        with_root
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "2/2 files");
+                assert!(win.can_previous());
+                assert!(!win.can_next());
+                let view = win.diff_view().read(cx);
+                assert_eq!(view.files().len(), 1);
+                assert_eq!(view.files()[0].path, "src/main.rs");
+                assert_eq!(view.files()[0].id, "inbox-diff-src/main.rs");
             })
             .unwrap();
     }
