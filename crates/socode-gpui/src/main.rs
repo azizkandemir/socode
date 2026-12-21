@@ -823,6 +823,7 @@ fn main() {
         diff_view::bind(cx);
         diff_window::bind(cx);
         commit_form::bind(cx);
+        inbox::bind(cx);
         fonts::init(cx);
         terminal::bind(cx);
         code_shell::register(cx);

@@ -29,6 +29,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const DIFF_KEY_CONTEXT: &str = "InboxDiff";
+
+pub(crate) fn bind(cx: &mut App) {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([gpui::KeyBinding::new(
+        &format!("{modifier}-d"),
+        crate::commit_form::ShowDiff,
+        Some(DIFF_KEY_CONTEXT),
+    )]);
+}
+
 pub(crate) enum Event {
     Close,
     OpenSession(i64),

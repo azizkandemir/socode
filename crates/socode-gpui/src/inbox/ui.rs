@@ -3560,6 +3560,19 @@ impl gpui::Render for Inbox {
             .role(Role::Group)
             .aria_label("Inbox")
             .track_focus(&self.focus)
+            .when(self.tab == Tab::Code && self.diff.is_some(), |d| {
+                d.key_context(DIFF_KEY_CONTEXT)
+            })
+            .on_action(
+                cx.listener(|this, _: &crate::commit_form::ShowDiff, window, cx| {
+                    if this.tab == Tab::Code
+                        && this.can_open_diff_window()
+                        && let Some(path) = this.diff_selected.clone()
+                    {
+                        this.open_diff_window(&path, window, cx);
+                    }
+                }),
+            )
             .relative()
             .size_full()
             .flex()
@@ -4586,5 +4599,177 @@ mod tests {
         visual.simulate_click(button.center(), Default::default());
         visual.run_until_parked();
         assert_eq!(diff_windows(visual).len(), 3);
+    }
+
+    #[gpui::test]
+    fn cmd_d_in_code_tab_opens_diff_window_instead_of_splitting(cx: &mut TestAppContext) {
+        use crate::diff_window::DiffWindow;
+        use gpui::VisualTestContext;
+
+        struct WorkspaceHost {
+            inbox: Entity<Inbox>,
+            splits: usize,
+        }
+        impl Render for WorkspaceHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .key_context("Workspace")
+                    .on_action(cx.listener(|this, _: &crate::shell::SplitRight, _, _| {
+                        this.splits += 1;
+                    }))
+                    .child(self.inbox.clone())
+            }
+        }
+
+        cx.update(|cx| {
+            crate::inbox::bind(cx);
+            crate::shell::bind_keys(cx);
+        });
+        let diff = sample_pr_diff(&["README.md", "src/b.rs", "src/a.rs"]);
+        let models = diff::models(&diff);
+        let item = Item {
+            provider: "github".into(),
+            kind: "pr".into(),
+            state: "open".into(),
+            number: 7,
+            project_path: "/work/app".into(),
+            ..Default::default()
+        };
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1100.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    let inbox = cx.new(|cx| {
+                        let store = Arc::new(Mutex::new(
+                            socode_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        ));
+                        let mut view = Inbox::new_inner(
+                            store,
+                            vec![],
+                            PathBuf::from("/private/tmp/inbox-cmd-d"),
+                            false,
+                            cx,
+                        );
+                        view.snapshot.items = vec![item.clone()];
+                        view.selected = Some(item.key());
+                        view.tab = Tab::Code;
+                        view.diff = Some(diff.clone());
+                        view.diff_files = models.clone();
+                        view.diff_selected = Some("src/b.rs".into());
+                        view.show_diff_file(cx);
+                        view
+                    });
+                    cx.new(|_| WorkspaceHost { inbox, splits: 0 })
+                },
+            )
+            .unwrap()
+        });
+        let inbox = window.update(cx, |host, _, _| host.inbox.clone()).unwrap();
+        let diff_windows = |visual: &mut VisualTestContext| -> Vec<WindowHandle<DiffWindow>> {
+            visual.update(|_, cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<DiffWindow>())
+                    .collect()
+            })
+        };
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-d"
+        } else {
+            "ctrl-d"
+        };
+
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+
+        // Focused on the Inbox itself (e.g. after clicking a file row in the tree).
+        window
+            .update(visual, |host, window, cx| {
+                window.focus(&host.inbox.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+
+        let windows = diff_windows(visual);
+        assert_eq!(windows.len(), 1, "Cmd+D must open one DiffWindow");
+        windows[0]
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "2/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "src/b.rs");
+            })
+            .unwrap();
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 0, "Cmd+D must not fall through to SplitRight");
+            })
+            .unwrap();
+
+        // Focused inside the DiffView itself still hits the Inbox binding.
+        window
+            .update(visual, |host, window, cx| {
+                let focus = host.inbox.read(cx).diff_view.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 0);
+            })
+            .unwrap();
+
+        // When no single file is shown, Cmd+D does nothing and does not split.
+        inbox.update(visual, |inbox, cx| {
+            inbox.diff_selected = None;
+            cx.notify();
+        });
+        window
+            .update(visual, |host, window, cx| {
+                window.focus(&host.inbox.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 0);
+            })
+            .unwrap();
+
+        // On another tab (Summary), InboxDiff is not active, so SplitRight receives Cmd+D.
+        inbox.update(visual, |inbox, cx| {
+            inbox.tab = Tab::Summary;
+            inbox.diff_selected = Some("src/b.rs".into());
+            cx.notify();
+        });
+        window
+            .update(visual, |host, window, cx| {
+                window.focus(&host.inbox.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 1);
+            })
+            .unwrap();
     }
 }
