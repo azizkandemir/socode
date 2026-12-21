@@ -3972,6 +3972,12 @@ impl Shell {
         let store = self.store.clone();
         let cwd = self.workspace.project.clone();
         let worktree = target.and_then(|id| {
+            let session_id = self.workspace.session_for_pane(id);
+            if !self.sessions.contains_key(&session_id)
+                && !self.session_summaries.contains_key(&session_id)
+            {
+                return None;
+            }
             let path = self.session_working_copy(id, cx);
             (socode_core::files::path_key(path) != socode_core::files::path_key(&cwd)).then(|| {
                 crate::worktree_switcher::WorktreeFocus {

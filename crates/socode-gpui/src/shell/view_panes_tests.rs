@@ -63,6 +63,30 @@ fn inbox_twice_focuses_the_same_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cmd_d_with_inbox_active_does_not_panic(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        bind_keys(cx);
+    });
+    let (window, _, _) = window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.open_inbox(w, cx);
+            assert_eq!(shell.active_app_view(), Some(AppView::Inbox));
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-d"
+    } else {
+        "ctrl-d"
+    };
+    visual.simulate_keystrokes(shortcut);
+    visual.run_until_parked();
+}
+
+#[gpui::test]
 fn an_app_view_opens_in_the_focused_group(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, _, session) = window(cx);
