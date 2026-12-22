@@ -1177,6 +1177,68 @@ fn empty_lanes_fold_open_by_hand_and_take_a_dragged_card(cx: &mut TestAppContext
         })
         .unwrap();
     visual.run_until_parked();
+    // A toolbar filter does: with a type no card has, nothing is left, so
+    // nothing folds; with the search alone, the lanes stay as they were.
+    let lane_folded = |visual: &mut VisualTestContext, name: &str| {
+        window
+            .update(visual, |board, _, _| {
+                let lanes = &board.data.as_ref().unwrap().board.lanes;
+                let ix = lanes.iter().position(|l| l.title() == name).unwrap();
+                board.folded(&lanes[ix])
+            })
+            .unwrap()
+    };
+    let only = |visual: &mut VisualTestContext, people: &[&str]| {
+        window
+            .update(visual, |board, _, cx| {
+                board.filters.people = people.iter().map(|p| (*p).to_owned()).collect();
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+    };
+    let (someone, their_lane, other_lane) = window
+        .update(&mut visual, |board, _, _| {
+            let lanes = &board.data.as_ref().unwrap().board.lanes;
+            let mut found = None;
+            for lane in lanes {
+                for card in lane.cards.iter().filter(|c| board.in_view(c)) {
+                    for person in &card.people {
+                        let other = lanes.iter().find(|l| {
+                            l.cards.iter().any(|c| board.in_view(c))
+                                && !l.cards.iter().any(|c| c.people.contains(person))
+                        });
+                        if let Some(other) = other {
+                            found.get_or_insert((
+                                person.clone(),
+                                lane.title().to_owned(),
+                                other.title().to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+            found.expect("a person whose cards leave some lane empty")
+        })
+        .unwrap();
+    assert!(!lane_folded(&mut visual, &other_lane));
+    only(&mut visual, &[&someone]);
+    assert!(!lane_folded(&mut visual, &their_lane));
+    assert!(
+        lane_folded(&mut visual, &other_lane),
+        "a lane the people filter empties folds"
+    );
+    // Folded by hand while open and empty is the same fold: it opens
+    // again when the filter goes.
+    window
+        .update(&mut visual, |board, _, cx| {
+            board.toggle_lane(other_lane.clone(), cx);
+            board.toggle_lane(other_lane.clone(), cx);
+        })
+        .unwrap();
+    assert!(lane_folded(&mut visual, &other_lane));
+    only(&mut visual, &[]);
+    assert!(!lane_folded(&mut visual, &other_lane));
     // A card dragged over the strip would go to the lane's end.
     let card = visual.debug_bounds("sprint-card-1").unwrap().center();
     let over = visual.debug_bounds(strip).unwrap().center();

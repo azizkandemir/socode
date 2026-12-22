@@ -1064,7 +1064,21 @@ impl Inbox {
                                         }
                                     }
                                 }),
-                            ),
+                            )
+                            .when(is_pr && self.pr_monday_card().is_some(), |d| {
+                                d.child(
+                                    icon_action(
+                                        "inbox-check-on-monday",
+                                        "Check on monday.com",
+                                        "external-link",
+                                    )
+                                    .debug_selector(|| "inbox-check-on-monday".into())
+                                    .when(self.opening_card.is_some(), |d| d.opacity(0.4))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.check_on_monday(window, cx),
+                                    )),
+                                )
+                            }),
                     )
                     .children(
                         (is_pr && item.provider == "github")

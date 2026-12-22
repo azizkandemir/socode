@@ -161,16 +161,22 @@ impl SprintBoardView {
         cx.notify();
     }
 
+    /// Folds or opens a lane by hand. An empty lane opened by hand goes
+    /// back to folding on its own, so it opens again once it has cards.
     pub(super) fn toggle_lane(&mut self, title: String, cx: &mut Context<Self>) {
-        let folded = (self.data.as_ref())
-            .and_then(|d| d.board.lanes.iter().find(|l| l.title() == title))
-            .is_some_and(|lane| self.folded(lane));
-        if folded {
+        let folded = |board: &Self| {
+            (board.data.as_ref())
+                .and_then(|d| d.board.lanes.iter().find(|l| l.title() == title))
+                .is_some_and(|lane| board.folded(lane))
+        };
+        if folded(self) {
             self.collapsed.remove(&title);
             self.opened.insert(title);
         } else {
             self.opened.remove(&title);
-            self.collapsed.insert(title);
+            if !folded(self) {
+                self.collapsed.insert(title);
+            }
         }
         cx.notify();
     }

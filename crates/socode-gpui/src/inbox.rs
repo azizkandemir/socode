@@ -121,6 +121,9 @@ pub(crate) struct Inbox {
     selected: Option<String>,
     /// The address last copied and the press that copied it, until the tick fades.
     copied_link: Option<(String, u64)>,
+    /// The monday.com card whose address is being asked for (see
+    /// `check_on_monday`), so a second press does not ask again.
+    opening_card: Option<String>,
     details: Option<Details>,
     thread: Option<Thread>,
     document: Option<Entity<document::InboxDocument>>,
@@ -703,6 +706,7 @@ impl Inbox {
             focus_comment: false,
             selected: None,
             copied_link: None,
+            opening_card: None,
             details: None,
             thread: None,
             document: None,
@@ -1412,6 +1416,50 @@ impl Inbox {
             });
         }
     }
+    /// The monday.com card the selected pull request's branch was named for
+    /// (`…/#3405434706`), `None` when it names none.
+    pub(crate) fn pr_monday_card(&self) -> Option<String> {
+        let details = self.details.as_ref()?;
+        socode_core::inbox::monday::branch_item(&details.head_ref_name)
+    }
+
+    /// Opens the branch's monday.com card in SOCode's browser. Its address
+    /// (which board it is on) is monday's to tell, so it is asked first.
+    pub(crate) fn check_on_monday(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.pr_monday_card() else {
+            return;
+        };
+        if self.opening_card.as_ref() == Some(&id) {
+            return;
+        }
+        self.opening_card = Some(id.clone());
+        self.detail_error = None;
+        cx.notify();
+        let handle = window.window_handle();
+        let lookup = id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { socode_core::inbox::monday::monday_item_url(&lookup) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.opening_card.as_ref() == Some(&id) {
+                    this.opening_card = None;
+                }
+                if let Err(error) = &result {
+                    this.detail_error = Some(error.clone());
+                }
+                cx.notify();
+            });
+            if let Ok(url) = result {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    crate::shell::browser_links::open_in_app(&url, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     fn show_on_sprint_board(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = self.item().filter(|item| item.provider == "monday") {
             cx.emit(Event::ShowOnSprintBoard(Box::new(item)));

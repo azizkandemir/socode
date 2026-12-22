@@ -168,6 +168,87 @@ fn the_grid_renders_selects_copies_and_previews_json(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rows_are_numbered_selected_whole_and_copied_together(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(local_source("a"), None, cx);
+            let mut result = sample();
+            result.rows.push(vec![Some("3".into()), Some("c".into())]);
+            load(view, result);
+        })
+        .unwrap();
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let clipboard = |visual: &mut gpui::VisualTestContext| {
+        visual.read(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+    };
+    let status = |visual: &mut gpui::VisualTestContext| {
+        window.read_with(visual, |v, _| v.status_line(0)).unwrap()
+    };
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+
+    // A row number selects its whole row; shift extends to another row.
+    let second = visual
+        .debug_bounds("database-row-number-1")
+        .expect("row numbers are shown")
+        .center();
+    visual.simulate_click(second, none);
+    visual.simulate_keystrokes(&format!("{m}-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2\t"));
+    assert!(
+        status(visual).contains("1 row selected"),
+        "{}",
+        status(visual)
+    );
+    let third = visual
+        .debug_bounds("database-row-number-2")
+        .unwrap()
+        .center();
+    visual.simulate_click(third, shift);
+    visual.simulate_keystrokes(&format!("{m}-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2\t\n3\tc"));
+
+    // Select all takes every loaded row.
+    visual.simulate_keystrokes(&format!("{m}-a {m}-c"));
+    assert_eq!(
+        clipboard(visual).as_deref(),
+        Some("1\t{\"a\":[1,2]}\n2\t\n3\tc")
+    );
+    assert!(status(visual).contains("3 rows selected"));
+
+    // An arrow key leaves one cell selected and copies its value alone.
+    visual.simulate_keystrokes("up left");
+    visual.simulate_keystrokes(&format!("{m}-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2"));
+    // Shift and an arrow select a block of cells.
+    visual.simulate_keystrokes(&format!("shift-down {m}-c"));
+    assert_eq!(
+        window
+            .read_with(visual, |v, _| (
+                v.consoles[0].anchor,
+                v.consoles[0].selected
+            ))
+            .unwrap(),
+        (Some((1, 0)), Some((2, 0)))
+    );
+    assert_eq!(clipboard(visual).as_deref(), Some("2\n3"));
+    // Shift with copy takes the selected rows whole.
+    visual.simulate_keystrokes(&format!("{m}-shift-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2\t\n3\tc"));
+}
+
+#[gpui::test]
 fn find_steps_through_the_console_text_and_the_loaded_rows(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let window = open(cx, dir.path());

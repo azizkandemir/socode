@@ -180,6 +180,40 @@ pub(super) fn row_tsv(row: &[Option<String>]) -> String {
         .join("\t")
 }
 
+/// The width of the row-number column for row numbers up to `last`.
+pub(super) fn gutter_width(last: usize) -> f32 {
+    let digits = last.max(1).ilog10() as f32 + 1.;
+    (digits * CHAR_WIDTH + PADDING).max(36.)
+}
+
+/// The rows and columns between two cells, both included.
+pub(super) fn span(
+    (r1, c1): (usize, usize),
+    (r2, c2): (usize, usize),
+) -> (
+    std::ops::RangeInclusive<usize>,
+    std::ops::RangeInclusive<usize>,
+) {
+    (r1.min(r2)..=r1.max(r2), c1.min(c2)..=c1.max(c2))
+}
+
+/// The cells in `rows` x `cols` as tab-separated lines, NULL as an empty
+/// field.
+pub(super) fn range_tsv(
+    result: &QueryResult,
+    rows: std::ops::RangeInclusive<usize>,
+    cols: std::ops::RangeInclusive<usize>,
+) -> String {
+    result
+        .rows
+        .get(rows)
+        .unwrap_or_default()
+        .iter()
+        .map(|row| row_tsv(row.get(cols.clone()).unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +353,28 @@ mod tests {
             row_tsv(&[Some("a\tb".into()), None, Some("c".into())]),
             "a b\t\tc"
         );
+    }
+
+    #[test]
+    fn a_range_copies_as_tsv_lines() {
+        let r = result(
+            &["id", "name", "note"],
+            &[
+                &[Some("1"), Some("a"), None],
+                &[Some("2"), Some("b\nc"), Some("x")],
+                &[Some("3"), Some("d"), Some("y")],
+            ],
+        );
+        let (rows, cols) = span((1, 2), (0, 1));
+        assert_eq!((rows.clone(), cols.clone()), (0..=1, 1..=2));
+        assert_eq!(range_tsv(&r, rows, cols), "a\t\nb c\tx");
+        assert_eq!(range_tsv(&r, 0..=2, 0..=2), "1\ta\t\n2\tb c\tx\n3\td\ty");
+        assert_eq!(range_tsv(&r, 5..=6, 0..=0), "");
+    }
+
+    #[test]
+    fn the_gutter_grows_with_the_row_numbers() {
+        assert_eq!(gutter_width(9), gutter_width(1));
+        assert!(gutter_width(10_000) > gutter_width(999));
     }
 }

@@ -452,6 +452,23 @@ impl Monday {
             .unwrap_or_default())
     }
 
+    /// The address of item `id`; `None` when the account sees no such item
+    /// (deleted, or on a board it cannot open).
+    pub fn item_url(&self, id: &str) -> Result<Option<String>, TrackerError> {
+        let data = self.query(
+            "query ($ids: [ID!]) { items(ids: $ids) { url } }",
+            json!({ "ids": [id] }),
+        )?;
+        Ok(data
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("url"))
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned))
+    }
+
     /// An item with its description, newest `updates` updates (with
     /// replies), subitems and files. [`Tracker::item`] asks for 10 updates.
     pub fn item_detail(&self, id: &str, updates: usize) -> Result<ItemDetail, TrackerError> {
@@ -1249,6 +1266,21 @@ mod tests {
             (me.id.as_str(), me.team.as_str(), me.slug.as_str()),
             ("7", "Acme", "acme")
         );
+    }
+
+    #[test]
+    fn an_items_url_is_asked_for_by_its_id() {
+        let url = "https://t.monday.com/boards/9/pulses/3405434706";
+        let (monday, script) = client(vec![
+            (200, json!({ "data": { "items": [ { "url": url } ] } })),
+            (200, json!({ "data": { "items": [] } })),
+        ]);
+        assert_eq!(monday.item_url("3405434706").unwrap().as_deref(), Some(url));
+        assert_eq!(
+            script.sent.lock().unwrap()[0]["variables"]["ids"],
+            json!(["3405434706"])
+        );
+        assert_eq!(monday.item_url("1").unwrap(), None);
     }
 
     #[test]

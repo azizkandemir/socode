@@ -244,6 +244,19 @@ pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) 
     }
 }
 
+/// Opens `url` in SOCode's browser, as a page of the project of the window it
+/// was asked in, whatever the link rules say. Only macOS has the browser
+/// pane: elsewhere the system opens it.
+pub(crate) fn open_in_app(url: &str, window: &Window, cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        cx.open_url(url);
+        return;
+    }
+    let owner = (window.root::<Shell>().flatten().is_some()).then(|| window.window_handle());
+    (cx.default_global::<LinkQueue>().0).push((owner, url.to_owned(), Opens::Here));
+    cx.refresh_windows();
+}
+
 /// Whether a click on `url` in a reply first asks where web links open: it
 /// would leave SOCode only because "Open all links in SOCode" is off (no
 /// rule names it, it is not local, the click did not hold Shift) and the

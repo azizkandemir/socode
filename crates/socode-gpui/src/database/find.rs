@@ -162,6 +162,7 @@ impl DatabaseView {
             (Some(range), FindTarget::Results) => {
                 let cell = (range.start / cols, range.start % cols);
                 self.consoles[ix].selected = Some(cell);
+                self.consoles[ix].anchor = None;
                 self.reveal_cell(ix, cell);
             }
             (None, _) => {}

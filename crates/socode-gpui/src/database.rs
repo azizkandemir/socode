@@ -371,7 +371,11 @@ struct Console {
     /// A PostgreSQL plan shown in place of the result, until the next run.
     plan: Option<plan::PlanView>,
     running: bool,
+    /// The grid's cursor cell.
     selected: Option<(usize, usize)>,
+    /// The other corner of the selected cells; `None` when only the cursor
+    /// cell is selected.
+    anchor: Option<(usize, usize)>,
     scroll_x: f32,
     scroll_y: f32,
     note: Option<String>,
@@ -440,6 +444,15 @@ enum Pending {
         /// On a production source: what has to be typed to run it.
         expect: Option<String>,
     },
+}
+
+/// What a drag that began in the result grid selects.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GridDrag {
+    /// Began on a cell: the cells between it and the mouse.
+    Cells,
+    /// Began on a row number: the whole rows between it and the mouse.
+    Rows,
 }
 
 /// A console showing a table page by page, optionally sorted.
@@ -655,6 +668,8 @@ pub(crate) struct DatabaseView {
     notice: Option<String>,
     focus: FocusHandle,
     grid_focus: FocusHandle,
+    /// What dragging in the grid selects, from where the mouse went down.
+    grid_drag: Option<GridDrag>,
     /// Redis sources: databases and the keys scanned so far.
     redis: HashMap<String, redis::RedisTree>,
     redis_prompt: Option<redis::Prompt>,
@@ -723,6 +738,7 @@ impl Console {
         self.numeric = grid::numeric_columns(&result);
         self.result = Some(result);
         self.selected = None;
+        self.anchor = None;
         self.scroll_x = 0.;
         self.scroll_y = 0.;
     }
@@ -878,6 +894,7 @@ impl DatabaseView {
             notice: None,
             focus: cx.focus_handle(),
             grid_focus: cx.focus_handle(),
+            grid_drag: None,
             redis: HashMap::new(),
             redis_prompt: None,
             redis_confirm: None,
@@ -1205,6 +1222,7 @@ impl DatabaseView {
             plan: None,
             running: false,
             selected: None,
+            anchor: None,
             scroll_x: 0.,
             scroll_y: 0.,
             note: None,
@@ -3408,12 +3426,23 @@ impl DatabaseView {
         let key = event.keystroke.key.as_str();
         let command = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
         let (row, col) = self.consoles[ix].selected.unwrap_or((0, 0));
+        let shift = event.keystroke.modifiers.shift;
         match key {
+            "a" if command => {
+                self.consoles[ix].anchor = Some((0, 0));
+                self.consoles[ix].selected = Some((rows - 1, cols - 1));
+            }
             "c" if command => {
-                let text = if event.keystroke.modifiers.shift {
-                    grid::row_tsv(&result.rows[row.min(rows - 1)])
-                } else {
+                let (span_rows, span_cols) =
+                    self.selected_span(ix).unwrap_or((row..=row, col..=col));
+                let text = if shift {
+                    grid::range_tsv(&result, span_rows, 0..=cols - 1)
+                } else if span_rows.start() == span_rows.end()
+                    && span_cols.start() == span_cols.end()
+                {
                     self.cell_value(ix, row, col).unwrap_or_default()
+                } else {
+                    grid::range_tsv(&result, span_rows, span_cols)
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -3430,7 +3459,7 @@ impl DatabaseView {
                     "home" => (0, col),
                     _ => (rows - 1, col),
                 };
-                self.consoles[ix].selected = Some(next);
+                self.select_cell(ix, next, shift);
                 self.reveal_cell(ix, next);
             }
             "space" | "enter" => self.open_preview(ix, row, col),
@@ -3439,6 +3468,82 @@ impl DatabaseView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Moves the grid's cursor to `cell`; with `extend` the cells between
+    /// the anchor (the old cursor when there is none) and `cell` stay
+    /// selected.
+    fn select_cell(&mut self, ix: usize, cell: (usize, usize), extend: bool) {
+        let Some(console) = self.consoles.get_mut(ix) else {
+            return;
+        };
+        console.anchor = if extend {
+            console.anchor.or(console.selected).or(Some(cell))
+        } else {
+            None
+        };
+        console.selected = Some(cell);
+    }
+
+    /// Selects whole rows: `row` alone, or with `extend` every row from the
+    /// anchor's to `row`.
+    fn select_row(&mut self, ix: usize, row: usize, extend: bool) {
+        let Some(console) = self.consoles.get_mut(ix) else {
+            return;
+        };
+        let cols = console.result.as_ref().map_or(0, |r| r.columns.len());
+        if cols == 0 {
+            return;
+        }
+        let from = if extend {
+            console.anchor.or(console.selected).map_or(row, |(r, _)| r)
+        } else {
+            row
+        };
+        console.anchor = Some((from, 0));
+        console.selected = Some((row, cols - 1));
+    }
+
+    /// Extends the selection while the mouse drags over `row` (and `col`,
+    /// on a cell rather than a row number).
+    fn drag_to(
+        &mut self,
+        ix: usize,
+        row: usize,
+        col: Option<usize>,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.grid_drag = None;
+            return;
+        }
+        let Some(console) = self.consoles.get(ix) else {
+            return;
+        };
+        let before = (console.anchor, console.selected);
+        match (self.grid_drag, col) {
+            (Some(GridDrag::Rows), _) => self.select_row(ix, row, true),
+            (Some(GridDrag::Cells), Some(col)) => self.select_cell(ix, (row, col), true),
+            _ => return,
+        }
+        let console = &self.consoles[ix];
+        if (console.anchor, console.selected) != before {
+            cx.notify();
+        }
+    }
+
+    /// The rows and columns of the selected cells, when more than the cursor
+    /// cell is selected.
+    fn selected_span(
+        &self,
+        ix: usize,
+    ) -> Option<(
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    )> {
+        let console = self.consoles.get(ix)?;
+        Some(grid::span(console.anchor?, console.selected?))
     }
 
     fn open_preview(&mut self, ix: usize, row: usize, col: usize) {
@@ -3470,6 +3575,21 @@ impl DatabaseView {
         }
         let (x, y) = (console.scroll_x, console.scroll_y);
         self.scroll_grid_to(ix, x, y);
+    }
+
+    /// The number the grid shows beside its first row, less one: a table's
+    /// later pages go on counting from the earlier ones.
+    fn first_row_number(&self, ix: usize) -> usize {
+        self.consoles[ix]
+            .paging
+            .as_ref()
+            .map_or(0, |p| p.page * self.limit)
+    }
+
+    /// The width of console `ix`'s row-number column.
+    fn grid_gutter(&self, ix: usize) -> f32 {
+        let (_, rows) = self.grid_size(ix);
+        grid::gutter_width(self.first_row_number(ix) + rows)
     }
 
     /// Total content width and row count of console `ix`'s grid.

@@ -641,10 +641,10 @@ impl SprintBoardView {
         })
     }
 
-    /// Whether `lane` shows as a strip: folded by hand, or empty in the
-    /// monday view (the toolbar's search and filters do not count, so
-    /// typing does not fold lanes) while some lane has cards and the
-    /// lane was not opened by hand.
+    /// Whether `lane` shows as a strip: folded by hand, or empty under
+    /// the monday view and the toolbar's filters (the search does not
+    /// count, so typing does not fold lanes) while some lane has cards
+    /// and the lane was not opened by hand.
     pub(super) fn folded(&self, lane: &Lane) -> bool {
         let title = lane.title();
         if self.collapsed.contains(title) {
@@ -653,7 +653,9 @@ impl SprintBoardView {
         if self.prefs.show_empty_lanes || self.opened.contains(title) {
             return false;
         }
-        let empty = |l: &Lane| !l.cards.iter().any(|c| self.in_view(c));
+        let me = self.me();
+        let empty =
+            |l: &Lane| !(l.cards.iter()).any(|c| self.in_view(c) && self.filters.narrows(c, me));
         empty(lane)
             && self
                 .data

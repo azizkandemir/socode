@@ -265,9 +265,10 @@ Dev tab (docs/native/modes.md).
   lane, the hidden lanes to show again and Reset to monday's order. The
   arrangement is saved per board by lane title (`SprintPrefs::lanes`); a
   strip after the lanes lists hidden ones. A lane the shown monday view
-  leaves empty folds on its own (`SprintBoardView::folded`; the toolbar's
-  search and filters do not count, and nothing folds while every lane is
-  empty) until opened by hand; "Fold empty lanes" turns that off
+  and the toolbar's filters leave empty folds on its own
+  (`SprintBoardView::folded`; the search does not count, and nothing folds
+  while every lane is empty) until opened by hand, and opens again when
+  it has cards; "Fold empty lanes" turns that off
   (`SprintPrefs::show_empty_lanes`). A card dropped on a strip goes to
   that lane's end. Cards show ID, title,
   priority, type/epic, due date (red when overdue), subitems, points, people

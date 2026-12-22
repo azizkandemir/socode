@@ -242,6 +242,11 @@ impl Filters {
                 return false;
             }
         }
+        self.narrows(card, me)
+    }
+
+    /// Whether `card` stays under everything but the search.
+    pub(crate) fn narrows(&self, card: &Card, me: Option<&str>) -> bool {
         if self.mine && !me.is_some_and(|me| card.people_ids.iter().any(|id| id == me)) {
             return false;
         }

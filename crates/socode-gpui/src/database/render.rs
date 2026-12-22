@@ -773,7 +773,7 @@ impl DatabaseView {
             .into_any_element()
     }
 
-    fn status_line(&self, ix: usize) -> String {
+    pub(super) fn status_line(&self, ix: usize) -> String {
         let console = &self.consoles[ix];
         if console.running {
             return "Running…".into();
@@ -798,8 +798,19 @@ impl DatabaseView {
                 }
             )
         };
+        let picked = match self.selected_span(ix) {
+            Some((rows, cols)) if rows.start() != rows.end() || cols.start() != cols.end() => {
+                let (rows, cols) = (rows.count(), cols.count());
+                if cols == result.columns.len() {
+                    format!(" · {rows} row{} selected", if rows == 1 { "" } else { "s" })
+                } else {
+                    format!(" · {rows} × {cols} cells selected")
+                }
+            }
+            _ => String::new(),
+        };
         format!(
-            "{shown} · {:.0} ms to first row, {:.0} ms total",
+            "{shown}{picked} · {:.0} ms to first row, {:.0} ms total",
             result.execution_ms, result.elapsed_ms
         )
     }
@@ -858,6 +869,10 @@ impl DatabaseView {
             return div().into_any_element();
         };
         let (selected, sx, sy) = (console.selected, console.scroll_x, console.scroll_y);
+        let span = console
+            .anchor
+            .zip(selected)
+            .map(|(anchor, cursor)| grid::span(anchor, cursor));
         let total: f32 = console.widths.iter().sum();
         let widths = console.widths.clone();
         let numeric = console.numeric.clone();
@@ -879,6 +894,9 @@ impl DatabaseView {
             .children(widths.into_iter().enumerate().map(|(col, width)| {
                 let value = data.get(col).and_then(|v| v.as_deref());
                 let is_selected = selected == Some((row, col));
+                let in_span = span
+                    .as_ref()
+                    .is_some_and(|(rows, cols)| rows.contains(&row) && cols.contains(&col));
                 div()
                     .id(("database-cell", row * 4096 + col))
                     .w(px(width))
@@ -900,6 +918,7 @@ impl DatabaseView {
                             .is_some_and(|p| find::cell_matches(p, value)),
                         |d| d.bg(rgb(0xe2c08d).opacity(0.3)),
                     )
+                    .when(in_span, |d| d.bg(accent_color().opacity(0.15)))
                     .when(is_selected, |d| {
                         d.bg(accent_color().opacity(0.25))
                             .border_1()
@@ -920,14 +939,19 @@ impl DatabaseView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            if let Some(c) = this.consoles.get_mut(ix) {
-                                c.selected = Some((row, col));
-                            }
+                            this.select_cell(ix, (row, col), event.modifiers.shift);
+                            this.grid_drag = Some(GridDrag::Cells);
                             window.focus(&this.grid_focus, cx);
                             if event.click_count >= 2 {
                                 this.open_preview(ix, row, col);
                             }
                             cx.notify();
+                        }),
+                    )
+                    // Dragging from a cell selects the cells it passes.
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            this.drag_to(ix, row, Some(col), event, cx);
                         }),
                     )
             }))
@@ -983,7 +1007,7 @@ impl DatabaseView {
                     .h(px(len))
             } else {
                 thumb
-                    .left(px(offset))
+                    .left(px(self.grid_gutter(ix) + offset))
                     .bottom(px(1.))
                     .h(px(grid::BAR - 2.))
                     .w(px(len))
@@ -1014,6 +1038,57 @@ impl DatabaseView {
         let sortable = console.paging.as_ref().is_some_and(|p| p.redis.is_none());
         let sort = console.paging.as_ref().and_then(|p| p.sort.clone());
         let _ = vw;
+        let gutter = self.grid_gutter(ix);
+        let first_number = self.first_row_number(ix);
+        let span_rows = console
+            .anchor
+            .zip(console.selected)
+            .map(|(anchor, cursor)| grid::span(anchor, cursor).0);
+        let cursor_row = console.selected.map(|(row, _)| row);
+        let numbers: Vec<AnyElement> = visible
+            .clone()
+            .map(|row| {
+                let marked = span_rows.as_ref().is_some_and(|rows| rows.contains(&row));
+                div()
+                    .id(("database-row-number", row))
+                    .debug_selector(move || format!("database-row-number-{row}"))
+                    .absolute()
+                    .left_0()
+                    .top(px(row as f32 * grid::ROW_HEIGHT - sy))
+                    .w(px(gutter))
+                    .h(px(grid::ROW_HEIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .text_color(content(if marked || cursor_row == Some(row) {
+                        0.85
+                    } else {
+                        0.4
+                    }))
+                    .when(row % 2 == 1, |d| d.bg(content(0.025)))
+                    .when(marked, |d| d.bg(accent_color().opacity(0.15)))
+                    .hover(|s| s.bg(content(0.06)))
+                    .child((first_number + row + 1).to_string())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.select_row(ix, row, event.modifiers.shift);
+                            this.grid_drag = Some(GridDrag::Rows);
+                            window.focus(&this.grid_focus, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            this.drag_to(ix, row, None, event, cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         let rows_el: Vec<AnyElement> = visible.map(|row| self.grid_row(ix, row, cx)).collect();
         let vbar = self.scrollbar(true, ix, cx);
         let hbar = self.scrollbar(false, ix, cx);
@@ -1034,6 +1109,10 @@ impl DatabaseView {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.grid_drag = None),
+            )
             .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
                 let Some(ix) = this.active_index() else {
                     return;
@@ -1052,7 +1131,11 @@ impl DatabaseView {
             .child(
                 gpui::canvas(
                     move |bounds, _, _| {
-                        viewport.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));
+                        // The cells' viewport: the row numbers stay put.
+                        viewport.set((
+                            (f32::from(bounds.size.width) - gutter).max(0.),
+                            f32::from(bounds.size.height),
+                        ));
                     },
                     |_, _, _, _| {},
                 )
@@ -1061,11 +1144,55 @@ impl DatabaseView {
                 .left_0()
                 .size_full(),
             )
+            // The corner above the row numbers selects every loaded row.
+            .child(
+                div()
+                    .id("database-select-all")
+                    .debug_selector(|| "database-select-all".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(gutter))
+                    .h(px(grid::HEADER_HEIGHT))
+                    .border_b_1()
+                    .border_r_1()
+                    .border_color(content(0.1))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(content(0.06)))
+                    .tooltip(tip("Select all rows"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(c) = this.consoles.get_mut(ix) {
+                                let rows = c.result.as_ref().map_or(0, |r| r.rows.len());
+                                let cols = c.result.as_ref().map_or(0, |r| r.columns.len());
+                                if rows > 0 && cols > 0 {
+                                    c.anchor = Some((0, 0));
+                                    c.selected = Some((rows - 1, cols - 1));
+                                }
+                            }
+                            window.focus(&this.grid_focus, cx);
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(grid::HEADER_HEIGHT))
+                    .left_0()
+                    .w(px(gutter))
+                    .bottom(px(grid::BAR))
+                    .overflow_hidden()
+                    .border_r_1()
+                    .border_color(content(0.1))
+                    .children(numbers),
+            )
             .child(
                 div()
                     .absolute()
                     .top_0()
-                    .left_0()
+                    .left(px(gutter))
                     .right(px(grid::BAR))
                     .h(px(grid::HEADER_HEIGHT))
                     .overflow_hidden()
@@ -1171,7 +1298,7 @@ impl DatabaseView {
                 div()
                     .absolute()
                     .top(px(grid::HEADER_HEIGHT))
-                    .left_0()
+                    .left(px(gutter))
                     .right(px(grid::BAR))
                     .bottom(px(grid::BAR))
                     .overflow_hidden()

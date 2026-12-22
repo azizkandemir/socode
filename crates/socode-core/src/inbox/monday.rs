@@ -116,6 +116,22 @@ pub fn monday_board(app: PathBuf, board: &str, refresh: bool) -> Result<BoardSna
     }
 }
 
+/// The monday.com item a branch was named for: `…/#3405434706` →
+/// `3405434706`. Only a numeric id can be monday's.
+pub fn branch_item(branch: &str) -> Option<String> {
+    integrations::writeback::linked_item(branch).filter(|id| Provider::Monday.is_item_id(id))
+}
+
+/// The address of item `id`, asked of monday with the saved token.
+pub fn monday_item_url(id: &str) -> Result<String, String> {
+    let token = integrations::token(Provider::Monday)?
+        .ok_or("Connect monday.com in Settings → Integrations to open its cards.")?;
+    Monday::new(token)
+        .item_url(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("monday.com has no card {id} that this account can open."))
+}
+
 /// The boards the Inbox lists: those followed and those `projects` bind.
 pub fn inbox_boards(followed: &[String], projects: &[PathBuf]) -> Vec<String> {
     let mut boards = followed.to_vec();
@@ -264,6 +280,19 @@ mod tests {
     use crate::integrations::{
         BoardSchema, Group, PeopleCell, StatusCell, StatusOption, TrackerBinding,
     };
+
+    #[test]
+    fn only_a_numeric_branch_id_names_a_monday_item() {
+        let item = |branch| branch_item(branch);
+        assert_eq!(
+            item("ZE/IMPROVEMENTS/DFP-Mobile-App-Discovery-Path/#3405434706").as_deref(),
+            Some("3405434706")
+        );
+        assert_eq!(item("mon-1234-fix-login").as_deref(), Some("1234"));
+        assert_eq!(item("ZE/TASK/Sync-Targeted-Company-Meta/#86cawhx4p"), None);
+        assert_eq!(item("feature/#ENG-123"), None);
+        assert_eq!(item("master"), None);
+    }
 
     fn snapshot() -> BoardSnapshot {
         BoardSnapshot {
