@@ -421,108 +421,6 @@ fn a_run_in_progress_has_its_buttons_and_the_button_its_count(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_button_opens_the_menu_and_new_action_its_dialog(cx: &mut TestAppContext) {
-    let mut fx = Fixture::new(&[], cx);
-    fx.scanned(Scan::default(), false);
-    fx.pick("new-action");
-    assert!(
-        (fx.window)
-            .update(&mut fx.visual, |shell, _, _| shell.action_dialog_open())
-            .unwrap(),
-        "the dialog opens"
-    );
-    assert!(fx.visual.debug_bounds("action-dialog").is_some());
-    fx.click("action-cancel");
-    assert!(fx.dialog().is_none());
-}
-
-#[gpui::test]
-fn debugging_a_custom_venv_shell_action_matches_across_footer_and_header(cx: &mut TestAppContext) {
-    let mut fx = Fixture::new(&[("hydra_aziz.py", "print('hello')\n")], cx);
-    fx.scanned(Scan::default(), true);
-    let venv = fx.root.join("venv3.14");
-    std::fs::create_dir_all(venv.join("bin")).unwrap();
-    std::fs::write(venv.join("pyvenv.cfg"), "version = 3.14.0\n").unwrap();
-    std::fs::write(venv.join("bin/python"), "#!/bin/sh\n").unwrap();
-
-    let project = fx.project.clone();
-    let config = RunConfig {
-        name: "Flask".into(),
-        command: "./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000".into(),
-        env: "FLASK_APP=hydra_aziz.py\nFLASK_ENV=development\nFLASK_DEBUG=0".into(),
-        shell: true,
-        ..RunConfig::default()
-    };
-    let id = fx.feature({
-        let project = project.clone();
-        let config = config.clone();
-        move |window, cx| {
-            let mut runs = settings::runs(&project, cx);
-            let id = runs.add(config);
-            settings::save_runs(&project, runs, window, cx);
-            id
-        }
-    });
-    fx.visual.run_until_parked();
-
-    let debugged: Rc<RefCell<Vec<Spawn>>> = Rc::new(RefCell::new(Vec::new()));
-    let capture = debugged.clone();
-    fx.feature(move |_, cx| {
-        launch::set_debugger(
-            Rc::new(move |spawn, _, _, _| {
-                capture.borrow_mut().push(spawn);
-                launch::resolved(Ok(0))
-            }),
-            cx,
-        );
-    });
-
-    // Footer menu offers Debug on the custom-venv shell action and resolves it.
-    assert!(
-        shape(&fx.menu()).contains(&"Flask > Edit action, Debug, Run".to_owned()),
-        "footer menu should offer Debug on the custom-venv action: {:?}",
-        shape(&fx.menu())
-    );
-    fx.press(&format!("go:{id}"), &format!("debug:{id}"));
-    fx.wait("footer debug to hand the spawn to the debugger", |_| {
-        !debugged.borrow().is_empty()
-    });
-
-    // Starting the same saved shell action via start::debug (used by Header)
-    // yields the exact same resolved Spawn.
-    let checkout = Checkout {
-        project: fx.project.clone(),
-        folder: fx.project.clone(),
-    };
-    let context = socode_core::code::run::RunContext::new(&fx.root, &fx.root);
-    fx.feature(move |_, cx| {
-        start::debug(config, context, checkout, cx);
-    });
-    fx.wait("header debug to hand the spawn to the debugger", |_| {
-        debugged.borrow().len() >= 2
-    });
-
-    let recorded = debugged.borrow();
-    assert_eq!(recorded[0], recorded[1]);
-    let spawn = &recorded[0];
-    assert_eq!(PathBuf::from(&spawn.command), venv.join("bin/python"));
-    assert_eq!(
-        spawn.args,
-        ["-m", "flask", "run", "--host=0.0.0.0", "--port=5000"]
-    );
-    assert_eq!(spawn.cwd, fx.root);
-    let env: std::collections::HashMap<_, _> = spawn.env.iter().cloned().collect();
-    assert_eq!(env["FLASK_APP"], "hydra_aziz.py");
-    assert_eq!(env["FLASK_ENV"], "development");
-    assert_eq!(env["FLASK_DEBUG"], "0");
-    assert_eq!(PathBuf::from(&env["VIRTUAL_ENV"]), venv);
-    assert_eq!(
-        std::env::split_paths(&env["PATH"]).next(),
-        Some(venv.join("bin"))
-    );
-}
-
-#[gpui::test]
 fn actions_menu_resizes_by_its_left_edge_and_remembers_its_width(cx: &mut TestAppContext) {
     cx.update(crate::popover::bind);
     let mut fx = Fixture::new(&[], cx);
@@ -1013,4 +911,106 @@ fn actions_menu_resizes_by_its_top_edge_and_top_left_corner(cx: &mut TestAppCont
         })
         .unwrap();
     assert!(fx.runs().is_empty(), "dragging must not start an action");
+}
+
+#[gpui::test]
+fn the_button_opens_the_menu_and_new_action_its_dialog(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(Scan::default(), false);
+    fx.pick("new-action");
+    assert!(
+        (fx.window)
+            .update(&mut fx.visual, |shell, _, _| shell.action_dialog_open())
+            .unwrap(),
+        "the dialog opens"
+    );
+    assert!(fx.visual.debug_bounds("action-dialog").is_some());
+    fx.click("action-cancel");
+    assert!(fx.dialog().is_none());
+}
+
+#[gpui::test]
+fn debugging_a_custom_venv_shell_action_matches_across_footer_and_header(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("hydra_aziz.py", "print('hello')\n")], cx);
+    fx.scanned(Scan::default(), true);
+    let venv = fx.root.join("venv3.14");
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
+    std::fs::write(venv.join("pyvenv.cfg"), "version = 3.14.0\n").unwrap();
+    std::fs::write(venv.join("bin/python"), "#!/bin/sh\n").unwrap();
+
+    let project = fx.project.clone();
+    let config = RunConfig {
+        name: "Flask".into(),
+        command: "./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000".into(),
+        env: "FLASK_APP=hydra_aziz.py\nFLASK_ENV=development\nFLASK_DEBUG=0".into(),
+        shell: true,
+        ..RunConfig::default()
+    };
+    let id = fx.feature({
+        let project = project.clone();
+        let config = config.clone();
+        move |window, cx| {
+            let mut runs = settings::runs(&project, cx);
+            let id = runs.add(config);
+            settings::save_runs(&project, runs, window, cx);
+            id
+        }
+    });
+    fx.visual.run_until_parked();
+
+    let debugged: Rc<RefCell<Vec<Spawn>>> = Rc::new(RefCell::new(Vec::new()));
+    let capture = debugged.clone();
+    fx.feature(move |_, cx| {
+        launch::set_debugger(
+            Rc::new(move |spawn, _, _, _| {
+                capture.borrow_mut().push(spawn);
+                launch::resolved(Ok(0))
+            }),
+            cx,
+        );
+    });
+
+    // Footer menu offers Debug on the custom-venv shell action and resolves it.
+    assert!(
+        shape(&fx.menu()).contains(&"Flask > Edit action, Debug, Run".to_owned()),
+        "footer menu should offer Debug on the custom-venv action: {:?}",
+        shape(&fx.menu())
+    );
+    fx.press(&format!("go:{id}"), &format!("debug:{id}"));
+    fx.wait("footer debug to hand the spawn to the debugger", |_| {
+        !debugged.borrow().is_empty()
+    });
+
+    // Starting the same saved shell action via start::debug (used by Header)
+    // yields the exact same resolved Spawn.
+    let checkout = Checkout {
+        project: fx.project.clone(),
+        folder: fx.project.clone(),
+    };
+    let context = socode_core::code::run::RunContext::new(&fx.root, &fx.root);
+    fx.feature(move |_, cx| {
+        start::debug(config, context, checkout, cx);
+    });
+    fx.wait("header debug to hand the spawn to the debugger", |_| {
+        debugged.borrow().len() >= 2
+    });
+
+    let recorded = debugged.borrow();
+    assert_eq!(recorded[0], recorded[1]);
+    let spawn = &recorded[0];
+    assert_eq!(PathBuf::from(&spawn.command), venv.join("bin/python"));
+    assert_eq!(
+        spawn.args,
+        ["-m", "flask", "run", "--host=0.0.0.0", "--port=5000"]
+    );
+    assert_eq!(spawn.cwd, fx.root);
+    let env: std::collections::HashMap<_, _> = spawn.env.iter().cloned().collect();
+    assert_eq!(env["FLASK_APP"], "hydra_aziz.py");
+    assert_eq!(env["FLASK_ENV"], "development");
+    assert_eq!(env["FLASK_DEBUG"], "0");
+    assert_eq!(PathBuf::from(&env["VIRTUAL_ENV"]), venv);
+    assert_eq!(
+        std::env::split_paths(&env["PATH"]).next(),
+        Some(venv.join("bin"))
+    );
 }
