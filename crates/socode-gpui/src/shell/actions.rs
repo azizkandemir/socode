@@ -47,6 +47,14 @@ impl Shell {
     }
 
     #[cfg(test)]
+    pub(crate) fn actions_menu_surface(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        self.menu
+            .as_ref()
+            .filter(|open| open.target == MenuTarget::Actions)
+            .and_then(|open| open.menu.read(cx).surface_region().get())
+    }
+
+    #[cfg(test)]
     pub(crate) fn action_dialog_open(&self) -> bool {
         self.action_dialog.is_some()
     }

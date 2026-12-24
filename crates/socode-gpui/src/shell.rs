@@ -6336,7 +6336,7 @@ impl Shell {
                     && this.menu_open(&MenuTarget::Actions)
                     && crate::run_ui::footer::is_stop(id)
                 {
-                    this.run_actions_menu(&id.clone(), window, cx);
+                    this.run_actions_menu(id, window, cx);
                     return;
                 }
                 let Some(open) = this.menu.take() else {

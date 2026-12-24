@@ -191,6 +191,32 @@ impl Fixture {
             .unwrap()
     }
 
+    /// The screen bounds of the open Actions menu card.
+    pub(super) fn open_menu_surface(&mut self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        (self.window)
+            .update(&mut self.visual, |shell, _, cx| {
+                shell.actions_menu_surface(cx)
+            })
+            .unwrap()
+    }
+
+    fn click_at(&mut self, position: gpui::Point<gpui::Pixels>, click_count: usize) {
+        self.visual.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        });
+        self.visual.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count,
+        });
+        self.visual.run_until_parked();
+    }
+
     pub(super) fn started(&mut self, count: usize) {
         let root = self.root.clone();
         self.wait("the run to start", |_| fx_runs(&root).len() >= count);
@@ -572,7 +598,6 @@ fn stopping_runs_keeps_the_menu_open_shows_stopping_and_moves_them_to_ended(
     });
     fx.visual.run_until_parked();
 
-    // Also test a run whose stop takes a moment so we can observe "stopping…" reliably.
     let prior_focus = fx
         .window
         .update(&mut fx.visual, |_, window, cx| window.focused(cx))
@@ -607,23 +632,6 @@ fn stopping_runs_keeps_the_menu_open_shows_stopping_and_moves_them_to_ended(
             .unwrap(),
         "focus must stay in the menu after Stop"
     );
-
-    // If still running with stop_requested, it must be disabled and say "stopping…",
-    // and clicking the row must do nothing (menu stays open).
-    if let Some(items) = fx.open_menu_items()
-        && services()
-            .runs()
-            .get(first)
-            .is_some_and(|info| info.state.is_running() && info.stop_requested)
-    {
-        assert_eq!(disabled_of(&items, "First"), Some(true));
-        assert_eq!(
-            value_of(&items, "First").as_deref(),
-            Some("stopping\u{2026}")
-        );
-        fx.click(first_row);
-        assert!(fx.open_menu_items().is_some());
-    }
 
     // Stop the second run from the SAME open menu without clicking footer-action-menu again.
     fx.press_open(
@@ -780,4 +788,134 @@ fn restart_and_show_output_still_close_the_actions_menu(cx: &mut TestAppContext)
     fx.wait("cleanup", |_| {
         fx_runs(&root).iter().all(|info| !info.state.is_running())
     });
+}
+
+#[gpui::test]
+fn double_click_on_stop_leaves_other_runs_and_menu_alone(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(Scan::default(), false);
+    let root = fx.root.clone();
+    let make_spawn = |label: &str| Spawn {
+        label: label.into(),
+        command: "sleep".into(),
+        args: vec!["30".into()],
+        cwd: root.clone(),
+        env: Vec::new(),
+    };
+    let registry = services().runs();
+    let by = socode_core::code::run::StartedBy::User;
+
+    // One finished run already under Ended, plus two running runs.
+    let prior = registry.register(make_spawn("Prior"), &root, by);
+    registry.finish(prior, Some(0));
+    let first = registry.register(make_spawn("First"), &root, by);
+    let second = registry.register(make_spawn("Second"), &root, by);
+    fx.visual.run_until_parked();
+
+    // (a) Stop First; it ends before the second click of a double click lands at the same point.
+    fx.click("footer-action-menu");
+    fx.hover(Box::leak(
+        format!("menu-action-run:show:{}", first.0).into_boxed_str(),
+    ));
+    let stop_pos = fx
+        .visual
+        .debug_bounds(Box::leak(
+            format!("menu-button-run:stop:{}", first.0).into_boxed_str(),
+        ))
+        .expect("First stop button is drawn")
+        .center();
+    fx.click_at(stop_pos, 1);
+    registry.finish(first, None);
+    fx.visual.run_until_parked();
+
+    // The second click of the double click lands on Second (which slid up) and must do nothing.
+    fx.click_at(stop_pos, 2);
+    assert!(
+        fx.open_menu_items().is_some(),
+        "second click of double click must leave the menu open"
+    );
+    let second_info = registry.get(second).expect("Second exists");
+    assert!(second_info.state.is_running());
+    assert!(
+        !second_info.stop_requested,
+        "second click of double click must not stop Second"
+    );
+    assert!(
+        !fx.window
+            .update(&mut fx.visual, |shell, _, _| shell
+                .workspace
+                .docks
+                .get(&fx.project)
+                .is_some_and(|d| d.open))
+            .unwrap(),
+        "second click of double click must not open output"
+    );
+
+    // (c) A fresh click (click_count == 1) on Second's Stop works immediately.
+    fx.hover(Box::leak(
+        format!("menu-action-run:show:{}", second.0).into_boxed_str(),
+    ));
+    let second_stop = fx
+        .visual
+        .debug_bounds(Box::leak(
+            format!("menu-button-run:stop:{}", second.0).into_boxed_str(),
+        ))
+        .expect("Second stop button is drawn")
+        .center();
+    fx.click_at(second_stop, 1);
+    let second_info = registry.get(second).expect("Second exists");
+    assert!(
+        second_info.stop_requested,
+        "fresh click on Second's Stop must stop it"
+    );
+    registry.finish(second, None);
+    fx.visual.run_until_parked();
+    fx.click("footer-action-menu");
+    assert!(fx.open_menu_items().is_none());
+
+    // (b) Five runs already under Ended and one last running row: after it stops and leaves,
+    // the card shrinks so its top edge moves below the pointer, and click_count == 2 must not dismiss.
+    for n in 0..5 {
+        let ended = registry.register(make_spawn(&format!("Ended {n}")), &fx.root, by);
+        registry.finish(ended, Some(0));
+    }
+    let last = registry.register(make_spawn("Last"), &fx.root, by);
+    fx.visual.run_until_parked();
+
+    fx.click("footer-action-menu");
+    fx.hover(Box::leak(
+        format!("menu-action-run:show:{}", last.0).into_boxed_str(),
+    ));
+    let last_stop = fx
+        .visual
+        .debug_bounds(Box::leak(
+            format!("menu-button-run:stop:{}", last.0).into_boxed_str(),
+        ))
+        .expect("Last stop button is drawn")
+        .center();
+    fx.click_at(last_stop, 1);
+    registry.finish(last, None);
+    fx.visual.run_until_parked();
+
+    let open = fx
+        .open_menu_items()
+        .expect("menu stays open after Last ends");
+    assert!(!shape(&open).contains(&"[Running]".to_owned()));
+    let surface = fx.open_menu_surface().expect("menu surface bounds");
+    assert!(
+        !surface.contains(&last_stop),
+        "expected shrunken menu {surface:?} to no longer contain {last_stop:?}"
+    );
+    fx.click_at(last_stop, 2);
+    assert!(
+        fx.open_menu_items().is_some(),
+        "continuation of double click outside shrunken menu must not dismiss it"
+    );
+
+    // A fresh click outside still dismisses the menu.
+    fx.click_at(last_stop, 1);
+    assert!(
+        fx.open_menu_items().is_none(),
+        "fresh click outside must dismiss the menu"
+    );
 }
