@@ -46,7 +46,6 @@ pub(crate) fn folder(text: &str) -> String {
 /// A folder chosen in the picker as the Folder field shows and saves it:
 /// empty for the project's root, relative to `project` when inside it, and
 /// absolute otherwise.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn chosen_folder(chosen: &Path, project: &str) -> String {
     if !project.is_empty() {
         let project_path = Path::new(project);

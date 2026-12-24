@@ -499,3 +499,90 @@ fn the_group_editor_switches_debuggable_members_and_reloads_saved_modes(cx: &mut
         [MemberMode::Run, MemberMode::Debug, MemberMode::Run]
     );
 }
+
+#[gpui::test]
+fn choosing_a_folder_fills_the_folder_field_and_cancelling_keeps_it(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(Scan::default(), false);
+    let outside_dir = tempfile::tempdir().unwrap();
+    let outside = outside_dir.path().canonicalize().unwrap();
+    let api = fx.root.join("api");
+    std::fs::create_dir_all(&api).unwrap();
+
+    let dialog = fx.open_dialog(Opening::NewAction);
+    assert!(fx.visual.debug_bounds("action-folder-choose").is_some());
+
+    // Cancelling leaves a typed folder unchanged.
+    fx.edit_dialog(&dialog, |dialog, _, cx| {
+        dialog.type_into(Field::Folder, "typed/dir", cx);
+    });
+    // Trigger an error after the typed folder's Changed event has flushed,
+    // to confirm cancelling keeps it and choosing clears it like typing.
+    fx.edit_dialog(&dialog, |dialog, window, cx| {
+        dialog.save_action(window, cx);
+        assert!(dialog.error().is_some());
+    });
+    fx.click("action-folder-choose");
+    assert!(fx.visual.did_prompt_for_paths());
+    fx.visual.simulate_path_prompt_response(|options| {
+        assert!(options.directories);
+        assert!(!options.files);
+        assert!(!options.multiple);
+        assert_eq!(options.prompt.as_deref(), Some("Choose"));
+        None
+    });
+    fx.visual.run_until_parked();
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_eq!(dialog.field_text(Field::Folder, cx), "typed/dir");
+        assert!(dialog.error().is_some());
+    });
+
+    // Picking a folder outside the project stores its absolute path and clears error.
+    fx.click("action-folder-choose");
+    assert!(fx.visual.did_prompt_for_paths());
+    let outside_pick = outside.clone();
+    fx.visual
+        .simulate_path_prompt_response(move |_| Some(vec![outside_pick]));
+    fx.visual.run_until_parked();
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_eq!(
+            dialog.field_text(Field::Folder, cx),
+            outside.to_string_lossy()
+        );
+        assert_eq!(dialog.error(), None);
+    });
+
+    // Picking the project's own folder empties the field.
+    fx.click("action-folder-choose");
+    let root_pick = fx.root.clone();
+    fx.visual
+        .simulate_path_prompt_response(move |_| Some(vec![root_pick]));
+    fx.visual.run_until_parked();
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_eq!(dialog.field_text(Field::Folder, cx), "");
+    });
+
+    // Picking a folder inside the project fills its relative path and saves as cwd.
+    fx.click("action-folder-choose");
+    let api_pick = api.clone();
+    fx.visual
+        .simulate_path_prompt_response(move |_| Some(vec![api_pick]));
+    fx.visual.run_until_parked();
+    dialog.read_with(&fx.visual, |dialog, cx| {
+        assert_eq!(dialog.field_text(Field::Folder, cx), "api");
+    });
+    fx.edit_dialog(&dialog, |dialog, window, cx| {
+        dialog.type_into(Field::Name, "API", cx);
+        dialog.type_into(Field::Command, "make serve", cx);
+        dialog.save_action(window, cx);
+    });
+    assert!(fx.dialog().is_none());
+    let runs = fx.saved_runs();
+    assert_eq!(runs.configs.len(), 1);
+    assert_eq!(runs.configs[0].cwd, "api");
+
+    // Editing an action also shows the chooser button.
+    let id = runs.configs[0].id.clone();
+    fx.open_dialog(Opening::EditAction(id));
+    assert!(fx.visual.debug_bounds("action-folder-choose").is_some());
+}

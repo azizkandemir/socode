@@ -15,8 +15,8 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Role,
-    SharedString, Subscription, Window, div, img, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    PathPromptOptions, Role, SharedString, Subscription, Window, div, img, prelude::*, px,
 };
 use socode_core::{
     code::run::{
@@ -697,6 +697,35 @@ impl ActionDialog {
         cx.emit(DialogClosed);
     }
 
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match picker.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next().map(Ok),
+                Ok(Err(error)) => Some(Err(format!("Could not choose a folder: {error}"))),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| match picked {
+                Some(Ok(path)) => {
+                    let text = actions::chosen_folder(&path, &this.project);
+                    Self::set(&this.folder, &text, cx);
+                    cx.notify();
+                }
+                Some(Err(error)) => {
+                    this.error = Some(error.into());
+                    cx.notify();
+                }
+                None => {}
+            });
+        })
+        .detach();
+    }
+
     // The selects.
 
     fn popup_items(&self, kind: Popup, cx: &App) -> Vec<MenuItem> {
@@ -1298,11 +1327,16 @@ impl ActionDialog {
                 .map_or_else(|| "None".into(), |group| group.name.clone().into()),
         };
         let group_open = self.popup.as_ref().is_some_and(|p| p.kind == Popup::Group);
+        let choose_folder = icon_button("action-folder-choose", "Choose folder", "folder-open")
+            .debug_selector(|| "action-folder-choose".into())
+            .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)));
         let folder = field_frame()
             .h(px(32.))
+            .pr(px(4.))
             .font_family(crate::fonts::mono())
             .child(icon("folder-01", 14.).text_color(content(0.55)))
-            .child(div().flex_1().min_w_0().child(self.folder.clone()));
+            .child(div().flex_1().min_w_0().child(self.folder.clone()))
+            .child(choose_folder);
         let more_toggle = div()
             .id("action-more")
             .debug_selector(|| "action-more".into())
