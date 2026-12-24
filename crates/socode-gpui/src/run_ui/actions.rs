@@ -8,6 +8,7 @@ use socode_core::{
     code::run::{ProjectRuns, RunConfig, RunGroup, StartOrder, Wait},
     project_scan::{Scan, Suggestion, Technology},
 };
+use std::path::Path;
 
 /// The icons an action can wear, in picker order; the first is the default.
 pub(crate) const ACTION_ICONS: [&str; 10] = [
@@ -40,6 +41,32 @@ pub(crate) fn folder(text: &str) -> String {
         "." => String::new(),
         trimmed => trimmed.to_owned(),
     }
+}
+
+/// A folder chosen in the picker as the Folder field shows and saves it:
+/// empty for the project's root, relative to `project` when inside it, and
+/// absolute otherwise.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn chosen_folder(chosen: &Path, project: &str) -> String {
+    if !project.is_empty() {
+        let project_path = Path::new(project);
+        let relative = chosen
+            .strip_prefix(project_path)
+            .ok()
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                let chosen_real = std::fs::canonicalize(chosen).ok()?;
+                let project_real = std::fs::canonicalize(project_path).ok()?;
+                chosen_real
+                    .strip_prefix(&project_real)
+                    .ok()
+                    .map(Path::to_path_buf)
+            });
+        if let Some(relative) = relative {
+            return folder(&relative.to_string_lossy());
+        }
+    }
+    chosen.to_string_lossy().into_owned()
 }
 
 /// The action a suggestion becomes, not yet saved.
@@ -305,5 +332,46 @@ mod tests {
         assert_eq!(group_for(&Scan::default(), &runs, &api), Some(first));
         let build = suggestion("Build", "make", "", Wait::None);
         assert_eq!(group_for(&scan, &runs, &build), None);
+    }
+
+    #[test]
+    fn a_chosen_folder_is_relative_to_the_project_or_stays_absolute() {
+        assert_eq!(chosen_folder(Path::new("/work/shop"), "/work/shop"), "");
+        assert_eq!(chosen_folder(Path::new("/work/shop/"), "/work/shop"), "");
+        assert_eq!(
+            chosen_folder(Path::new("/work/shop/api"), "/work/shop"),
+            "api"
+        );
+        assert_eq!(
+            chosen_folder(Path::new("/work/shop/services/billing/"), "/work/shop"),
+            "services/billing"
+        );
+        assert_eq!(
+            chosen_folder(Path::new("/work/shop-old"), "/work/shop"),
+            "/work/shop-old"
+        );
+        assert_eq!(
+            chosen_folder(Path::new("/work/billing"), "/work/shop"),
+            "/work/billing"
+        );
+        assert_eq!(chosen_folder(Path::new("/"), "/work/shop"), "/");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_folder_matches_a_project_opened_through_a_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real/shop");
+        let nested = real.join("services/billing");
+        std::fs::create_dir_all(&nested).unwrap();
+        let link = temp.path().join("link-shop");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let project = link.to_string_lossy();
+        assert_eq!(chosen_folder(&real, &project), "");
+        assert_eq!(chosen_folder(&nested, &project), "services/billing");
+        let sibling = temp.path().join("real/shop-old");
+        std::fs::create_dir_all(&sibling).unwrap();
+        assert_eq!(chosen_folder(&sibling, &project), sibling.to_string_lossy());
     }
 }
