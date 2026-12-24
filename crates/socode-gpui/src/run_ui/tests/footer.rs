@@ -560,6 +560,12 @@ fn actions_menu_resizes_by_its_left_edge_and_remembers_its_width(cx: &mut TestAp
             && (handle.bottom() - card_before.bottom()).abs() <= gpui::px(0.5),
         "handle spans the card's full height: handle={handle:?}, card={card_before:?}"
     );
+    let line = fx.visual.debug_bounds("actions-menu-resize-line").unwrap();
+    let corner = gpui::px(crate::popover::RADIUS);
+    assert!(
+        line.top() >= card_before.top() + corner && line.bottom() <= card_before.bottom() - corner,
+        "the line stays between the card's rounded corners: line={line:?}, card={card_before:?}"
+    );
     assert_eq!(card_before.size.width, gpui::px(240.));
     let row_before = fx.visual.debug_bounds(row_sel).unwrap();
     let val_before = fx.visual.debug_bounds(val_sel).unwrap();
@@ -749,7 +755,7 @@ fn actions_menu_escape_ends_drag_and_narrow_window_keeps_saved_width(cx: &mut Te
     fx.visual.run_until_parked();
     (fx.window)
         .update(&mut fx.visual, |shell, _, _| {
-            assert!(!shell.actions_menu_resizing());
+            assert!(!shell.is_actions_menu_resizing());
             assert_eq!(shell.actions_menu_saved_width(), 440.);
         })
         .unwrap();
@@ -764,7 +770,7 @@ fn actions_menu_escape_ends_drag_and_narrow_window_keeps_saved_width(cx: &mut Te
     fx.visual.run_until_parked();
     let card = (fx.window)
         .update(&mut fx.visual, |shell, _, cx| {
-            assert!(!shell.actions_menu_resizing());
+            assert!(!shell.is_actions_menu_resizing());
             assert_eq!(shell.actions_menu_saved_width(), 440.);
             shell.actions_menu_surface_bounds(cx).unwrap()
         })
@@ -809,4 +815,58 @@ fn actions_menu_escape_ends_drag_and_narrow_window_keeps_saved_width(cx: &mut Te
         card_narrow.size.width < gpui::px(720.),
         "narrow window draws narrower than saved width: {card_narrow:?}"
     );
+}
+
+#[gpui::test]
+fn open_actions_menu_follows_the_window_size(cx: &mut TestAppContext) {
+    cx.update(crate::popover::bind);
+    let mut fx = Fixture::new(&[], cx);
+    let wide = gpui::size(gpui::px(1200.), gpui::px(800.));
+    fx.visual.simulate_resize(wide);
+    fx.visual.run_until_parked();
+    fx.scanned(Scan::default(), false);
+    let command =
+        "/opt/homebrew/bin/python3 -m uvicorn app.main:app --reload --port 8000 ".repeat(3);
+    // The first row is active and shows its buttons in place of its value.
+    let ids = fx.configure(&[("First", "true"), ("Copilot Workers", command.trim())]);
+    let value: &'static str = Box::leak(format!("menu-value-go:{}", ids[1]).into_boxed_str());
+
+    fx.click("footer-action-menu");
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let far_left = handle.center() - gpui::point(gpui::px(900.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_up(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+
+    // The menu stays open while the window shrinks and grows back.
+    let narrow = gpui::size(gpui::px(500.), gpui::px(800.));
+    for window in [wide, narrow, wide] {
+        fx.visual.simulate_resize(window);
+        fx.visual.run_until_parked();
+        let card = (fx.window)
+            .update(&mut fx.visual, |shell, _, cx| {
+                assert_eq!(shell.actions_menu_saved_width(), 720.);
+                shell.actions_menu_surface_bounds(cx).unwrap()
+            })
+            .unwrap();
+        assert!(
+            card.left() >= gpui::px(7.5) && card.right() <= window.width - gpui::px(7.5),
+            "the card stays inside a window of {window:?}: {card:?}"
+        );
+        assert_eq!(card.size.width < gpui::px(720.), window == narrow);
+        let cap = gpui::px(96.) + (card.size.width - gpui::px(240.)) / 2.;
+        let drawn = fx.visual.debug_bounds(value).unwrap().size.width;
+        assert!(
+            (drawn - cap).abs() <= gpui::px(1.),
+            "a long value fills its share of a {:?} menu: {drawn:?} of {cap:?}",
+            card.size.width
+        );
+    }
 }

@@ -6235,6 +6235,10 @@ impl Shell {
                     })
                     .when(open.target == MenuTarget::Actions, |p| {
                         let width = self.actions_menu_drawn_width();
+                        // The window's size changes the width too, not only a drag.
+                        let value_max = actions::actions_menu_value_max_width(width);
+                        open.menu
+                            .update(cx, |menu, cx| menu.set_value_max_width(value_max, cx));
                         p.side(Side::Top)
                             .align(crate::popover::Align::End)
                             .max_width(width)
@@ -6292,8 +6296,6 @@ impl Shell {
             // ("Agents: Read & write, never ask").
             if target == MenuTarget::Databases {
                 menu.submenu_width(280.)
-            } else if target == MenuTarget::Actions {
-                menu.value_max_width(actions::actions_menu_value_max_width(width))
             } else {
                 menu
             }

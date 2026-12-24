@@ -303,7 +303,7 @@ type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 const MENU_IN: f32 = 0.17;
 const MENU_TRAVEL: f32 = 8.;
 const SUBMENU_GAP: f32 = 4.;
-const RADIUS: f32 = 12.;
+pub(crate) const RADIUS: f32 = 12.;
 // GlassBackdrop's backdrop-blur-xl.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const BLUR: f32 = 24.;
@@ -1268,10 +1268,6 @@ impl Menu {
         self
     }
     /// Override the cap on a top-level row's trailing value text.
-    pub(crate) fn value_max_width(mut self, max: f32) -> Self {
-        self.value_max_width = max;
-        self
-    }
     pub(crate) fn set_value_max_width(&mut self, max: f32, cx: &mut Context<Self>) {
         if self.value_max_width != max {
             self.value_max_width = max;
@@ -3284,7 +3280,7 @@ mod tests {
             snug_card.size.width
         );
 
-        // Widened value cap: value gets more room while staying capped at value_max_width.
+        // Widened value cap: the value gets more room and stops at the cap.
         let wide_items = vec![
             MenuAction::new("wide", "Copilot Workers")
                 .value(long_command)
@@ -3294,9 +3290,9 @@ mod tests {
             cx.open_window(Default::default(), |window, cx| {
                 cx.new(|cx| {
                     let menu = cx.new(|cx| {
-                        Menu::new("Wide", wide_items, window, cx)
-                            .width(480.)
-                            .value_max_width(216.)
+                        let mut menu = Menu::new("Wide", wide_items, window, cx).width(480.);
+                        menu.set_value_max_width(216., cx);
+                        menu
                     });
                     MenuHost {
                         menu,
@@ -3312,12 +3308,12 @@ mod tests {
         let wide_value = wide_visual.debug_bounds("menu-value-wide").unwrap();
         assert!(
             wide_value.size.width > px(150.),
-            "widened value_max_width lets long value grow past 96 px: {:?}",
+            "a raised cap lets a long value grow past 96 px: {:?}",
             wide_value.size.width
         );
         assert!(
             wide_value.size.width <= px(216.5),
-            "widened value_max_width caps value at 216 px: {:?}",
+            "a raised cap stops a value at 216 px: {:?}",
             wide_value.size.width
         );
 

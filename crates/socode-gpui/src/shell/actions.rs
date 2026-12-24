@@ -55,22 +55,9 @@ impl Shell {
         }
     }
 
-    fn sync_actions_menu_value_max_width(&self, cx: &mut Context<Self>) {
-        if let Some(open) = self
-            .menu
-            .as_ref()
-            .filter(|open| open.target == MenuTarget::Actions)
-        {
-            let max = actions_menu_value_max_width(self.actions_menu_drawn_width());
-            open.menu
-                .update(cx, |menu, cx| menu.set_value_max_width(max, cx));
-        }
-    }
-
     fn reset_actions_menu_width(&mut self, cx: &mut Context<Self>) {
         self.actions_menu_resize = None;
         self.workspace.actions_menu_width = crate::workspace::ACTIONS_MENU_DEFAULT_WIDTH;
-        self.sync_actions_menu_value_max_width(cx);
         self.persist(cx);
         cx.notify();
     }
@@ -89,7 +76,17 @@ impl Shell {
             .left(px(-1.))
             .w(px(6.))
             .cursor(CursorStyle::ResizeLeftRight)
-            .child(resize_border(true, self.actions_menu_resize.is_some()))
+            // Between the card's rounded corners, which do not clip it.
+            .child(
+                div()
+                    .debug_selector(|| "actions-menu-resize-line".to_owned())
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(crate::popover::RADIUS))
+                    .bottom(px(crate::popover::RADIUS))
+                    .child(resize_border(true, self.actions_menu_resize.is_some())),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -149,7 +146,6 @@ impl Shell {
         if event.pressed_button == Some(MouseButton::Left) {
             let width = width - (event.position.x - start).as_f32();
             self.drag_resize(ResizeTarget::ActionsMenu, width, cx);
-            self.sync_actions_menu_value_max_width(cx);
         } else {
             self.release_resizes(cx);
         }
@@ -186,7 +182,7 @@ impl Shell {
     }
 
     #[cfg(test)]
-    pub(crate) fn actions_menu_resizing(&self) -> bool {
+    pub(crate) fn is_actions_menu_resizing(&self) -> bool {
         self.actions_menu_resize.is_some()
     }
 
