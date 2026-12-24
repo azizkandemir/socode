@@ -962,6 +962,7 @@ impl Model {
             ),
             (None, None) => self.line(Tone::Info, "The debug session ended."),
         }
+        code_shell::refresh(cx);
     }
 
     /// Opens the file at the stop and brings the tab forward. While an

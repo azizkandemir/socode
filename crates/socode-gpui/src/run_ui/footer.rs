@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     code_shell::{
+        self,
         context::{self, Checkout},
         launch, settings,
     },
@@ -78,6 +79,21 @@ fn live_sessions() -> Vec<std::sync::Arc<socode_core::code::dap::Session>> {
 /// its running members, as the runs they are.
 pub(crate) fn running_count(project: &str, cx: &App) -> usize {
     running_runs(project, cx).len() + live_sessions().len()
+}
+
+/// Whether picking `id` stops something and leaves the menu open.
+pub(crate) fn is_stop(id: &str) -> bool {
+    id.starts_with("run:stop:") || id.starts_with("stop-debug:") || id.starts_with("group-stop:")
+}
+
+fn is_stopping(handle: start::Handle, infos: &HashMap<RunId, RunInfo>) -> bool {
+    match handle {
+        start::Handle::Run(id) => infos.get(&id).is_some_and(|info| info.stop_requested),
+        start::Handle::Debug(id) => services()
+            .dap()
+            .get(id)
+            .is_some_and(|session| session.stop_requested()),
+    }
 }
 
 /// "12s", "4m", "2h".
@@ -148,7 +164,9 @@ fn running_buttons(info: &RunInfo, restart: bool, cx: &App) -> Vec<RowButton> {
         );
     }
     buttons.push(
-        RowButton::icon(format!("run:stop:{id}"), "square", "Stop").tinted(run_tint(RunTint::Stop)),
+        RowButton::icon(format!("run:stop:{id}"), "square", "Stop")
+            .tinted(run_tint(RunTint::Stop))
+            .keep_open(),
     );
     buttons
 }
@@ -180,36 +198,50 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         .unwrap_or(&group.text)
         .to_owned();
         let first = group.members.first().map(|(_, handle)| *handle);
+        let stopping = !group.members.is_empty()
+            && group
+                .members
+                .iter()
+                .all(|(_, handle)| is_stopping(*handle, &infos));
         let mut row = MenuAction::new(format!("group-show:{}", group.id), group.name.clone())
             .icon("dot")
-            .icon_color(dot(true, false))
-            .value(value);
-        if let Some(first) = first {
-            let (id, glyph, tip) = match first {
-                start::Handle::Run(id) => (format!("run:show:{}", id.0), "terminal", "Show output"),
-                start::Handle::Debug(id) => (format!("debug-show:{id}"), "bug", "Show debugger"),
-            };
-            let button = RowButton::icon(id, glyph, tip);
-            row = row.button(match first {
-                start::Handle::Run(_) => button,
-                start::Handle::Debug(_) => button.tinted(run_tint(RunTint::Debug)),
-            });
-        }
-        rows.push(
-            row.button(
-                RowButton::icon(
-                    format!("group-restart:{}", group.id),
-                    "rotate-ccw",
-                    "Restart",
+            .icon_color(dot(true, false));
+        if stopping {
+            rows.push(row.disabled(true).value("stopping\u{2026}").into());
+        } else {
+            row = row.value(value);
+            if let Some(first) = first {
+                let (id, glyph, tip) = match first {
+                    start::Handle::Run(id) => {
+                        (format!("run:show:{}", id.0), "terminal", "Show output")
+                    }
+                    start::Handle::Debug(id) => {
+                        (format!("debug-show:{id}"), "bug", "Show debugger")
+                    }
+                };
+                let button = RowButton::icon(id, glyph, tip);
+                row = row.button(match first {
+                    start::Handle::Run(_) => button,
+                    start::Handle::Debug(_) => button.tinted(run_tint(RunTint::Debug)),
+                });
+            }
+            rows.push(
+                row.button(
+                    RowButton::icon(
+                        format!("group-restart:{}", group.id),
+                        "rotate-ccw",
+                        "Restart",
+                    )
+                    .tinted(run_tint(RunTint::Restart)),
                 )
-                .tinted(run_tint(RunTint::Restart)),
-            )
-            .button(
-                RowButton::icon(format!("group-stop:{}", group.id), "square", "Stop")
-                    .tinted(run_tint(RunTint::Stop)),
-            )
-            .into(),
-        );
+                .button(
+                    RowButton::icon(format!("group-stop:{}", group.id), "square", "Stop")
+                        .tinted(run_tint(RunTint::Stop))
+                        .keep_open(),
+                )
+                .into(),
+            );
+        }
         for (label, handle) in &group.members {
             match handle {
                 start::Handle::Run(id) => {
@@ -218,10 +250,14 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
                     };
                     let mut row = MenuAction::new(format!("run:show:{}", id.0), label.clone())
                         .icon(member_icon(info, cx))
-                        .indent(22.)
-                        .value(running_value(info, cx));
-                    for button in running_buttons(info, false, cx) {
-                        row = row.button(button);
+                        .indent(22.);
+                    if info.stop_requested {
+                        row = row.disabled(true).value("stopping\u{2026}");
+                    } else {
+                        row = row.value(running_value(info, cx));
+                        for button in running_buttons(info, false, cx) {
+                            row = row.button(button);
+                        }
                     }
                     rows.push(row.into());
                 }
@@ -232,42 +268,47 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
                     if session.state().is_terminated() {
                         continue;
                     }
-                    let port = start::config_of_debug(*id, cx).and_then(|config_id| {
-                        settings::runs(project, cx)
-                            .get(&config_id)
-                            .and_then(actions::port_of)
-                    });
-                    let state = match session.state() {
-                        SessionState::Stopped(_) => "debugging \u{00b7} paused",
-                        _ => "debugging",
-                    };
-                    let value = match port {
-                        Some(port) => format!("{state} \u{00b7} :{port}"),
-                        None => state.to_owned(),
-                    };
                     let mut row = MenuAction::new(format!("debug-show:{id}"), label.clone())
                         .icon("bug")
                         .icon_color(run_tint(RunTint::Debug))
-                        .indent(22.)
-                        .value(value);
-                    if let Some(port) = port {
-                        row = row.button(RowButton::icon(
-                            format!("open-url:http://localhost:{port}"),
-                            "external-link",
-                            format!("Open localhost:{port}"),
-                        ));
+                        .indent(22.);
+                    if session.stop_requested() {
+                        rows.push(row.disabled(true).value("stopping\u{2026}").into());
+                    } else {
+                        let port = start::config_of_debug(*id, cx).and_then(|config_id| {
+                            settings::runs(project, cx)
+                                .get(&config_id)
+                                .and_then(actions::port_of)
+                        });
+                        let state = match session.state() {
+                            SessionState::Stopped(_) => "debugging \u{00b7} paused",
+                            _ => "debugging",
+                        };
+                        let value = match port {
+                            Some(port) => format!("{state} \u{00b7} :{port}"),
+                            None => state.to_owned(),
+                        };
+                        row = row.value(value);
+                        if let Some(port) = port {
+                            row = row.button(RowButton::icon(
+                                format!("open-url:http://localhost:{port}"),
+                                "external-link",
+                                format!("Open localhost:{port}"),
+                            ));
+                        }
+                        rows.push(
+                            row.button(
+                                RowButton::icon(format!("debug-show:{id}"), "bug", "Show debugger")
+                                    .tinted(run_tint(RunTint::Debug)),
+                            )
+                            .button(
+                                RowButton::icon(format!("stop-debug:{id}"), "square", "Stop")
+                                    .tinted(run_tint(RunTint::Stop))
+                                    .keep_open(),
+                            )
+                            .into(),
+                        );
                     }
-                    rows.push(
-                        row.button(
-                            RowButton::icon(format!("debug-show:{id}"), "bug", "Show debugger")
-                                .tinted(run_tint(RunTint::Debug)),
-                        )
-                        .button(
-                            RowButton::icon(format!("stop-debug:{id}"), "square", "Stop")
-                                .tinted(run_tint(RunTint::Stop)),
-                        )
-                        .into(),
-                    );
                 }
             }
         }
@@ -279,10 +320,14 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         let item = chip::item(&info, cx);
         let mut row = MenuAction::new(format!("run:show:{}", info.id.0), item.title)
             .icon("dot")
-            .icon_color(dot(true, false))
-            .value(running_value(&info, cx));
-        for button in running_buttons(&info, true, cx) {
-            row = row.button(button);
+            .icon_color(dot(true, false));
+        if info.stop_requested {
+            row = row.disabled(true).value("stopping\u{2026}");
+        } else {
+            row = row.value(running_value(&info, cx));
+            for button in running_buttons(&info, true, cx) {
+                row = row.button(button);
+            }
         }
         rows.push(row.into());
     }
@@ -290,20 +335,26 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         if grouped.contains(&start::Handle::Debug(session.id())) {
             continue;
         }
-        rows.push(
-            MenuAction::new(
-                format!("stop-debug:{}", session.id()),
-                format!("Debugging {}", session.label()),
-            )
-            .icon("bug")
-            .icon_color(run_tint(RunTint::Debug))
-            .button(RowButton::icon(
-                format!("stop-debug:{}", session.id()),
-                "square",
-                "Stop debugging",
-            ))
-            .into(),
-        );
+        let mut row = MenuAction::new(
+            format!("stop-debug:{}", session.id()),
+            format!("Debugging {}", session.label()),
+        )
+        .icon("bug")
+        .icon_color(run_tint(RunTint::Debug))
+        .keep_open();
+        if session.stop_requested() {
+            row = row.disabled(true).value("stopping\u{2026}");
+        } else {
+            row = row.button(
+                RowButton::icon(
+                    format!("stop-debug:{}", session.id()),
+                    "square",
+                    "Stop debugging",
+                )
+                .keep_open(),
+            );
+        }
+        rows.push(row.into());
     }
     rows
 }
@@ -541,6 +592,7 @@ pub(crate) fn pick(id: &str, project: &str, window: &mut Window, cx: &mut App) {
             "stop-debug" => {
                 if let Ok(session) = rest.parse() {
                     launch::stop_debug(session);
+                    code_shell::refresh(cx);
                 }
             }
             "group-go" => {

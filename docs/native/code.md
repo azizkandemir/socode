@@ -632,7 +632,10 @@ on), the focused file's built-in tasks under the file's name, "Ended" (the last 
 ended, a failure with a red dot), then "New action…" and "Find actions in project…" with how
 many new suggestions the project scan has. Rows carry buttons shown under the pointer (each
 with a tooltip): edit, debug (a Python command line without shell operators is debugged as its
-plain words), run, show output, restart, stop, open `localhost:port`. A project without
+plain words), run, show output, restart, stop, open `localhost:port`. Stop (including clicking a standalone "Debugging …" row)
+leaves the menu open with the stopped row disabled as "stopping…" (a group's row once every
+running member is being stopped), and while the menu stays open its rows follow what runs and
+ends through `Shell::code_refresh`. A project without
 actions or groups lists up to four of the scan's suggestions with Add, and "All N found…".
 The New/Edit action dialog has an Action | Group switch: on the Action side the scan's
 technologies (Material file icons) and their suggestions, a click on one filling icon, name,

@@ -3,7 +3,7 @@
 //! members that run already, Stop all and the footer's rows. The processes are
 //! short `sh -c` scripts.
 use super::{
-    footer::{shape, value_of},
+    footer::{disabled_of, shape, value_of},
     *,
 };
 use serde_json::{Value, json};
@@ -137,7 +137,7 @@ impl Fixture {
 }
 
 /// How the scripted debug adapter behaves for a group test.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct DebugScript {
     /// Pause at a breakpoint right after configuration.
     pause_at_start: bool,
@@ -145,6 +145,8 @@ struct DebugScript {
     exit_code: i32,
     /// If set, refuse `initialize` with this sentence so the start fails.
     fail_initialize: Option<&'static str>,
+    /// If set, wait for a message here before emitting `terminated` after `terminate`.
+    terminate_gate: Option<async_channel::Receiver<()>>,
 }
 
 fn run_script(peer: &mut Peer, script: DebugScript) {
@@ -198,6 +200,9 @@ fn run_script(peer: &mut Peer, script: DebugScript) {
             }
             "terminate" => {
                 peer.respond(&message, json!({}));
+                if let Some(gate) = &script.terminate_gate {
+                    let _ = gate.recv_blocking();
+                }
                 peer.event("terminated", json!({}));
                 return;
             }
@@ -239,6 +244,7 @@ impl ScriptedDebugger {
                             return launch::resolved(Err(err));
                         }
                     };
+                    let script = script.clone();
                     let result =
                         services()
                             .dap()
@@ -1026,5 +1032,262 @@ fn a_debug_member_that_cannot_be_debugged_or_lacks_a_debugger_fails_without_runn
         "{}",
         fx.notice()
     );
+    fx.end_all();
+}
+
+#[gpui::test]
+fn stopping_a_member_and_then_the_group_updates_the_open_menu(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    let group = fx.dev_group(|_| {});
+    fx.press_group(&group);
+    fx.wait_for("all three members to run", |fx| {
+        fx.running_labels().len() == 3
+    });
+    let backend = fx.runs()[1].id;
+
+    // Open the Actions menu once.
+    fx.click("footer-action-menu");
+    let open = fx.open_menu_items().expect("menu is open");
+    assert_eq!(
+        value_of(&open, GROUP).as_deref(),
+        Some("3 of 3 running"),
+        "{:?}",
+        shape(&open)
+    );
+
+    // Stop one member from the open menu: count drops and the menu stays open.
+    fx.press_open(
+        &format!("run:show:{}", backend.0),
+        &format!("run:stop:{}", backend.0),
+    );
+    assert!(
+        fx.open_menu_items().is_some(),
+        "stopping a member must keep the menu open"
+    );
+    fx.wait_for("Backend to stop", |fx| fx.running_labels().len() == 2);
+    fx.visual.run_until_parked();
+    let open = fx
+        .open_menu_items()
+        .expect("menu must remain open after member ends");
+    assert_eq!(value_of(&open, GROUP).as_deref(), Some("2 of 3 running"));
+
+    // Stop the whole group from the same open menu without reopening it.
+    fx.press_open(
+        &format!("group-show:{group}"),
+        &format!("group-stop:{group}"),
+    );
+    assert!(
+        fx.open_menu_items().is_some(),
+        "stopping the group must keep the menu open"
+    );
+    fx.wait_for("every member to stop", |fx| fx.running_labels().is_empty());
+    fx.visual.run_until_parked();
+    let open = fx
+        .open_menu_items()
+        .expect("menu must remain open after group ends");
+    assert!(
+        !shape(&open).contains(&"[Running]".to_owned()),
+        "Running section must disappear in the open menu: {:?}",
+        shape(&open)
+    );
+    fx.end_all();
+}
+
+#[gpui::test]
+fn stopping_a_debug_member_in_a_group_shows_stopping_and_removes_its_row(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("app.py", "print('api')\n")], cx);
+    let (release_tx, release_rx) = async_channel::bounded::<()>(1);
+    let debugger = ScriptedDebugger::install(
+        &mut fx,
+        DebugScript {
+            pause_at_start: true,
+            terminate_gate: Some(release_rx),
+            ..DebugScript::default()
+        },
+    );
+    let ids = fx.configure(&[
+        ("API", "$PYTHON app.py"),
+        ("Worker", "sh -c 'echo worker; sleep 30'"),
+    ]);
+    let mut spec = RunGroup::named("Dev");
+    spec.members = vec![
+        debug_member(&ids[0], "API", Wait::None),
+        member(&ids[1], "Worker", Wait::None),
+    ];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("both members to start", |fx| {
+        debugger.launches.borrow().len() == 1 && fx.running_labels() == ["Dev: Worker"]
+    });
+    let session = debugger.session(0);
+    fx.wait_for("API to pause", |_| {
+        matches!(session.state(), SessionState::Stopped(_))
+    });
+
+    // Open the menu and stop the debug member only.
+    fx.click("footer-action-menu");
+    fx.press_open(
+        &format!("debug-show:{}", session.id()),
+        &format!("stop-debug:{}", session.id()),
+    );
+    let open = fx
+        .open_menu_items()
+        .expect("stopping a debug member must keep the menu open");
+    assert_eq!(disabled_of(&open, "API"), Some(true));
+    assert_eq!(value_of(&open, "API").as_deref(), Some("stopping\u{2026}"));
+    assert_eq!(shape(&open)[2], "API", "stopping row must have no buttons");
+    assert_eq!(
+        disabled_of(&open, "Dev"),
+        Some(false),
+        "group stays enabled while Worker is still running"
+    );
+
+    // Let the debug session end; its row leaves the open menu and the count drops.
+    let _ = release_tx.try_send(());
+    fx.wait_for("API to terminate", |_| session.state().is_terminated());
+    fx.visual.run_until_parked();
+    let open = fx
+        .open_menu_items()
+        .expect("menu must stay open after debug member ends");
+    assert_eq!(value_of(&open, "Dev").as_deref(), Some("1 of 2 running"));
+    let open_shape = shape(&open);
+    let groups_ix = open_shape
+        .iter()
+        .position(|row| row == "[Groups]")
+        .expect("Groups section is present");
+    assert!(
+        !open_shape[..groups_ix]
+            .iter()
+            .any(|row| row.starts_with("API")),
+        "ended debug member must leave Running in the open menu: {open_shape:?}"
+    );
+    drop(session);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn stopping_a_group_disables_its_row_while_every_member_stops(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("app.py", "print('api')\n")], cx);
+    let (release_tx, release_rx) = async_channel::bounded::<()>(1);
+    let debugger = ScriptedDebugger::install(
+        &mut fx,
+        DebugScript {
+            pause_at_start: true,
+            terminate_gate: Some(release_rx),
+            ..DebugScript::default()
+        },
+    );
+    let ids = fx.configure(&[("API", "$PYTHON app.py")]);
+    let mut spec = RunGroup::named("Dev");
+    spec.members = vec![debug_member(&ids[0], "API", Wait::None)];
+    let group = fx.define(spec);
+    fx.press_group(&group);
+    fx.wait_for("API to start", |_| debugger.launches.borrow().len() == 1);
+    let session = debugger.session(0);
+    fx.wait_for("API to pause", |_| {
+        matches!(session.state(), SessionState::Stopped(_))
+    });
+
+    fx.click("footer-action-menu");
+    fx.press_open(
+        &format!("group-show:{group}"),
+        &format!("group-stop:{group}"),
+    );
+    let open = fx
+        .open_menu_items()
+        .expect("stopping a group must keep the menu open");
+    assert_eq!(disabled_of(&open, "Dev"), Some(true));
+    assert_eq!(value_of(&open, "Dev").as_deref(), Some("stopping\u{2026}"));
+    assert_eq!(disabled_of(&open, "API"), Some(true));
+    assert_eq!(value_of(&open, "API").as_deref(), Some("stopping\u{2026}"));
+    assert_eq!(shape(&open)[1], "Dev", "stopping group row has no buttons");
+
+    let _ = release_tx.try_send(());
+    fx.wait_for("API to terminate", |_| session.state().is_terminated());
+    fx.visual.run_until_parked();
+    let open = fx
+        .open_menu_items()
+        .expect("menu must stay open after group ends");
+    assert!(!shape(&open).contains(&"[Running]".to_owned()));
+    drop(session);
+    debugger.finish(&mut fx);
+}
+
+#[gpui::test]
+fn stopping_a_standalone_debug_session_by_button_and_row_keeps_menu_open(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[("app.py", "print('api')\n")], cx);
+    fx.visual.update(|_, cx| crate::popover::bind(cx));
+    let mut threads = Vec::new();
+    for by_row in [false, true] {
+        let (release_tx, release_rx) = async_channel::bounded::<()>(1);
+        let spawn = Spawn {
+            label: if by_row { "RowStop" } else { "ButtonStop" }.into(),
+            command: "python".into(),
+            args: vec!["app.py".into()],
+            cwd: fx.root.clone(),
+            env: Vec::new(),
+        };
+        let options = LaunchOptions {
+            console: Console::InternalConsole,
+            ..LaunchOptions::default()
+        };
+        let request = derive(&spawn, &options).unwrap();
+        let script = DebugScript {
+            pause_at_start: true,
+            terminate_gate: Some(release_rx),
+            ..DebugScript::default()
+        };
+        let (session, thread) = services()
+            .dap()
+            .start_scripted(request, Actor::User, move |peer| run_script(peer, script))
+            .unwrap();
+        threads.push(thread);
+        fx.wait_for("standalone debug session to pause", |_| {
+            matches!(session.state(), SessionState::Stopped(_))
+        });
+        let label = format!("Debugging {}", session.label());
+        let id = session.id();
+
+        fx.click("footer-action-menu");
+        if by_row {
+            let selector: &'static str =
+                Box::leak(format!("menu-action-stop-debug:{id}").into_boxed_str());
+            fx.click(selector);
+        } else {
+            fx.press_open(&format!("stop-debug:{id}"), &format!("stop-debug:{id}"));
+        }
+        let open = fx
+            .open_menu_items()
+            .expect("stopping a standalone debug session must keep the menu open");
+        assert_eq!(disabled_of(&open, &label), Some(true));
+        assert_eq!(value_of(&open, &label).as_deref(), Some("stopping\u{2026}"));
+        assert!(
+            shape(&open).contains(&label),
+            "stopping row must have no buttons: {:?}",
+            shape(&open)
+        );
+
+        let _ = release_tx.try_send(());
+        fx.wait_for("standalone debug session to end", |_| {
+            session.state().is_terminated()
+        });
+        fx.visual.run_until_parked();
+        let open = fx
+            .open_menu_items()
+            .expect("menu must remain open after standalone debug session ends");
+        assert!(
+            !shape(&open).contains(&"[Running]".to_owned()),
+            "ended standalone debug session must disappear from open menu: {:?}",
+            shape(&open)
+        );
+        // Close the menu before the next loop iteration.
+        fx.visual.simulate_keystrokes("escape");
+        fx.visual.run_until_parked();
+        assert!(fx.open_menu_items().is_none());
+        services().dap().remove(id);
+    }
+    for thread in threads {
+        let _ = thread.join();
+    }
     fx.end_all();
 }

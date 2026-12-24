@@ -43,6 +43,14 @@ pub(super) fn value_of(items: &[MenuItem], label: &str) -> Option<String> {
     })
 }
 
+/// Whether a row is disabled, by its label.
+pub(super) fn disabled_of(items: &[MenuItem], label: &str) -> Option<bool> {
+    items.iter().find_map(|item| match item {
+        MenuItem::Action(action) if action.label.as_ref() == label => Some(action.disabled),
+        _ => None,
+    })
+}
+
 const ADD: [&str; 2] = ["New action\u{2026}", "Find actions in project\u{2026}"];
 
 pub(super) fn suggestion(name: &str, icon: &str, command: &str, folder: &str) -> Suggestion {
@@ -166,6 +174,21 @@ impl Fixture {
         self.click("footer-action-menu");
         self.hover(Box::leak(format!("menu-action-{row}").into_boxed_str()));
         self.click(Box::leak(format!("menu-button-{button}").into_boxed_str()));
+    }
+
+    /// Presses one of a row's buttons in the menu that is already open.
+    pub(super) fn press_open(&mut self, row: &str, button: &str) {
+        self.hover(Box::leak(format!("menu-action-{row}").into_boxed_str()));
+        self.click(Box::leak(format!("menu-button-{button}").into_boxed_str()));
+    }
+
+    /// The items of the Actions menu while it is open.
+    pub(super) fn open_menu_items(&mut self) -> Option<Vec<MenuItem>> {
+        (self.window)
+            .update(&mut self.visual, |shell, _, cx| {
+                shell.actions_menu_items(cx)
+            })
+            .unwrap()
     }
 
     pub(super) fn started(&mut self, count: usize) {
@@ -520,4 +543,241 @@ fn debugging_a_custom_venv_shell_action_matches_across_footer_and_header(cx: &mu
         std::env::split_paths(&env["PATH"]).next(),
         Some(venv.join("bin"))
     );
+}
+
+#[gpui::test]
+fn stopping_runs_keeps_the_menu_open_shows_stopping_and_moves_them_to_ended(
+    cx: &mut TestAppContext,
+) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.visual.update(|_, cx| crate::popover::bind(cx));
+    fx.scanned(Scan::default(), false);
+    let ids = fx.configure(&[
+        ("First", "sh -c 'sleep 30'"),
+        ("Second", "sh -c 'sleep 30'"),
+    ]);
+    fx.pick(&format!("go:{}", ids[0]));
+    fx.started(1);
+    let first = fx.runs()[0].id;
+    fx.pick(&format!("go:{}", ids[1]));
+    fx.started(2);
+    let second = fx.runs()[1].id;
+    fx.wait("both runs to be running", |_| {
+        [first, second].iter().all(|id| {
+            services()
+                .runs()
+                .get(*id)
+                .is_some_and(|info| info.state.is_running())
+        })
+    });
+    fx.visual.run_until_parked();
+
+    // Also test a run whose stop takes a moment so we can observe "stopping…" reliably.
+    let prior_focus = fx
+        .window
+        .update(&mut fx.visual, |_, window, cx| window.focused(cx))
+        .unwrap();
+
+    // Open the menu once.
+    fx.click("footer-action-menu");
+    let first_row: &'static str =
+        Box::leak(format!("menu-action-run:show:{}", first.0).into_boxed_str());
+    let second_row: &'static str =
+        Box::leak(format!("menu-action-run:show:{}", second.0).into_boxed_str());
+    assert!(fx.visual.debug_bounds(first_row).is_some());
+    assert!(fx.visual.debug_bounds(second_row).is_some());
+
+    // Stop the first run: menu must stay open and show "stopping…", then move it to Ended.
+    fx.press_open(
+        &format!("run:show:{}", first.0),
+        &format!("run:stop:{}", first.0),
+    );
+    assert!(
+        fx.open_menu_items().is_some(),
+        "Stop must leave the Actions menu open"
+    );
+    assert!(
+        fx.visual.debug_bounds(second_row).is_some(),
+        "the second row must still be in the open menu"
+    );
+    assert!(
+        fx.window
+            .update(&mut fx.visual, |_, window, cx| window.focused(cx)
+                != prior_focus)
+            .unwrap(),
+        "focus must stay in the menu after Stop"
+    );
+
+    // If still running with stop_requested, it must be disabled and say "stopping…",
+    // and clicking the row must do nothing (menu stays open).
+    if let Some(items) = fx.open_menu_items()
+        && services()
+            .runs()
+            .get(first)
+            .is_some_and(|info| info.state.is_running() && info.stop_requested)
+    {
+        assert_eq!(disabled_of(&items, "First"), Some(true));
+        assert_eq!(
+            value_of(&items, "First").as_deref(),
+            Some("stopping\u{2026}")
+        );
+        fx.click(first_row);
+        assert!(fx.open_menu_items().is_some());
+    }
+
+    // Stop the second run from the SAME open menu without clicking footer-action-menu again.
+    fx.press_open(
+        &format!("run:show:{}", second.0),
+        &format!("run:stop:{}", second.0),
+    );
+    assert!(
+        fx.open_menu_items().is_some(),
+        "second Stop must also leave the Actions menu open"
+    );
+
+    // Wait until both runs finish and verify the OPEN menu's own items updated.
+    fx.wait("both runs to stop", |_| {
+        [first, second].iter().all(|id| {
+            services()
+                .runs()
+                .get(*id)
+                .is_some_and(|info| !info.state.is_running())
+        })
+    });
+    fx.visual.run_until_parked();
+    let open = fx
+        .open_menu_items()
+        .expect("Actions menu must still be open after runs end");
+    let open_shape = shape(&open);
+    assert!(
+        !open_shape.contains(&"[Running]".to_owned()),
+        "Running section must disappear in the open menu: {open_shape:?}"
+    );
+    let ended_ix = open_shape
+        .iter()
+        .position(|row| row == "[Ended]")
+        .expect("Ended section must appear in the open menu");
+    let ended_rows = &open_shape[ended_ix + 1..];
+    assert!(
+        ended_rows.iter().any(|row| row.starts_with("First > ")),
+        "First must appear under Ended in the open menu: {open_shape:?}"
+    );
+    assert!(
+        ended_rows.iter().any(|row| row.starts_with("Second > ")),
+        "Second must appear under Ended in the open menu: {open_shape:?}"
+    );
+
+    // Escape closes the menu and restores focus.
+    fx.visual.simulate_keystrokes("escape");
+    fx.visual.run_until_parked();
+    assert!(fx.open_menu_items().is_none(), "Esc must close the menu");
+    assert_eq!(
+        fx.window
+            .update(&mut fx.visual, |_, window, cx| window.focused(cx))
+            .unwrap(),
+        prior_focus,
+        "Esc must return focus to where it was before the menu opened"
+    );
+}
+
+#[gpui::test]
+fn stopping_a_slow_run_shows_stopping_and_ignores_a_second_click(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(Scan::default(), false);
+    // Register a run directly without a process so stop_requested stays Running
+    // until we explicitly finish it.
+    let spawn = Spawn {
+        label: "Slow".into(),
+        command: "sleep".into(),
+        args: vec!["30".into()],
+        cwd: fx.root.clone(),
+        env: Vec::new(),
+    };
+    let id = services()
+        .runs()
+        .register(spawn, &fx.root, socode_core::code::run::StartedBy::User);
+    fx.visual.run_until_parked();
+
+    fx.click("footer-action-menu");
+    fx.press_open(&format!("run:show:{}", id.0), &format!("run:stop:{}", id.0));
+    let items = fx
+        .open_menu_items()
+        .expect("Actions menu must stay open while stopping");
+    assert_eq!(disabled_of(&items, "Slow"), Some(true));
+    assert_eq!(
+        value_of(&items, "Slow").as_deref(),
+        Some("stopping\u{2026}")
+    );
+    assert_eq!(shape(&items)[..2], ["[Running]", "Slow"]);
+
+    // Clicking the disabled row does nothing and keeps the menu open.
+    let row: &'static str = Box::leak(format!("menu-action-run:show:{}", id.0).into_boxed_str());
+    fx.click(row);
+    assert!(fx.open_menu_items().is_some());
+    assert!(
+        !fx.window
+            .update(&mut fx.visual, |shell, _, _| shell
+                .workspace
+                .docks
+                .get(&fx.project)
+                .is_some_and(|d| d.open))
+            .unwrap(),
+        "clicking a stopping row must not open output"
+    );
+
+    // Finishing the run moves it from Running to Ended in the open menu.
+    services().runs().finish(id, None);
+    fx.visual.run_until_parked();
+    let items = fx
+        .open_menu_items()
+        .expect("Actions menu must stay open when the stopped run finishes");
+    assert!(!shape(&items).contains(&"[Running]".to_owned()));
+    assert!(shape(&items).contains(&"[Ended]".to_owned()));
+    assert!(shape(&items).contains(&"Slow > Show output, Run again".to_owned()));
+}
+
+#[gpui::test]
+fn restart_and_show_output_still_close_the_actions_menu(cx: &mut TestAppContext) {
+    let mut fx = Fixture::new(&[], cx);
+    fx.scanned(Scan::default(), false);
+    let ids = fx.configure(&[("Sleeper", "sleep 30")]);
+    fx.pick(&format!("go:{}", ids[0]));
+    fx.started(1);
+    let first = fx.runs()[0].id;
+    fx.wait("the run to be running", |_| {
+        services()
+            .runs()
+            .get(first)
+            .is_some_and(|info| info.state.is_running())
+    });
+    fx.visual.run_until_parked();
+
+    // Show output closes the menu.
+    fx.press(
+        &format!("run:show:{}", first.0),
+        &format!("run:show:{}", first.0),
+    );
+    assert!(
+        fx.open_menu_items().is_none(),
+        "Show output must close the menu"
+    );
+
+    // Restart closes the menu.
+    fx.press(
+        &format!("run:show:{}", first.0),
+        &format!("run:rerun:{}", first.0),
+    );
+    assert!(
+        fx.open_menu_items().is_none(),
+        "Restart must close the menu"
+    );
+
+    // Clean up.
+    let root = fx.root.clone();
+    for info in fx.runs() {
+        services().runs().stop(info.id);
+    }
+    fx.wait("cleanup", |_| {
+        fx_runs(&root).iter().all(|info| !info.state.is_running())
+    });
 }

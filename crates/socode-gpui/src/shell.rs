@@ -6332,6 +6332,13 @@ impl Shell {
                     menu.update(cx, |menu, cx| menu.replace_items(items, cx));
                     return;
                 }
+                if let MenuEvent::Picked(id, _) = event
+                    && this.menu_open(&MenuTarget::Actions)
+                    && crate::run_ui::footer::is_stop(id)
+                {
+                    this.run_actions_menu(&id.clone(), window, cx);
+                    return;
+                }
                 let Some(open) = this.menu.take() else {
                     return;
                 };

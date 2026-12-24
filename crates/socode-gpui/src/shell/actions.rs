@@ -26,6 +26,26 @@ impl Shell {
         footer::pick(action, &self.workspace.project, window, cx);
     }
 
+    pub(super) fn refresh_actions_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = self
+            .menu
+            .as_ref()
+            .filter(|m| m.target == MenuTarget::Actions)
+        {
+            let menu = open.menu.clone();
+            let items = self.actions_menu(cx);
+            menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn actions_menu_items(&self, cx: &App) -> Option<Vec<MenuItem>> {
+        self.menu
+            .as_ref()
+            .filter(|open| open.target == MenuTarget::Actions)
+            .map(|open| open.menu.read(cx).items().to_vec())
+    }
+
     #[cfg(test)]
     pub(crate) fn action_dialog_open(&self) -> bool {
         self.action_dialog.is_some()

@@ -58,6 +58,7 @@ fn tone_color(tone: Tone) -> gpui::Hsla {
 impl Shell {
     /// Redraws everything a feature's contribution shows in.
     pub(crate) fn code_refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_actions_menu(cx);
         self.invalidate_chrome(cx);
         cx.notify();
     }
