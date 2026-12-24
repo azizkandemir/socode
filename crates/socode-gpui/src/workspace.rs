@@ -10,6 +10,10 @@ pub(crate) const PROJECT_RAIL_MIN_WIDTH: f32 = 240.;
 pub(crate) const PROJECT_RAIL_MAX_WIDTH: f32 = 360.;
 pub(crate) const PROJECT_RAIL_DEFAULT_WIDTH: f32 = PROJECT_RAIL_MIN_WIDTH;
 
+pub(crate) const ACTIONS_MENU_MIN_WIDTH: f32 = 240.;
+pub(crate) const ACTIONS_MENU_MAX_WIDTH: f32 = 720.;
+pub(crate) const ACTIONS_MENU_DEFAULT_WIDTH: f32 = ACTIONS_MENU_MIN_WIDTH;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
     Inbox,
@@ -282,6 +286,8 @@ pub(crate) struct Workspace {
     pub project_rail_open: bool,
     pub project_rail_monos_pinned: bool,
     pub project_rail_width: f32,
+    /// Saved width of the footer's Actions menu, shared across projects.
+    pub actions_menu_width: f32,
     pub project_rail_pinned: HashSet<String>,
     /// Projects opened in the rail's tree view.
     pub project_rail_expanded: HashSet<String>,
@@ -728,6 +734,7 @@ impl Default for Workspace {
             project_rail_open: true,
             project_rail_monos_pinned: false,
             project_rail_width: PROJECT_RAIL_DEFAULT_WIDTH,
+            actions_menu_width: ACTIONS_MENU_DEFAULT_WIDTH,
             project_rail_pinned: HashSet::new(),
             project_rail_expanded: HashSet::new(),
             project_rail_worktrees_collapsed: HashSet::new(),
@@ -956,6 +963,13 @@ impl Workspace {
                 .clamp(PROJECT_RAIL_MIN_WIDTH, PROJECT_RAIL_MAX_WIDTH)
         } else {
             PROJECT_RAIL_DEFAULT_WIDTH
+        };
+        state.actions_menu_width = if state.actions_menu_width.is_finite() {
+            state
+                .actions_menu_width
+                .clamp(ACTIONS_MENU_MIN_WIDTH, ACTIONS_MENU_MAX_WIDTH)
+        } else {
+            ACTIONS_MENU_DEFAULT_WIDTH
         };
         if state.project.is_empty() {
             state.project = cwd.into();
@@ -2583,6 +2597,34 @@ mod tests {
         assert!(state.classic_layout);
         assert!(!state.project_rail_open);
         assert_eq!(state.project_rail_width, 248.);
+    }
+
+    #[test]
+    fn actions_menu_width_restores_defaults_and_clamps_to_range() {
+        let missing = super::Workspace::restore(Some("{}"), &[], "/work");
+        assert_eq!(
+            missing.actions_menu_width,
+            super::ACTIONS_MENU_DEFAULT_WIDTH
+        );
+
+        let in_range =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":480}"#), &[], "/work");
+        assert_eq!(in_range.actions_menu_width, 480.);
+
+        let too_narrow =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":100}"#), &[], "/work");
+        assert_eq!(too_narrow.actions_menu_width, super::ACTIONS_MENU_MIN_WIDTH);
+
+        let too_wide =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":1200}"#), &[], "/work");
+        assert_eq!(too_wide.actions_menu_width, super::ACTIONS_MENU_MAX_WIDTH);
+
+        let non_finite =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":null}"#), &[], "/work");
+        assert_eq!(
+            non_finite.actions_menu_width,
+            super::ACTIONS_MENU_DEFAULT_WIDTH
+        );
     }
 
     use super::*;

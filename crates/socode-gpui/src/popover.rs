@@ -1268,12 +1268,10 @@ impl Menu {
         self
     }
     /// Override the cap on a top-level row's trailing value text.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn value_max_width(mut self, max: f32) -> Self {
         self.value_max_width = max;
         self
     }
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_value_max_width(&mut self, max: f32, cx: &mut Context<Self>) {
         if self.value_max_width != max {
             self.value_max_width = max;

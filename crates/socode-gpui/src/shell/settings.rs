@@ -166,6 +166,7 @@ impl Shell {
         self.leave_app_search(cx);
         self.close_preview(cx);
         self.menu = None;
+        self.end_actions_menu_resize(cx);
         if self.settings.is_some() {
             self.select_settings(section, cx);
             return;
