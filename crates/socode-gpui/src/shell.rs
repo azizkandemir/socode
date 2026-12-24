@@ -656,7 +656,8 @@ enum ResizeTarget {
     Sidebar,
     Projects,
     RightPanel,
-    ActionsMenu,
+    ActionsMenuWidth,
+    ActionsMenuHeight,
     Dock(String),
     /// A pane sash, with its group's length in pixels.
     Sash {
@@ -1005,7 +1006,7 @@ pub(crate) struct Shell {
     right_resize: Option<(Pixels, f32)>,
     /// Either right-panel handle is hovered; both of its hairlines light up.
     right_resize_hovered: bool,
-    actions_menu_resize: Option<(Pixels, f32)>,
+    actions_menu_resize: Option<actions::ActionsMenuResize>,
     right_slide: Option<PaneSlide>,
     reviews: HashMap<i64, Entity<crate::review::ReviewPane>>,
     /// A tab an open found already open, for its strip to flash.
@@ -4505,7 +4506,13 @@ impl Shell {
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
-            ResizeTarget::ActionsMenu => {
+            ResizeTarget::ActionsMenuHeight => {
+                let max = self.actions_menu_max_height();
+                let min = crate::workspace::ACTIONS_MENU_MIN_HEIGHT.min(max);
+                let height = self.actions_menu_drawn_height().unwrap_or(max);
+                (height, min, max, 1.)
+            }
+            ResizeTarget::ActionsMenuWidth => {
                 let max = self.actions_menu_max_width();
                 let min = crate::workspace::ACTIONS_MENU_MIN_WIDTH.min(max);
                 (self.actions_menu_drawn_width(), min, max, 1.)
@@ -4531,7 +4538,8 @@ impl Shell {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
             ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
-            ResizeTarget::ActionsMenu => self.workspace.actions_menu_width = value,
+            ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
+            ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
             ResizeTarget::Dock(project) => {
                 if let Some(dock) = self.workspace.docks.get_mut(project) {
                     dock.size = value;
@@ -6243,7 +6251,11 @@ impl Shell {
                             .align(crate::popover::Align::End)
                             .max_width(width)
                             .min_width(width)
-                            .child(self.actions_menu_resize_handle(cx))
+                            .when_some(
+                                self.actions_menu_drawn_height(),
+                                crate::popover::Popover::height,
+                            )
+                            .children(self.actions_menu_resize_handles(cx))
                             .child(self.actions_menu_resize_watch(cx))
                     })
                     .when(

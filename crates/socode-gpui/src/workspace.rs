@@ -13,6 +13,8 @@ pub(crate) const PROJECT_RAIL_DEFAULT_WIDTH: f32 = PROJECT_RAIL_MIN_WIDTH;
 pub(crate) const ACTIONS_MENU_MIN_WIDTH: f32 = 240.;
 pub(crate) const ACTIONS_MENU_MAX_WIDTH: f32 = 720.;
 pub(crate) const ACTIONS_MENU_DEFAULT_WIDTH: f32 = ACTIONS_MENU_MIN_WIDTH;
+/// About as high as a menu with only its two permanent rows.
+pub(crate) const ACTIONS_MENU_MIN_HEIGHT: f32 = 80.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
@@ -288,6 +290,8 @@ pub(crate) struct Workspace {
     pub project_rail_width: f32,
     /// Saved width of the footer's Actions menu, shared across projects.
     pub actions_menu_width: f32,
+    /// Its height once dragged; without one the menu is as high as its rows.
+    pub actions_menu_height: Option<f32>,
     pub project_rail_pinned: HashSet<String>,
     /// Projects opened in the rail's tree view.
     pub project_rail_expanded: HashSet<String>,
@@ -735,6 +739,7 @@ impl Default for Workspace {
             project_rail_monos_pinned: false,
             project_rail_width: PROJECT_RAIL_DEFAULT_WIDTH,
             actions_menu_width: ACTIONS_MENU_DEFAULT_WIDTH,
+            actions_menu_height: None,
             project_rail_pinned: HashSet::new(),
             project_rail_expanded: HashSet::new(),
             project_rail_worktrees_collapsed: HashSet::new(),
@@ -971,6 +976,10 @@ impl Workspace {
         } else {
             ACTIONS_MENU_DEFAULT_WIDTH
         };
+        state.actions_menu_height = state
+            .actions_menu_height
+            .filter(|height| height.is_finite())
+            .map(|height| height.max(ACTIONS_MENU_MIN_HEIGHT));
         if state.project.is_empty() {
             state.project = cwd.into();
         }
@@ -2624,6 +2633,19 @@ mod tests {
         assert_eq!(
             non_finite.actions_menu_width,
             super::ACTIONS_MENU_DEFAULT_WIDTH
+        );
+    }
+
+    #[test]
+    fn actions_menu_height_restores_only_once_dragged() {
+        let height =
+            |saved| super::Workspace::restore(Some(saved), &[], "/work").actions_menu_height;
+        assert_eq!(height("{}"), None);
+        assert_eq!(height(r#"{"actions_menu_height":null}"#), None);
+        assert_eq!(height(r#"{"actions_menu_height":400}"#), Some(400.));
+        assert_eq!(
+            height(r#"{"actions_menu_height":10}"#),
+            Some(super::ACTIONS_MENU_MIN_HEIGHT)
         );
     }
 

@@ -870,3 +870,147 @@ fn open_actions_menu_follows_the_window_size(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn actions_menu_resizes_by_its_top_edge_and_top_left_corner(cx: &mut TestAppContext) {
+    fn card(fx: &mut Fixture) -> gpui::Bounds<gpui::Pixels> {
+        (fx.window)
+            .update(&mut fx.visual, |shell, _, cx| {
+                shell.actions_menu_surface_bounds(cx).unwrap()
+            })
+            .unwrap()
+    }
+    /// Drags a handle by whole pixels to the left and up.
+    fn drag(fx: &mut Fixture, handle: &'static str, left: f32, up: f32) {
+        let from = fx.visual.debug_bounds(handle).unwrap().center();
+        let to = from - gpui::point(gpui::px(left), gpui::px(up));
+        let button = gpui::MouseButton::Left;
+        fx.visual
+            .simulate_mouse_down(from, button, Modifiers::default());
+        fx.visual
+            .simulate_mouse_move(to, button, Modifiers::default());
+        fx.visual
+            .simulate_mouse_up(to, button, Modifiers::default());
+        fx.visual.run_until_parked();
+    }
+    fn double_click(fx: &mut Fixture, handle: &'static str) {
+        let position = fx.visual.debug_bounds(handle).unwrap().center();
+        fx.visual.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        fx.visual.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+        fx.visual.run_until_parked();
+    }
+    const TOP: &str = "actions-menu-resize-top";
+    const CORNER: &str = "actions-menu-resize-corner";
+
+    cx.update(crate::popover::bind);
+    let mut fx = Fixture::new(&[], cx);
+    let window = gpui::size(gpui::px(1200.), gpui::px(800.));
+    fx.visual.simulate_resize(window);
+    fx.visual.run_until_parked();
+    fx.scanned(Scan::default(), false);
+    let names: Vec<String> = (1..=8).map(|n| format!("Action {n}")).collect();
+    let configs: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "true")).collect();
+    fx.configure(&configs);
+
+    fx.click("footer-action-menu");
+    let hugging = card(&mut fx);
+    let rows = hugging.size.height;
+    let handle = fx.visual.debug_bounds(TOP).unwrap();
+    assert_eq!(handle.size.height, gpui::px(6.));
+    assert_eq!(handle.top(), hugging.top());
+    let line = fx
+        .visual
+        .debug_bounds("actions-menu-resize-top-line")
+        .unwrap();
+    let corner = gpui::px(crate::popover::RADIUS);
+    assert!(
+        line.left() >= hugging.left() + corner && line.right() <= hugging.right() - corner,
+        "the line stays between the card's rounded corners: line={line:?}, card={hugging:?}"
+    );
+
+    // The top edge changes only the height; the bottom edge stays.
+    drag(&mut fx, TOP, 30., 100.);
+    let taller = card(&mut fx);
+    assert_eq!(taller.size.height, (rows + gpui::px(100.)).round());
+    assert_eq!(taller.size.width, hugging.size.width);
+    assert!((taller.bottom() - hugging.bottom()).abs() <= gpui::px(0.5));
+
+    // The corner changes both; the opposite corner stays.
+    drag(&mut fx, CORNER, 120., -60.);
+    let both = card(&mut fx);
+    assert_eq!(both.size.width, hugging.size.width + gpui::px(120.));
+    assert_eq!(both.size.height, taller.size.height - gpui::px(60.));
+    assert_eq!(both.right(), hugging.right());
+    assert!((both.bottom() - hugging.bottom()).abs() <= gpui::px(0.5));
+
+    // The left edge leaves the height alone.
+    drag(&mut fx, "actions-menu-resize", 40., 50.);
+    let wider = card(&mut fx);
+    assert_eq!(wider.size.width, both.size.width + gpui::px(40.));
+    assert_eq!(wider.size.height, both.size.height);
+
+    // At the lower limit the rows scroll inside the card.
+    drag(&mut fx, TOP, 0., -700.);
+    let lowest = card(&mut fx);
+    assert_eq!(lowest.size.height, gpui::px(80.));
+    let last: &'static str = "menu-action-new-action";
+    let before = fx.visual.debug_bounds(last).map(|row| row.top());
+    fx.visual.simulate_event(gpui::ScrollWheelEvent {
+        position: lowest.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-500.))),
+        ..Default::default()
+    });
+    fx.visual.run_until_parked();
+    let after = fx.visual.debug_bounds(last).map(|row| row.top());
+    assert!(after < before, "rows scroll: {before:?} to {after:?}");
+
+    // At the upper one the card stops at the window's margin, above its button.
+    drag(&mut fx, TOP, 0., 900.);
+    let highest = card(&mut fx);
+    let button = fx.visual.debug_bounds("footer-action-menu").unwrap();
+    assert!((highest.top() - gpui::px(8.)).abs() <= gpui::px(1.));
+    assert!(highest.bottom() <= button.top());
+
+    // The size survives closing, and a lower window only draws it smaller.
+    fx.visual.simulate_keystrokes("escape");
+    fx.visual.run_until_parked();
+    fx.visual
+        .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(400.)));
+    fx.visual.run_until_parked();
+    fx.click("footer-action-menu");
+    let low_window = card(&mut fx);
+    assert!(low_window.top() >= gpui::px(7.));
+    assert!(low_window.size.height < gpui::px(400.));
+    fx.visual.simulate_resize(window);
+    fx.visual.run_until_parked();
+    assert_eq!(card(&mut fx).size, highest.size);
+
+    // A double click on the top edge follows the rows again and keeps the
+    // width; on the corner it resets both.
+    double_click(&mut fx, TOP);
+    assert_eq!(
+        card(&mut fx).size,
+        gpui::size(wider.size.width, rows),
+        "the top edge resets only the height"
+    );
+    drag(&mut fx, CORNER, 50., 50.);
+    double_click(&mut fx, CORNER);
+    assert_eq!(card(&mut fx).size, hugging.size);
+    (fx.window)
+        .update(&mut fx.visual, |shell, _, _| {
+            assert_eq!(shell.actions_menu_saved_height(), None);
+        })
+        .unwrap();
+    assert!(fx.runs().is_empty(), "dragging must not start an action");
+}
