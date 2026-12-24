@@ -675,8 +675,8 @@ fn actions_menu_escape_ends_drag_and_narrow_window_keeps_saved_width(cx: &mut Te
         .unwrap();
     assert_eq!(card.size.width, gpui::px(440.));
 
-    // Close, drag to 720 px, then shrink window narrower than the saved width:
-    // the menu is drawn inside the window while the saved width stays 720 px.
+    // Drag to 720 px, then shrink the window narrower than that with the menu
+    // open: it is drawn inside the window while the saved width stays 720 px.
     let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
     let far_left = handle.center() - gpui::point(gpui::px(900.), gpui::px(0.));
     fx.visual.simulate_mouse_down(
@@ -689,12 +689,9 @@ fn actions_menu_escape_ends_drag_and_narrow_window_keeps_saved_width(cx: &mut Te
     fx.visual
         .simulate_mouse_up(far_left, gpui::MouseButton::Left, Modifiers::default());
     fx.visual.run_until_parked();
-    fx.visual.simulate_keystrokes("escape");
-    fx.visual.run_until_parked();
     fx.visual
         .simulate_resize(gpui::size(gpui::px(680.), gpui::px(800.)));
     fx.visual.run_until_parked();
-    fx.click("footer-action-menu");
     let card_narrow = (fx.window)
         .update(&mut fx.visual, |shell, _, cx| {
             assert_eq!(shell.actions_menu_saved_width(), 720.);
