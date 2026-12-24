@@ -987,6 +987,8 @@ pub(crate) struct RowButton {
     pub text: bool,
     /// The icon's colour, for a run or debug control.
     pub tint: Option<Hsla>,
+    /// Pressing this button leaves the menu open and keeps its focus.
+    pub keep_open: bool,
 }
 impl RowButton {
     pub(crate) fn icon(
@@ -1000,6 +1002,7 @@ impl RowButton {
             label: label.into(),
             text: false,
             tint: None,
+            keep_open: false,
         }
     }
     pub(crate) fn text(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -1009,10 +1012,15 @@ impl RowButton {
             label: label.into(),
             text: true,
             tint: None,
+            keep_open: false,
         }
     }
     pub(crate) fn tinted(mut self, tint: Hsla) -> Self {
         self.tint = Some(tint);
+        self
+    }
+    pub(crate) fn keep_open(mut self) -> Self {
+        self.keep_open = true;
         self
     }
 }
@@ -1323,9 +1331,7 @@ impl Menu {
     pub(crate) fn replace_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
         self.rows.resize_with(items.len(), AnchorSlot::default);
         self.items = items;
-        self.active = self
-            .active
-            .filter(|&ix| self.action(ix).is_some_and(|a| !a.disabled));
+        self.active = self.active.filter(|&ix| self.action(ix).is_some());
         self.submenu = None;
         self.sub_active = None;
         cx.notify();
@@ -1434,6 +1440,10 @@ impl Menu {
                 _ => None,
             })
             .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn active(&self) -> Option<usize> {
+        self.active
     }
     #[cfg(test)]
     pub(crate) fn active_footer(&self) -> Option<String> {
@@ -1904,6 +1914,7 @@ impl Menu {
     ) -> AnyElement {
         let id = button.id.clone();
         let selector = button.id.clone();
+        let keep_open = button.keep_open;
         div()
             .id(("menu-row-button", row * 16 + at))
             .debug_selector(move || format!("menu-button-{selector}"))
@@ -1940,7 +1951,14 @@ impl Menu {
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 let row = this.row_bounds(row);
-                this.finish(MenuEvent::Picked(id.clone(), row), window, cx);
+                if keep_open {
+                    if this.submenu.is_some() {
+                        this.close_submenu(window, cx);
+                    }
+                    cx.emit(MenuEvent::Picked(id.clone(), row));
+                } else {
+                    this.finish(MenuEvent::Picked(id.clone(), row), window, cx);
+                }
             }))
             .into_any()
     }
@@ -3195,5 +3213,195 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn row_button_keep_open_leaves_menu_focused_and_without_finishes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let prior = Rc::new(std::cell::RefCell::new(None::<FocusHandle>));
+        let events = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let items = vec![
+            MenuAction::new("first", "First")
+                .button(RowButton::icon("stay", "square", "Stop").keep_open())
+                .button(RowButton::icon("close", "terminal", "Show"))
+                .into(),
+        ];
+        let prior_out = prior.clone();
+        let events_out = events.clone();
+        let window =
+            cx.update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let handle = cx.focus_handle();
+                        window.focus(&handle, cx);
+                        *prior_out.borrow_mut() = Some(handle);
+                        let menu = cx.new(|cx| Menu::new("Test", items, window, cx).width(240.));
+                        cx.subscribe_in(&menu, window, move |_, _, event: &MenuEvent, _, _| {
+                            match event {
+                                MenuEvent::Picked(id, _) => {
+                                    events_out.borrow_mut().push(format!("picked:{id}"));
+                                }
+                                MenuEvent::Dismissed => {
+                                    events_out.borrow_mut().push("dismissed".into());
+                                }
+                            }
+                        })
+                        .detach();
+                        MenuHost {
+                            menu,
+                            anchor: point(px(40.), px(40.)),
+                            max_height: Some(300.),
+                        }
+                    })
+                })
+                .unwrap()
+            });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let prior = prior.borrow().clone().unwrap();
+        let row = visual
+            .debug_bounds("menu-action-first")
+            .expect("first row is drawn");
+        visual.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        visual.run_until_parked();
+
+        // Clicking a keep_open button reports its id, leaves the menu focused, and does not dismiss.
+        let stay = visual
+            .debug_bounds("menu-button-stay")
+            .expect("stay button is drawn");
+        visual.simulate_click(stay.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(*events.borrow(), ["picked:stay"]);
+        window
+            .update(visual, |host, window, cx| {
+                assert!(
+                    host.menu.read(cx).focus_handle(cx).is_focused(window),
+                    "keep_open row button must leave focus in the menu"
+                );
+                assert!(
+                    !prior.is_focused(window),
+                    "keep_open row button must not restore prior focus"
+                );
+            })
+            .unwrap();
+
+        // Clicking a button without keep_open reports its id and restores prior focus.
+        let close = visual
+            .debug_bounds("menu-button-close")
+            .expect("close button is drawn");
+        visual.simulate_click(close.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(*events.borrow(), ["picked:stay", "picked:close"]);
+        window
+            .update(visual, |host, window, cx| {
+                assert!(
+                    !host.menu.read(cx).focus_handle(cx).is_focused(window),
+                    "default row button must release menu focus"
+                );
+                assert!(
+                    prior.is_focused(window),
+                    "default row button must restore prior focus"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn replace_items_keeps_highlight_when_disabled_row_is_removed_under_pointer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let items = vec![
+            MenuItem::Header("Running".into()),
+            MenuAction::new("a", "Alpha")
+                .button(RowButton::icon("stop-a", "square", "Stop").keep_open())
+                .into(),
+            MenuAction::new("b", "Beta")
+                .button(RowButton::icon("stop-b", "square", "Stop").keep_open())
+                .into(),
+        ];
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| Menu::new("Actions", items, window, cx).width(240.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: Some(300.),
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let row_a = visual
+            .debug_bounds("menu-action-a")
+            .expect("Alpha row is drawn");
+        visual.simulate_mouse_move(row_a.center(), None, gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-button-stop-a").is_some());
+
+        // Alpha transitions to disabled ("stopping…") while the pointer stays put.
+        window
+            .update(visual, |host, _, cx| {
+                host.menu.update(cx, |menu, cx| {
+                    menu.replace_items(
+                        vec![
+                            MenuItem::Header("Running".into()),
+                            MenuAction::new("a", "Alpha")
+                                .disabled(true)
+                                .value("stopping\u{2026}")
+                                .into(),
+                            MenuAction::new("b", "Beta")
+                                .button(RowButton::icon("stop-b", "square", "Stop").keep_open())
+                                .into(),
+                        ],
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-button-stop-a").is_none());
+
+        // Alpha leaves "Running" and Beta slides under the unmoved pointer.
+        window
+            .update(visual, |host, _, cx| {
+                host.menu.update(cx, |menu, cx| {
+                    menu.replace_items(
+                        vec![
+                            MenuItem::Header("Running".into()),
+                            MenuAction::new("b", "Beta")
+                                .button(RowButton::icon("stop-b", "square", "Stop").keep_open())
+                                .into(),
+                        ],
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active(),
+                    Some(1),
+                    "Beta slid into index 1 and must stay highlighted"
+                );
+            })
+            .unwrap();
+        assert!(
+            visual.debug_bounds("menu-button-stop-b").is_some(),
+            "Beta's buttons must show under the unmoved pointer"
+        );
     }
 }
